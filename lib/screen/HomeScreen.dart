@@ -8,13 +8,17 @@ import '../provider/AuthProvider.dart';
 import '../provider/ConversationProvider.dart';
 import '../service/CallKitService.dart';
 import '../service/CallOverlayController.dart';
+import '../service/CallRegistry.dart';
 import '../service/NotificationService.dart';
 import '../service/PresenceService.dart';
 import '../util/AppBarStyle.dart';
 import 'ChatRequestScreen.dart';
 import 'ChatSearchDelegate.dart';
 import 'CreateGroupScreen.dart';
+import 'IncomingCallScreen.dart';
+import 'IncomingGroupCallScreen.dart';
 import 'ProfileScreen.dart';
+import '../service/notification/call_notification_factory.dart';
 import 'setting_util/SettingScreen.dart';
 import 'home_body/all.dart';
 
@@ -148,9 +152,14 @@ class _HomeScreenState extends State<HomeScreen> {
       conversationProvider.onIncomingCall = (rawOffer) {
         if (!mounted) return;
 
-        final offer = _deepNormalizeMap(rawOffer);
-        final fromId =
-            (offer['fromUserId'] ?? offer['callerUserId'])?.toString() ?? '';
+        final regResult = CallRegistry().registerOrMerge(rawOffer);
+        if (!regResult.isNewScreenNeeded) {
+          debugPrint('[HomeScreen] Call event merged into registry; screen already displayed.');
+          return;
+        }
+
+        final offer = regResult.entry.mergedPayload;
+        final fromId = regResult.entry.fromUserId;
         final localUserId = context.read<AuthProvider>().currentUserId ?? '';
         final localUsername =
             context.read<AuthProvider>().currentUser?.username ?? '';
@@ -163,9 +172,8 @@ class _HomeScreenState extends State<HomeScreen> {
           return;
         }
 
-        final isGroup = offer['isGroup'] == true ||
-            offer['type']?.toString() == 'GROUP_CALL_STARTED';
-        final convId = offer['conversationId']?.toString() ?? '';
+        final isGroup = regResult.entry.isGroup;
+        final convId = regResult.entry.conversationId;
         final callType = offer['callType']?.toString().toUpperCase();
 
         if (isGroup) {
@@ -192,9 +200,26 @@ class _HomeScreenState extends State<HomeScreen> {
           offerWithDetails['localUserId'] = localUserId;
           offerWithDetails['localUsername'] = localUsername;
 
-          CallKitService.showIncomingCall(offerWithDetails);
+          createAdapter().showIncomingCall(offerWithDetails);
+
+          final nav = navigatorKey.currentState;
+          if (nav != null && nav.mounted) {
+            nav.push(
+              MaterialPageRoute(
+                builder: (_) => IncomingGroupCallScreen(
+                  conversationId: convId,
+                  groupName: groupName,
+                  isVideo: regResult.entry.isVideo,
+                  localUserId: localUserId,
+                  callerUserId: fromId,
+                  callerUsername: callerName,
+                  localUsername: localUsername,
+                ),
+              ),
+            );
+          }
         } else {
-          // ── Incoming 1-to-1 call — trigger unified CallKit UI ──────────────
+          // ── Incoming 1-to-1 call — trigger unified CallKit & Incoming UI ───
           String callerName = fromId;
           for (final c in conversationProvider.conversations) {
             final member =
@@ -207,7 +232,23 @@ class _HomeScreenState extends State<HomeScreen> {
           final offerWithDetails = _deepNormalizeMap(offer);
           offerWithDetails['callerName'] = callerName;
           offerWithDetails['fromUserId'] = fromId;
-          CallKitService.showIncomingCall(offerWithDetails);
+
+          createAdapter().showIncomingCall(offerWithDetails);
+
+          final nav = navigatorKey.currentState;
+          if (nav != null && nav.mounted) {
+            nav.push(
+              MaterialPageRoute(
+                builder: (_) => IncomingCallScreen(
+                  offer: offerWithDetails,
+                  callerName: callerName,
+                  signalingService: conversationProvider.callSignaling,
+                  cancelStream:
+                      conversationProvider.callSignaling.onCancelRinging.stream,
+                ),
+              ),
+            );
+          }
         }
       };
 

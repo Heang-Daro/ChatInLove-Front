@@ -1,0 +1,190 @@
+import 'dart:async';
+
+class CallRegistryEntry {
+  final String callSessionId;
+  final String conversationId;
+  final String fromUserId;
+  final String callerName;
+  final bool isGroup;
+  final bool isVideo;
+  final bool isCallWaiting;
+  Map<String, dynamic> mergedPayload;
+  DateTime receivedAt;
+  bool isScreenShown;
+  bool isAccepted;
+  bool isRejected;
+
+  CallRegistryEntry({
+    required this.callSessionId,
+    required this.conversationId,
+    required this.fromUserId,
+    required this.callerName,
+    required this.isGroup,
+    required this.isVideo,
+    required this.isCallWaiting,
+    required this.mergedPayload,
+    required this.receivedAt,
+    this.isScreenShown = false,
+    this.isAccepted = false,
+    this.isRejected = false,
+  });
+
+  bool get hasSdp =>
+      mergedPayload.containsKey('sdp') && mergedPayload['sdp'] != null;
+}
+
+class CallRegistry {
+  static final CallRegistry _instance = CallRegistry._internal();
+  factory CallRegistry() => _instance;
+  CallRegistry._internal();
+
+  final Map<String, CallRegistryEntry> _entries = {};
+  Timer? _cleanupTimer;
+
+  static const Duration defaultTtl = Duration(seconds: 60);
+
+  Map<String, dynamic> _deepNormalizeMap(dynamic raw) {
+    if (raw is Map<String, dynamic>) {
+      return raw.map((k, v) => MapEntry(k, _normalizeValue(v)));
+    }
+    if (raw is Map) {
+      return raw.map((k, v) => MapEntry(k.toString(), _normalizeValue(v)));
+    }
+    return <String, dynamic>{};
+  }
+
+  dynamic _normalizeValue(dynamic value) {
+    if (value is Map) return _deepNormalizeMap(value);
+    if (value is List) return value.map(_normalizeValue).toList();
+    return value;
+  }
+
+  String extractSessionId(Map<String, dynamic> data) {
+    final norm = _deepNormalizeMap(data);
+    final sid = norm['callSessionId']?.toString() ??
+        norm['callId']?.toString() ??
+        norm['conversationId']?.toString() ??
+        '';
+    return sid.trim();
+  }
+
+  /// Registers or merges an incoming call payload.
+  /// Returns `(entry, isNewScreenNeeded)`.
+  ({CallRegistryEntry entry, bool isNewScreenNeeded}) registerOrMerge(
+      Map<String, dynamic> rawPayload) {
+    _startCleanupTimerIfNeeded();
+
+    final payload = _deepNormalizeMap(rawPayload);
+    final sessionId = extractSessionId(payload);
+
+    if (sessionId.isEmpty) {
+      final fallbackEntry = CallRegistryEntry(
+        callSessionId: '',
+        conversationId: payload['conversationId']?.toString() ?? '',
+        fromUserId: (payload['fromUserId'] ?? payload['callerUserId'])?.toString() ?? '',
+        callerName: payload['callerName']?.toString() ?? 'Caller',
+        isGroup: payload['isGroup'] == true || payload['type']?.toString() == 'GROUP_CALL_STARTED',
+        isVideo: payload['callType']?.toString().toUpperCase() == 'VIDEO' || payload['isVideo'] == true,
+        isCallWaiting: payload['isCallWaiting'] == true || payload['isCallWaiting']?.toString() == 'true',
+        mergedPayload: payload,
+        receivedAt: DateTime.now(),
+      );
+      return (entry: fallbackEntry, isNewScreenNeeded: true);
+    }
+
+    final existing = _entries[sessionId];
+    if (existing != null) {
+      // Merge payload fields
+      payload.forEach((key, value) {
+        if (value != null && value.toString().isNotEmpty) {
+          existing.mergedPayload[key] = value;
+        }
+      });
+
+      // Prefer complete SDP payload
+      if (rawPayload.containsKey('sdp') && rawPayload['sdp'] != null) {
+        existing.mergedPayload['sdp'] = rawPayload['sdp'];
+      }
+
+      final shouldShow = !existing.isScreenShown &&
+          !existing.isAccepted &&
+          !existing.isRejected;
+      if (shouldShow) {
+        existing.isScreenShown = true;
+      }
+      return (entry: existing, isNewScreenNeeded: shouldShow);
+    }
+
+    // New entry
+    final fromId = (payload['fromUserId'] ?? payload['callerUserId'])?.toString() ?? '';
+    final conversationId = payload['conversationId']?.toString() ?? '';
+    final callerName = payload['callerName']?.toString() ?? fromId;
+    final isGroup = payload['isGroup'] == true ||
+        payload['type']?.toString() == 'GROUP_CALL_STARTED';
+    final isVideo = payload['callType']?.toString().toUpperCase() == 'VIDEO' ||
+        payload['isVideo'] == true;
+    final isCallWaiting = payload['isCallWaiting'] == true ||
+        payload['isCallWaiting']?.toString() == 'true';
+
+    final newEntry = CallRegistryEntry(
+      callSessionId: sessionId,
+      conversationId: conversationId,
+      fromUserId: fromId,
+      callerName: callerName,
+      isGroup: isGroup,
+      isVideo: isVideo,
+      isCallWaiting: isCallWaiting,
+      mergedPayload: payload,
+      receivedAt: DateTime.now(),
+      isScreenShown: true,
+    );
+
+    _entries[sessionId] = newEntry;
+    return (entry: newEntry, isNewScreenNeeded: true);
+  }
+
+  CallRegistryEntry? get(String sessionId) => _entries[sessionId];
+
+  bool markAccepted(String sessionId) {
+    final entry = _entries[sessionId];
+    if (entry != null) {
+      if (entry.isAccepted) return false; // Already accepted
+      entry.isAccepted = true;
+      return true;
+    }
+    return true;
+  }
+
+  bool markRejected(String sessionId) {
+    final entry = _entries[sessionId];
+    if (entry != null) {
+      entry.isRejected = true;
+    }
+    remove(sessionId);
+    return true;
+  }
+
+  void remove(String sessionId) {
+    if (sessionId.isNotEmpty) {
+      _entries.remove(sessionId);
+    }
+  }
+
+  void clear() {
+    _entries.clear();
+    _cleanupTimer?.cancel();
+    _cleanupTimer = null;
+  }
+
+  void _startCleanupTimerIfNeeded() {
+    _cleanupTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
+      final now = DateTime.now();
+      _entries.removeWhere(
+          (_, entry) => now.difference(entry.receivedAt) > defaultTtl);
+      if (_entries.isEmpty) {
+        _cleanupTimer?.cancel();
+        _cleanupTimer = null;
+      }
+    });
+  }
+}

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
+import 'package:love_in_chat/service/CallRegistry.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/CallSignalingService.dart';
 
@@ -84,6 +85,10 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
     final signaling = widget.signalingService;
     final sessionId = _sessionId;
 
+    if (sessionId.isNotEmpty) {
+      CallRegistry().markRejected(sessionId);
+    }
+
     if (mounted) Navigator.of(context).pop();
 
     unawaited(() async {
@@ -99,13 +104,17 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
     CallRingtoneService.stop();
 
     final normalizedOffer = _deepNormalizeMap(widget.offer);
-    unawaited(CallKitService.postCallAction('accept', _sessionId));
+    final sessionId = _sessionId;
 
-    // បិទ IncomingCallScreen ជាមុនសិន ដើម្បីត្រឡប់ទៅ HomeScreen / ChatScreen
+    if (sessionId.isNotEmpty) {
+      CallRegistry().markAccepted(sessionId);
+    }
+
+    // Close IncomingCallScreen first
     final rootCtx = navigatorKey.currentContext ?? context;
     if (mounted) Navigator.of(context).pop();
 
-    // បើក CallScreen ជា Overlay លើ App (ពេល Minimize នឹងឃើញ Screen ខាងក្រោមច្បាស់ 100%)
+    // Show CallScreen overlay which generates WebRTC SDP answer and executes the single REST acceptance
     CallOverlayController.showCall(
       context: rootCtx,
       remoteUserId: normalizedOffer['fromUserId']?.toString() ?? '',

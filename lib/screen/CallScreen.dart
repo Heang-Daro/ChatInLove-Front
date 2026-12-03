@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/model/CallSessionState.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart' as app_msg;
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
@@ -71,6 +72,7 @@ class _CallScreenState extends State<CallScreen> {
   StreamSubscription? _localSub;
   StreamSubscription? _endedSub;
   StreamSubscription? _busySub;
+  StreamSubscription? _lifecycleSub;
 
   AuthProvider? _auth;
   ConversationProvider? _convos;
@@ -130,6 +132,9 @@ class _CallScreenState extends State<CallScreen> {
 
   String get _statusLabel {
     if (_statusOverride != null) return _statusOverride!;
+    if (widget.signalingService.lifecycleState == CallLifecycleState.reconnecting) {
+      return 'Reconnecting…';
+    }
     if (_connected) return _durationLabel;
     return _isCaller && _ringing ? 'Ringing…' : 'Connecting…';
   }
@@ -233,6 +238,11 @@ class _CallScreenState extends State<CallScreen> {
     if (!mounted) return;
 
     final sig = widget.signalingService;
+
+    _lifecycleSub = sig.onLifecycleChanged.stream.listen((state) {
+      if (!mounted) return;
+      setState(() {});
+    });
 
     _remoteSub = sig.onRemoteStream.stream.listen(_onRemoteStreamReady);
 
@@ -513,6 +523,7 @@ class _CallScreenState extends State<CallScreen> {
     _localSub?.cancel();
     _endedSub?.cancel();
     _busySub?.cancel();
+    _lifecycleSub?.cancel();
     CallOverlayController.minimizedNotifier
         .removeListener(_onOverlayMinimizeChanged);
     _localRenderer.dispose();

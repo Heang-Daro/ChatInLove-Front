@@ -1,13 +1,15 @@
 {
-    "name": "In Love",
+    "name": "In Love - Real-time Chat & Calling",
     "short_name": "In Love",
-    "start_url": ".",
+    "start_url": "/",
     "display": "standalone",
     "background_color": "#FD4080",
     "theme_color": "#FD4080",
-    "description": "In Love Real-time Chat Application",
+    "description": "In Love Cross-Platform Real-time Chat & Calling Application",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
+    "scope": "/",
+    "categories": ["social", "communications"],
     "icons": [
         {
             "src": "icons/Icon-192.png",

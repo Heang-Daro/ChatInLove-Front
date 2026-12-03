@@ -36,3 +36,7 @@ void showWebNotification(String title, String body) {
     // Ignore browser-specific incompatibilities.
   }
 }
+
+void closeWebNotifications() {
+  // Safe cleanup for web environment
+}

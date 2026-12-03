@@ -16,6 +16,7 @@ import 'package:uuid/uuid.dart';
 import 'package:love_in_chat/api/api.dart';
 import 'CallDeviceIdentity.dart';
 import 'CallOverlayController.dart';
+import 'CallRegistry.dart';
 import 'CallRingtoneService.dart';
 import 'CallSignalingService.dart';
 import 'StompService.dart';
@@ -431,6 +432,10 @@ class CallKitService {
     debugPrint('[CallKit] accept extra keys: ${normalizedExtra.keys.toList()}');
 
     if (sessionId.isNotEmpty) {
+      if (!CallRegistry().markAccepted(sessionId)) {
+        debugPrint('[CallKit] Session $sessionId already accepted in registry. Skipping.');
+        return;
+      }
       if (_acceptedSessions.contains(sessionId)) {
         debugPrint('[CallKit] Session $sessionId already accepted. Skipping.');
         return;
@@ -443,13 +448,6 @@ class CallKitService {
     final callerName = _callerNameOf(normalizedExtra);
     final isVideo = _isVideoCall(normalizedExtra);
     final isGroup = _isGroupCall(normalizedExtra);
-    final isCallWaiting = normalizedExtra['isCallWaiting'] == true || normalizedExtra['isCallWaiting']?.toString() == 'true';
-
-    final action = isGroup
-        ? (isCallWaiting ? 'join-and-end-current' : 'accept')
-        : (isCallWaiting ? 'answer-and-end-current' : 'accept');
-
-    unawaited(postCallAction(action, sessionId));
 
     await CallRingtoneService.stop();
     await _endCallKitUiSilently();
@@ -509,7 +507,10 @@ class CallKitService {
   static Future<void> _handleCallDecline(Map<String, dynamic> extra) async {
     final normalizedExtra = _normalizeOfferPayload(extra);
     final sessionId = _sessionIdOf(normalizedExtra);
-    if (sessionId.isNotEmpty) _acceptedSessions.remove(sessionId);
+    if (sessionId.isNotEmpty) {
+      CallRegistry().markRejected(sessionId);
+      _acceptedSessions.remove(sessionId);
+    }
 
     await CallRingtoneService.stop();
     await _endCallKitUiSilently();
