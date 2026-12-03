@@ -6,8 +6,6 @@ import 'package:http/http.dart' as http;
 
 import '../api/api.dart';
 
-/// Tracks online/offline status of users received via STOMP /topic/presence
-/// broadcasts and the REST GET /api/users/{id}/presence endpoint.
 class UserPresence {
   final String userId;
   final bool online;
@@ -20,10 +18,11 @@ class UserPresence {
   });
 
   factory UserPresence.fromJson(Map<String, dynamic> j) {
-    final lastSeenMs = j['lastSeen'] as int? ?? 0;
+    final lastSeenMs = j['lastSeen'] as int? ??
+        (j['lastSeen'] is num ? (j['lastSeen'] as num).toInt() : 0);
     return UserPresence(
-      userId:   j['userId']?.toString() ?? '',
-      online:   j['online'] == true,
+      userId: j['userId']?.toString() ?? '',
+      online: j['online'] == true || j['online']?.toString() == 'true',
       lastSeen: lastSeenMs > 0
           ? DateTime.fromMillisecondsSinceEpoch(lastSeenMs, isUtc: true).toLocal()
           : null,
@@ -31,21 +30,15 @@ class UserPresence {
   }
 }
 
-/// App-level presence service.
-///
-/// Usage:
-///   1. Call [updateFromStompFrame] from ConversationProvider whenever a
-///      /topic/presence frame arrives.
-///   2. Call [fetchPresence] to hydrate a single user's status on demand.
-///   3. Listen to [onChange] to rebuild widgets showing online badges.
 class PresenceService extends ChangeNotifier {
+  static final PresenceService _instance = PresenceService._internal();
+  factory PresenceService() => _instance;
+  PresenceService._internal();
+
   final Map<String, UserPresence> _presence = {};
 
-  /// Fires whenever any user's presence changes.
   Stream<UserPresence> get onChange => _controller.stream;
   final _controller = StreamController<UserPresence>.broadcast();
-
-  // ── Update from STOMP broadcast ───────────────────────────────────────────
 
   void updateFromMap(Map<String, dynamic> data) {
     final p = UserPresence.fromJson(data);
@@ -54,8 +47,6 @@ class PresenceService extends ChangeNotifier {
     _controller.add(p);
     notifyListeners();
   }
-
-  // ── Query ─────────────────────────────────────────────────────────────────
 
   bool isOnline(String userId) => _presence[userId]?.online ?? false;
 
@@ -73,8 +64,6 @@ class PresenceService extends ChangeNotifier {
     if (diff.inHours < 24) return '${diff.inHours}h ago';
     return '${diff.inDays}d ago';
   }
-
-  // ── REST fetch ────────────────────────────────────────────────────────────
 
   Future<UserPresence?> fetchPresence(String userId, String token) async {
     try {
@@ -94,8 +83,27 @@ class PresenceService extends ChangeNotifier {
     return null;
   }
 
-  void dispose() {
-    _controller.close();
-    super.dispose();
+  Future<List<UserPresence>> fetchOnlineUsers(String token) async {
+    try {
+      final resp = await http.get(
+        Uri.parse('$REST_URL/api/users/online'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 10));
+      if (resp.statusCode == 200) {
+        final List data = json.decode(resp.body);
+        final list = data
+            .map((e) => UserPresence.fromJson(e as Map<String, dynamic>))
+            .where((p) => p.userId.isNotEmpty)
+            .toList();
+        for (final p in list) {
+          _presence[p.userId] = p;
+        }
+        notifyListeners();
+        return list;
+      }
+    } catch (e) {
+      debugPrint('[Presence] fetchOnlineUsers error: $e');
+    }
+    return [];
   }
 }

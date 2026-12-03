@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show FontFeature, ImageFilter;
 
+import 'package:floating/floating.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -10,9 +11,12 @@ import 'package:provider/provider.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart' as app_msg;
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/service/CallKitService.dart';
+import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/GroupCallSignalingService.dart';
 import 'package:love_in_chat/service/StompService.dart';
+import 'package:love_in_chat/service/SystemPipService.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Design tokens
@@ -23,6 +27,7 @@ class _C {
   static final Color brand = Colors.pinkAccent.shade400;
   static const Color bg = Color(0xFF0D090C);
   static const Color surface = Color(0xFF241820);
+  static const Color pipCard = Color(0xFF18191C);
   static const Color danger = Color(0xFFE53935);
 
   static const List<Color> avatarPalette = [
@@ -80,12 +85,20 @@ class GroupCallScreen extends StatefulWidget {
 }
 
 class _GroupCallScreenState extends State<GroupCallScreen> {
+  static const _ringTimeout = Duration(seconds: 45);
+
   late final GroupCallSignalingService _sig;
   final RTCVideoRenderer _localRenderer = RTCVideoRenderer();
+  final _floating = Floating();
 
   late final StreamSubscription _changeSub;
   late final StreamSubscription _localSub;
   late final StreamSubscription _declinedSub;
+  late final StreamSubscription _busySub;
+  late final StreamSubscription _cancelRingingSub;
+
+  AuthProvider? _auth;
+  ConversationProvider? _convos;
 
   bool _muted = false;
 
@@ -101,16 +114,80 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   bool _msgSent = false;
   bool _leaving = false; // guards a double teardown
   bool _showUi = true; // header + controls (auto-hide in video calls)
+  bool _minimized = false;
+  bool _busyTonePlayed = false;
+  String? _statusOverride;
 
   Duration _elapsed = Duration.zero;
   Timer? _timer;
+  Timer? _ringTimer;
   Timer? _hideTimer;
 
   bool get _isCaller => widget.callerUserId == null;
 
+  void _onOverlayMinimizeChanged() {
+    if (!mounted) return;
+    final next = CallOverlayController.isMinimized;
+    if (_minimized == next) return;
+    setState(() {
+      _minimized = next;
+      if (!next) _showUi = true;
+    });
+    if (!next) _scheduleHide();
+  }
+
+  Future<void> _setupAutoPip() async {
+    try {
+      final available = await _floating.isPipAvailable;
+      if (available && !_leaving && mounted) {
+        await SystemPipService.enableForCall(numerator: 3, denominator: 4);
+      }
+    } catch (e) {
+      debugPrint('[GroupCallScreen] AutoPiP error: $e');
+    }
+  }
+
+  Future<void> _enterSystemPip() async {
+    try {
+      final available = await _floating.isPipAvailable;
+      if (available && !_leaving && mounted) {
+        await SystemPipService.enterPipNow(numerator: 3, denominator: 4);
+      }
+    } catch (e) {
+      debugPrint('[GroupCallScreen] Manual PiP error: $e');
+    }
+  }
+
+  void _minimizeCall() {
+    if (_minimized || _leaving) return;
+    HapticFeedback.lightImpact();
+    CallOverlayController.minimizeCall();
+    setState(() => _minimized = true);
+  }
+
+  void _expandCall() {
+    if (!_minimized) return;
+    HapticFeedback.selectionClick();
+    CallOverlayController.expandCall();
+    setState(() {
+      _minimized = false;
+      _showUi = true;
+    });
+    _scheduleHide();
+  }
+
   @override
   void initState() {
     super.initState();
+    _minimized = CallOverlayController.isMinimized;
+    CallOverlayController.minimizedNotifier.addListener(_onOverlayMinimizeChanged);
+    try {
+      _auth = context.read<AuthProvider>();
+      _convos = context.read<ConversationProvider>();
+    } catch (e) {
+      debugPrint('[GroupCallScreen] Provider lookup skipped in overlay: $e');
+    }
+
     _localRenderer.initialize();
 
     _sig = GroupCallSignalingService(
@@ -135,8 +212,10 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
       }
       if (!_joined && _sig.participants.any((p) => p.connected)) {
         _joined = true;
-        // Stop ringback/ringtone once first participant connects.
-        CallRingtoneService.stop();
+        _ringTimer?.cancel();
+        _statusOverride = null;
+        // Stop ringback/ringtone and play connected chime once first peer connects.
+        CallRingtoneService.playConnected();
         _startTimer();
         _scheduleHide();
       }
@@ -158,6 +237,9 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     // Caller side: a member that taps "Decline" on the incoming-call overlay.
     _declinedSub = _sig.onParticipantDeclined.stream.listen((name) {
       if (!mounted) return;
+      if (!_joined && _sig.participants.isEmpty) {
+        CallRingtoneService.playBusy();
+      }
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -184,22 +266,77 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
         );
     });
 
+    _busySub = _sig.onCallBusy.stream.listen((_) async {
+      if (_leaving) return;
+      _ringTimer?.cancel();
+      _busyTonePlayed = true;
+      await CallRingtoneService.playBusy();
+      if (mounted) {
+        setState(() => _statusOverride = 'Line busy');
+      }
+      await Future.delayed(const Duration(milliseconds: 1100));
+      _leave();
+    });
+
+    _cancelRingingSub = _sig.onCancelRinging.stream.listen((_) async {
+      if (_leaving || _joined) return;
+      _ringTimer?.cancel();
+      _busyTonePlayed = true;
+      await CallRingtoneService.playBusy();
+      if (mounted) {
+        setState(() => _statusOverride = 'Call cancelled');
+      }
+      await Future.delayed(const Duration(milliseconds: 900));
+      _leave();
+    });
+
     _start();
   }
 
   Future<void> _start() async {
-    if (!_isCaller) {
-      // Joiner path: the user already accepted on the incoming-call overlay,
-      // so no ringtone here — just ask the caller for an offer.
-      await _sig.joinExistingCall(
-        callerUserId: widget.callerUserId!,
-        callerUsername: widget.callerUsername ?? widget.callerUserId!,
-      );
-    } else {
-      // Caller path: play ringback and broadcast GROUP_CALL_STARTED.
-      CallRingtoneService.playRingback();
-      await _sig.startCall();
+    unawaited(_setupAutoPip());
+    try {
+      await Helper.setSpeakerphoneOn(true);
+    } catch (e) {
+      debugPrint('[GroupCallScreen] setSpeakerphoneOn error: $e');
     }
+
+    // Wait briefly for STOMP connection (critical on cold-start CallKit accept).
+    final stomp = StompService();
+    for (int i = 0; i < 30; i++) {
+      if (stomp.isConnected || _leaving) break;
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    if (_leaving || !mounted) return;
+
+    try {
+      if (!_isCaller) {
+        await _sig.joinExistingCall(
+          callerUserId: widget.callerUserId!,
+          callerUsername: widget.callerUsername ?? widget.callerUserId!,
+        );
+      } else {
+        await CallRingtoneService.playRingback();
+        _ringTimer = Timer(_ringTimeout, _onRingTimeout);
+        await _sig.startCall();
+      }
+    } catch (e) {
+      debugPrint('[GroupCallScreen] call setup failed: $e');
+      _busyTonePlayed = true;
+      await CallRingtoneService.playBusy();
+      _leave();
+    }
+  }
+
+  Future<void> _onRingTimeout() async {
+    if (_joined || _leaving) return;
+    _busyTonePlayed = true;
+    await CallRingtoneService.playBusy();
+    if (mounted) {
+      setState(() => _statusOverride = 'No answer');
+    }
+    await Future.delayed(const Duration(milliseconds: 1100));
+    _leave();
   }
 
   void _startTimer() {
@@ -321,25 +458,44 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     if (_leaving) return;
     _leaving = true;
     _timer?.cancel();
+    _ringTimer?.cancel();
     _hideTimer?.cancel();
-    // Capture the provider before any await to avoid using BuildContext
-    // across an async gap.
-    final convos = context.read<ConversationProvider>();
+
+    if (!_busyTonePlayed) {
+      if (_joined) {
+        await CallRingtoneService.playCallEnded();
+      } else {
+        await CallRingtoneService.stop();
+      }
+    }
+
+    final convos = _convos;
     // Only the caller logs the group call summary message
-    if (!_msgSent && _isCaller) {
+    if (!_msgSent && _isCaller && convos != null && _auth != null) {
       _msgSent = true;
       try {
-        final auth = context.read<AuthProvider>();
         final kind = _videoMode ? 'VIDEO' : 'AUDIO';
         final outcome = _joined ? _elapsedLabel : 'MISSED';
-        await convos.sendMessage(auth, widget.conversationId, '$kind:$outcome',
+        await convos.sendMessage(_auth!, widget.conversationId, '$kind:$outcome',
             type: app_msg.MessageType.CALL);
       } catch (_) {}
     }
     await _sig.leave();
     // Allow a new incoming call to be shown once this one is finished.
-    convos.markCallEnded();
-    if (mounted) Navigator.of(context).pop();
+    try {
+      convos?.markCallEnded();
+    } catch (_) {}
+
+    unawaited(CallKitService.endAllCalls());
+    unawaited(SystemPipService.endCallPip(exitPip: true));
+
+    if (CallOverlayController.isShowing) {
+      CallOverlayController.closeCall();
+      return;
+    }
+    if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
   }
 
   /// mm:ss (minutes keep counting past 60 so the message format is stable).
@@ -349,15 +505,30 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     return '$m:$s';
   }
 
+  String get _statusLabel {
+    if (_statusOverride != null) return _statusOverride!;
+    if (_joined) return _elapsedLabel;
+    return _isCaller ? 'Ringing…' : 'Connecting…';
+  }
+
   @override
   void dispose() {
     _changeSub.cancel();
     _localSub.cancel();
     _declinedSub.cancel();
+    _busySub.cancel();
+    _cancelRingingSub.cancel();
+    CallOverlayController.minimizedNotifier
+        .removeListener(_onOverlayMinimizeChanged);
     _localRenderer.dispose();
+    _floating.dispose();
     _timer?.cancel();
+    _ringTimer?.cancel();
     _hideTimer?.cancel();
     CallRingtoneService.stop();
+    CallKitService.endAllCalls();
+    unawaited(SystemPipService.endCallPip(exitPip: true));
+    Helper.setSpeakerphoneOn(false).catchError((_) {});
     // If the screen was dismissed without pressing the hang-up button,
     // still tear down the peer connections and notify the others.
     if (!_leaving) {
@@ -372,16 +543,56 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   @override
   Widget build(BuildContext context) {
     final remotes = _sig.participants;
+    return PiPSwitcher(
+      floating: _floating,
+      childWhenEnabled: _GroupSmallCallCard(
+        groupName: widget.groupName,
+        statusLabel: _statusLabel,
+        participantCount: remotes.length + 1,
+        muted: _muted,
+        hasLocalVideo: !_camOff && _localRenderer.srcObject != null,
+        localRenderer: _localRenderer,
+        videoParticipants: remotes.where(_hasVideo).toList(),
+        isSystemPip: true,
+      ),
+      childWhenDisabled: _buildMainOrOverlay(context, remotes),
+    );
+  }
+
+  Widget _buildMainOrOverlay(
+      BuildContext context, List<GroupParticipant> remotes) {
+    if (_minimized) {
+      return _DraggableGroupCallBubble(
+        groupName: widget.groupName,
+        statusLabel: _statusLabel,
+        participantCount: remotes.length + 1,
+        muted: _muted,
+        hasLocalVideo: !_camOff && _localRenderer.srcObject != null,
+        localRenderer: _localRenderer,
+        videoParticipants: remotes.where(_hasVideo).toList(),
+        onExpand: _expandCall,
+        onHangup: () {
+          HapticFeedback.mediumImpact();
+          _leave();
+        },
+        onSystemPip: _enterSystemPip,
+      );
+    }
+
     final pad = MediaQuery.of(context).padding;
     final topInset = pad.top + 84;
     final bottomInset = pad.bottom + 150;
     final uiVisible = _showUi || !_videoMode;
 
     return PopScope(
-      // Back gesture asks for confirmation instead of silently dropping the call.
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _confirmLeave();
+        if (didPop) return;
+        if (_joined) {
+          _minimizeCall();
+        } else {
+          _confirmLeave();
+        }
       },
       child: Scaffold(
         backgroundColor: _C.bg,
@@ -409,11 +620,11 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
                 hiddenOffset: const Offset(0, -0.4),
                 child: _CallHeader(
                   title: widget.groupName,
-                  status: _joined
-                      ? _elapsedLabel
-                      : (_isCaller ? 'Ringing…' : 'Connecting…'),
+                  status: _statusLabel,
                   live: _joined,
                   count: remotes.length + 1, // +1 for local
+                  onMinimize: _minimizeCall,
+                  onSystemPip: _enterSystemPip,
                 ),
               ),
             ),
@@ -618,12 +829,16 @@ class _CallHeader extends StatelessWidget {
   final String status;
   final bool live;
   final int count;
+  final VoidCallback onMinimize;
+  final VoidCallback onSystemPip;
 
   const _CallHeader({
     required this.title,
     required this.status,
     required this.live,
     required this.count,
+    required this.onMinimize,
+    required this.onSystemPip,
   });
 
   @override
@@ -631,7 +846,7 @@ class _CallHeader extends StatelessWidget {
     final top = MediaQuery.of(context).padding.top;
 
     return Container(
-      padding: EdgeInsets.fromLTRB(20, top + 10, 16, 28),
+      padding: EdgeInsets.fromLTRB(12, top + 8, 12, 24),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
@@ -644,6 +859,16 @@ class _CallHeader extends StatelessWidget {
       ),
       child: Row(
         children: [
+          IconButton(
+            tooltip: 'Minimize Call',
+            onPressed: onMinimize,
+            icon: const Icon(
+              Icons.close_fullscreen_rounded,
+              color: Colors.white,
+              size: 24,
+            ),
+          ),
+          const SizedBox(width: 6),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -679,9 +904,9 @@ class _CallHeader extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(20),
@@ -690,8 +915,8 @@ class _CallHeader extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Icon(Icons.people_alt_rounded,
-                    color: Colors.white, size: 16),
-                const SizedBox(width: 6),
+                    color: Colors.white, size: 15),
+                const SizedBox(width: 5),
                 Text(
                   '$count',
                   style: const TextStyle(
@@ -703,8 +928,297 @@ class _CallHeader extends StatelessWidget {
               ],
             ),
           ),
+          IconButton(
+            tooltip: 'Pop out over Home Screen',
+            onPressed: onSystemPip,
+            icon: Icon(
+              Icons.picture_in_picture_alt_rounded,
+              color: Colors.white.withValues(alpha: 0.85),
+              size: 22,
+            ),
+          ),
         ],
       ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Group Call PiP Card & Draggable In-App Bubble
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _GroupSmallCallCard extends StatelessWidget {
+  final String groupName;
+  final String statusLabel;
+  final int participantCount;
+  final bool muted;
+  final bool hasLocalVideo;
+  final RTCVideoRenderer localRenderer;
+  final List<GroupParticipant> videoParticipants;
+  final bool isSystemPip;
+  final VoidCallback? onExpand;
+  final VoidCallback? onHangup;
+
+  const _GroupSmallCallCard({
+    required this.groupName,
+    required this.statusLabel,
+    required this.participantCount,
+    required this.muted,
+    required this.hasLocalVideo,
+    required this.localRenderer,
+    required this.videoParticipants,
+    this.isSystemPip = false,
+    this.onExpand,
+    this.onHangup,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hasRemoteVideo = videoParticipants.isNotEmpty;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: _C.pipCard,
+        borderRadius: BorderRadius.circular(isSystemPip ? 0 : 22),
+        border: isSystemPip
+            ? null
+            : Border.all(color: Colors.white.withValues(alpha: 0.12), width: 1.2),
+        boxShadow: isSystemPip
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.65),
+                  blurRadius: 18,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(isSystemPip ? 0 : 21),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // 1. Background: remote group video (or grid) OR centered group avatar
+            if (hasRemoteVideo)
+              videoParticipants.length == 1
+                  ? RTCVideoView(
+                      videoParticipants.first.renderer,
+                      objectFit:
+                          RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                    )
+                  : _VideoGrid(
+                      tiles: [
+                        for (final p in videoParticipants.take(4))
+                          RTCVideoView(
+                            p.renderer,
+                            objectFit: RTCVideoViewObjectFit
+                                .RTCVideoViewObjectFitCover,
+                          ),
+                      ],
+                    )
+            else
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const SizedBox(height: 10),
+                  CircleAvatar(
+                    radius: 28,
+                    backgroundColor: _C.brand,
+                    child: const Icon(Icons.groups_rounded,
+                        color: Colors.white, size: 28),
+                  ),
+                  const SizedBox(height: 10),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      groupName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '$participantCount • $statusLabel',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 11,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+
+            // 2. Top-Left Mic Indicator
+            Positioned(
+              top: 10,
+              left: 10,
+              child: Icon(
+                muted ? Icons.mic_off_rounded : Icons.mic_none_rounded,
+                color: muted ? _C.danger : Colors.white.withValues(alpha: 0.85),
+                size: 20,
+              ),
+            ),
+
+            // 3. Top-Right Local Camera Mini Preview
+            if (hasLocalVideo)
+              Positioned(
+                top: 8,
+                right: 8,
+                width: 42,
+                height: 58,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.black,
+                      border: Border.all(color: Colors.white24, width: 1),
+                    ),
+                    child: RTCVideoView(
+                      localRenderer,
+                      mirror: true,
+                      objectFit:
+                          RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                    ),
+                  ),
+                ),
+              ),
+
+            // 4. Quick action buttons when in-app floating
+            if (!isSystemPip && onExpand != null && onHangup != null)
+              Positioned(
+                top: 6,
+                right: hasLocalVideo ? 56 : 8,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _miniCircleBtn(
+                      icon: Icons.open_in_full_rounded,
+                      color: Colors.white.withValues(alpha: 0.16),
+                      onTap: onExpand!,
+                    ),
+                    const SizedBox(width: 4),
+                    _miniCircleBtn(
+                      icon: Icons.call_end_rounded,
+                      color: _C.danger,
+                      onTap: onHangup!,
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _miniCircleBtn({
+    required IconData icon,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 24,
+        height: 24,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        child: Icon(icon, color: Colors.white, size: 13),
+      ),
+    );
+  }
+}
+
+class _DraggableGroupCallBubble extends StatefulWidget {
+  final String groupName;
+  final String statusLabel;
+  final int participantCount;
+  final bool muted;
+  final bool hasLocalVideo;
+  final RTCVideoRenderer localRenderer;
+  final List<GroupParticipant> videoParticipants;
+  final VoidCallback onExpand;
+  final VoidCallback onHangup;
+  final VoidCallback onSystemPip;
+
+  const _DraggableGroupCallBubble({
+    required this.groupName,
+    required this.statusLabel,
+    required this.participantCount,
+    required this.muted,
+    required this.hasLocalVideo,
+    required this.localRenderer,
+    required this.videoParticipants,
+    required this.onExpand,
+    required this.onHangup,
+    required this.onSystemPip,
+  });
+
+  @override
+  State<_DraggableGroupCallBubble> createState() =>
+      _DraggableGroupCallBubbleState();
+}
+
+class _DraggableGroupCallBubbleState extends State<_DraggableGroupCallBubble> {
+  double _left = 190;
+  double _top = 72;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.of(context).size;
+    const w = 164.0;
+    const h = 176.0;
+
+    return Stack(
+      children: [
+        Positioned(
+          left: _left.clamp(12.0, size.width - w - 12.0),
+          top: _top.clamp(40.0, size.height - h - 40.0),
+          child: Material(
+            color: Colors.transparent,
+            child: GestureDetector(
+              onTap: widget.onExpand,
+              onLongPress: widget.onSystemPip,
+              onPanUpdate: (d) {
+                setState(() {
+                  _left += d.delta.dx;
+                  _top += d.delta.dy;
+                });
+              },
+              onPanEnd: (_) {
+                setState(() {
+                  _left = (_left + w / 2 > size.width / 2)
+                      ? size.width - w - 12.0
+                      : 12.0;
+                });
+              },
+              child: SizedBox(
+                width: w,
+                height: h,
+                child: _GroupSmallCallCard(
+                  groupName: widget.groupName,
+                  statusLabel: widget.statusLabel,
+                  participantCount: widget.participantCount,
+                  muted: widget.muted,
+                  hasLocalVideo: widget.hasLocalVideo,
+                  localRenderer: widget.localRenderer,
+                  videoParticipants: widget.videoParticipants,
+                  isSystemPip: false,
+                  onExpand: widget.onExpand,
+                  onHangup: widget.onHangup,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

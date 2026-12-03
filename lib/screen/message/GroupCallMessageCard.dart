@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
-import '../../screen/GroupCallScreen.dart';
+import '../../service/CallOverlayController.dart';
 
 /// Chat bubble rendered for messages with content starting with "GROUP_CALL:".
 ///
@@ -152,16 +152,15 @@ class GroupCallMessageCard extends StatelessWidget {
         .where((m) => m.userId == callerUserId)
         .firstOrNull;
 
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => GroupCallScreen(
-        conversationId:  conversationId,
-        groupName:       conv?.name ?? 'Group call',
-        isVideo:         isVideo,
-        localUserId:     auth.currentUserId ?? '',
-        callerUserId:    callerUserId,
-        callerUsername:  callerMember?.username ?? callerUserId,
-      ),
-    ));
+    CallOverlayController.showGroupCall(
+      context: context,
+      conversationId: conversationId,
+      groupName: conv?.name ?? 'Group call',
+      isVideo: isVideo,
+      localUserId: auth.currentUserId ?? '',
+      callerUserId: callerUserId,
+      callerUsername: callerMember?.username ?? callerUserId,
+    );
   }
 }
 

@@ -27,7 +27,14 @@ class ConversationProvider extends ChangeNotifier {
   final StompService _stompService = StompService();
   CallSignalingService? _callSignaling;
   StreamSubscription? _incomingCallSub; // guard: cancelled on reconnect
+  StreamSubscription? _callWaitingSub;
+  StreamSubscription? _callBusySub;
+  StreamSubscription? _callSyncSub;
+  StreamSubscription? _callCollisionSub;
+  StreamSubscription? _cancelRingingSub;
+  StreamSubscription? _callEndedSub;
   bool _callInProgress = false;         // guard: prevent duplicate popups
+  bool _activeCallOnAnotherDevice = false;
 
   /// Set by HomeScreen after STOMP connects. Exposes the signaling service to
   /// the UI so the call buttons in ConversationPage can use it.
@@ -292,20 +299,25 @@ class ConversationProvider extends ChangeNotifier {
     // Cancel any previous subscription before creating a new one so
     // reconnections don't stack duplicate listeners (the call-loop bug).
     _incomingCallSub?.cancel();
+    _callWaitingSub?.cancel();
+    _callBusySub?.cancel();
+    _callSyncSub?.cancel();
+    _callCollisionSub?.cancel();
+    _cancelRingingSub?.cancel();
+    _callEndedSub?.cancel();
     callSignaling.listenForIncoming();
+
     _incomingCallSub = callSignaling.onIncomingCall.stream.listen((offer) {
       final isGroup = offer['isGroup'] == true ||
-          offer['type']?.toString() == 'GROUP_CALL_STARTED';
+          offer['isGroup']?.toString() == 'true' ||
+          offer['type']?.toString().toUpperCase() == 'GROUP_CALL_STARTED';
 
       if (isGroup) {
-        // Route group call signals to group call state handler.
         handleGroupCallSignal(offer);
-        // Also trigger incoming call overlay for GROUP_CALL_STARTED.
-        if (offer['type']?.toString() == 'GROUP_CALL_STARTED') {
-          // Never ring for our own broadcast (we are the caller).
-          final callerId = offer['fromUserId'] ?? offer['callerUserId'];
-          if (callerId != null &&
-              callerId.toString() == authProviderUserId) {
+        if (offer['type']?.toString().toUpperCase() == 'GROUP_CALL_STARTED') {
+          final callerId =
+              (offer['fromUserId'] ?? offer['callerUserId'])?.toString();
+          if (callerId != null && callerId == authProviderUserId) {
             return;
           }
           if (!_callInProgress) {
@@ -319,11 +331,41 @@ class ConversationProvider extends ChangeNotifier {
         onIncomingCall?.call(offer);
       }
     });
+
+    _callEndedSub = callSignaling.onCallEnded.stream.listen((_) {
+      markCallEnded();
+    });
+
+    _callWaitingSub = callSignaling.onCallWaiting.stream.listen((offer) {
+      onCallWaiting?.call(offer);
+    });
+    _callBusySub = callSignaling.onCallBusy.stream.listen((data) {
+      onCallBusy?.call(data);
+    });
+    _callSyncSub = callSignaling.onCallStateSync.stream.listen((data) {
+      if (data['state']?.toString().toUpperCase() == 'ACTIVE') {
+        _activeCallOnAnotherDevice = true;
+        onActiveCallOnAnotherDevice?.call();
+        notifyListeners();
+      } else if (data['state']?.toString().toUpperCase() == 'ENDED') {
+        _activeCallOnAnotherDevice = false;
+        notifyListeners();
+      }
+    });
+    _callCollisionSub = callSignaling.onCallCollision.stream.listen((offer) {
+      onIncomingCall?.call(offer);
+    });
+    _cancelRingingSub = callSignaling.onCancelRinging.stream.listen((_) {
+      onCancelRinging?.call();
+      markCallEnded();
+    });
   }
 
   /// Called by the UI when a call is fully dismissed (answered, rejected, or ended).
   void markCallEnded() {
     _callInProgress = false;
+    _activeCallOnAnotherDevice = false;
+    notifyListeners();
   }
 
   void subscribeToActiveConversation(String conversationId) {
@@ -1310,7 +1352,13 @@ class ConversationProvider extends ChangeNotifier {
   final Map<String, ActiveGroupCallInfo> activeGroupCalls = {};
 
   /// Callback set by HomeScreen to show incoming call overlay.
+  bool get activeCallOnAnotherDevice => _activeCallOnAnotherDevice;
   void Function(Map<String, dynamic> offer)? onIncomingCall;
+  void Function(Map<String, dynamic> offer)? onCallWaiting;
+  void Function(Map<String, dynamic> data)? onCallBusy;
+  void Function()? onActiveCallOnAnotherDevice;
+  void Function()? onCancelRinging;
+
 
   // ── Handle GROUP_CALL signals arriving via STOMP /user/queue/signal ─────────
   void handleGroupCallSignal(Map<String, dynamic> signal) {
@@ -1381,6 +1429,12 @@ class ConversationProvider extends ChangeNotifier {
     _messageCacheTimer?.cancel();
     authProviderUserId = null;
     _incomingCallSub?.cancel();
+    _callWaitingSub?.cancel();
+    _callBusySub?.cancel();
+    _callSyncSub?.cancel();
+    _callCollisionSub?.cancel();
+    _cancelRingingSub?.cancel();
+    _callEndedSub?.cancel();
     _incomingCallSub = null;
     _callInProgress  = false;
     activeGroupCalls.clear();

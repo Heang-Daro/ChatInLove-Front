@@ -35,6 +35,7 @@ dependencies:
   shared_preferences: ^2.2.2
   device_preview: ^1.3.1
   stomp_dart_client: ^1.0.1
+  floating: ^3.0.0
   image_picker: ^1.1.2  # For picking images from gallery/camera
   record: ^7.1.2       # For voice recording
   path_provider: ^2.1.3 # For saving audio files temporarily
@@ -93,7 +94,10 @@ flutter:
 
   assets:
     - assets/sounds/ringtone.mp3
-    - assets/sounds/ringback.mp3
+    - assets/sounds/ringback.wav
+    - assets/sounds/call_connected.wav
+    - assets/sounds/call_busy.wav
+    - assets/sounds/call_ended.wav
 
   # To add assets to your application, add an assets section, like this:
   # assets:

@@ -3,6 +3,7 @@ import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
+import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
 import '../ConversationPage.dart';
 import 'message_shortcuts.dart';
@@ -17,10 +18,6 @@ class ConversationTile extends StatelessWidget {
     required this.currentUserId,
   });
 
-  /// Formats a local DateTime into a readable time or date.
-  /// • Same day  → HH:mm  (e.g. "13:31")
-  /// • This week → Weekday (e.g. "Mon")
-  /// • Older     → dd/mm  (e.g. "12/11")
   String _formatTime(DateTime local) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -28,19 +25,15 @@ class ConversationTile extends StatelessWidget {
     final diff = today.difference(msgDay).inDays;
 
     if (diff == 0) {
-      // Same day — show HH:mm
       return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
     } else if (diff < 7) {
-      // Within the last week — show weekday name
       const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
       return days[local.weekday - 1];
     } else {
-      // Older — show day/month
       return '${local.day}/${local.month}';
     }
   }
 
-  /// Readable label for a CALL message shown in the conversation list.
   String _callLabel(String content) {
     final parts = content.split(':');
     final kind = parts.isNotEmpty ? parts[0].toUpperCase() : 'AUDIO';
@@ -54,7 +47,6 @@ class ConversationTile extends StatelessWidget {
     }
   }
 
-  /// Icon for CALL messages in the tile subtitle.
   IconData _callIcon(String content) {
     final rest = content.contains(':') ? content.split(':').sublist(1).join(':') : '';
     final isVideo = content.toUpperCase().startsWith('VIDEO');
@@ -64,16 +56,14 @@ class ConversationTile extends StatelessWidget {
     return isVideo ? Icons.videocam_rounded : Icons.call_rounded;
   }
 
-  /// Avatar for the tile — shows profile image when available.
-  Widget _buildAvatar(bool isGroup, String currentUserId) {
+  Widget _buildAvatar(BuildContext context, bool isGroup, String currentUserId) {
     if (isGroup) {
-      // Group: use group icon (could later support group images)
-      return CircleAvatar(
+      return const CircleAvatar(
         backgroundColor: Colors.pinkAccent,
-        child: const Icon(Icons.group, color: Colors.white),
+        child: Icon(Icons.group, color: Colors.white),
       );
     }
-    // Private: find the other member and use their profileImageUrl.
+
     final other = chat.members
         .where((m) => m.userId.trim() != currentUserId.trim() && m.leftAt == null)
         .firstOrNull;
@@ -82,19 +72,43 @@ class ConversationTile extends StatelessWidget {
         ? other!.username[0].toUpperCase()
         : '?';
 
-    if (avatarUrl != null && avatarUrl.isNotEmpty) {
-      return CircleAvatar(
-        backgroundColor: Colors.pinkAccent.withValues(alpha: 0.15),
-        backgroundImage: NetworkImage(avatarUrl),
-        onBackgroundImageError: (_, __) {},
-        child: null,
-      );
+    final avatarWidget = (avatarUrl != null && avatarUrl.isNotEmpty)
+        ? CircleAvatar(
+            backgroundColor: Colors.pinkAccent.withValues(alpha: 0.15),
+            backgroundImage: NetworkImage(avatarUrl),
+            onBackgroundImageError: (_, __) {},
+          )
+        : CircleAvatar(
+            backgroundColor: Colors.pinkAccent,
+            child: Text(initials,
+                style: const TextStyle(
+                    color: Colors.white, fontWeight: FontWeight.bold)),
+          );
+
+    final isOnline = other != null ? PresenceService().isOnline(other.userId) : false;
+
+    if (!isOnline) {
+      return avatarWidget;
     }
-    return CircleAvatar(
-      backgroundColor: Colors.pinkAccent,
-      child: Text(initials,
-          style: const TextStyle(
-              color: Colors.white, fontWeight: FontWeight.bold)),
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        avatarWidget,
+        Positioned(
+          right: 0,
+          bottom: 0,
+          child: Container(
+            width: 12,
+            height: 12,
+            decoration: BoxDecoration(
+              color: Colors.greenAccent.shade400,
+              shape: BoxShape.circle,
+              border: Border.all(color: Theme.of(context).scaffoldBackgroundColor, width: 2),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -109,7 +123,7 @@ class ConversationTile extends StatelessWidget {
       case MessageType.FILE:
         return Icons.insert_drive_file;
       case MessageType.CALL:
-        return null; // handled separately with _callIcon()
+        return null;
       case MessageType.SYSTEM:
         return Icons.info_outline;
       case MessageType.TEXT:
@@ -137,10 +151,8 @@ class ConversationTile extends StatelessWidget {
     }
   }
 
-  /// Strip markdown artifacts and shortcut templates so preview in ConversationTile is clean
   String _cleanMarkdownAndShortcuts(String raw) {
     var out = MessageShortcuts.apply(raw);
-    // Remove bold/italic asterisks, strikethrough, backticks
     out = out.replaceAll('***', '')
              .replaceAll('**', '')
              .replaceAll('*', '')
@@ -217,16 +229,13 @@ class ConversationTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final isGroup = chat.type == ConversationType.GROUP;
 
-    // Resolve chat name
     String chatName = chat.name ?? "";
 
     if (chatName.isEmpty && !isGroup) {
       final trimmedId = currentUserId.trim();
-
       final otherMembers = chat.members.where(
             (m) => m.userId.trim() != trimmedId && m.leftAt == null,
       );
-
       if (otherMembers.isNotEmpty) {
         chatName = otherMembers.first.username;
       }
@@ -236,7 +245,6 @@ class ConversationTile extends StatelessWidget {
       chatName = isGroup ? "Group Chat" : "Chat";
     }
 
-    // Apply shortcut transformations if chat name contains shortcuts
     if (chatName.contains('#')) {
       chatName = MessageShortcuts.apply(chatName)
           .replaceAll('***', '')
@@ -247,97 +255,101 @@ class ConversationTile extends StatelessWidget {
 
     final avatarIcon = isGroup ? Icons.group : Icons.person;
 
-    // Check read/unread status of the last message
     final lastMsg = chat.lastMessage;
     final bool hasUnreadMessage = lastMsg != null &&
         !lastMsg.isRead &&
-        lastMsg.senderId != currentUserId; // Only unread if sent by the other user
+        lastMsg.senderId != currentUserId;
 
     final bool isMyMessage = lastMsg != null && lastMsg.senderId == currentUserId;
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () {
-          Navigator.push(
-            context,
-            AnimatedPageRoute(
-              page: ConversationPage(
-                conversationId: chat.id,
-                chatName: chatName,
-                avatar: avatarIcon,
-                isGroup: isGroup,
+    return ListenableBuilder(
+      listenable: PresenceService(),
+      builder: (context, child) {
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              Navigator.push(
+                context,
+                AnimatedPageRoute(
+                  page: ConversationPage(
+                    conversationId: chat.id,
+                    chatName: chatName,
+                    avatar: avatarIcon,
+                    isGroup: isGroup,
+                  ),
+                ),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  _buildAvatar(context, isGroup, currentUserId),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                chatName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: hasUnreadMessage ? FontWeight.w900 : FontWeight.bold,
+                                  color: Theme.of(context).colorScheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              chat.lastMessageAt != null
+                                  ? _formatTime(chat.lastMessageAt!.toLocal())
+                                  : "",
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: hasUnreadMessage
+                                    ? Colors.pinkAccent
+                                    : Theme.of(context).colorScheme.onSurfaceVariant,
+                                fontWeight: hasUnreadMessage ? FontWeight.bold : FontWeight.normal,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _buildSubtitleContent(context, lastMsg, isMyMessage, hasUnreadMessage),
+                            ),
+                            if (hasUnreadMessage) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                width: 9,
+                                height: 9,
+                                decoration: const BoxDecoration(
+                                  color: Colors.pinkAccent,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
-          );
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              _buildAvatar(isGroup, currentUserId),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            chatName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: hasUnreadMessage ? FontWeight.w900 : FontWeight.bold,
-                              color: Theme.of(context).colorScheme.onSurface,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          chat.lastMessageAt != null
-                              ? _formatTime(chat.lastMessageAt!.toLocal())
-                              : "",
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: hasUnreadMessage
-                                ? Colors.pinkAccent
-                                : Theme.of(context).colorScheme.onSurfaceVariant,
-                            fontWeight: hasUnreadMessage ? FontWeight.bold : FontWeight.normal,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _buildSubtitleContent(context, lastMsg, isMyMessage, hasUnreadMessage),
-                        ),
-                        if (hasUnreadMessage) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            width: 9,
-                            height: 9,
-                            decoration: const BoxDecoration(
-                              color: Colors.pinkAccent,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

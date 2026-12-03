@@ -81,6 +81,8 @@ class GroupCallSignalingService {
   final Map<String, List<RTCIceCandidate>> _pendingCandidates = {};
 
   String? _callerId; // who started the call
+  bool _isBusyOrCalling = false;
+  bool get isBusyOrCalling => _isBusyOrCalling;
 
   // ── Public streams ─────────────────────────────────────────────────────────
   final StreamController<void> onParticipantsChanged =
@@ -91,6 +93,13 @@ class GroupCallSignalingService {
 
   final StreamController<String> onParticipantDeclined =
   StreamController.broadcast();
+
+  final StreamController<Map<String, dynamic>> onCallWaiting =
+  StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> onCallBusy =
+  StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> onCancelRinging =
+  StreamController<Map<String, dynamic>>.broadcast();
 
   List<GroupParticipant> get participants =>
       List.unmodifiable(_activeParticipants.values);
@@ -104,6 +113,11 @@ class GroupCallSignalingService {
 
   // ── Caller: start the call ─────────────────────────────────────────────────
   Future<void> startCall() async {
+    if (_isBusyOrCalling) {
+      onCallBusy.add(const {'type': 'CALL_REJECTED_BUSY'});
+      return;
+    }
+    _isBusyOrCalling = true;
     _callerId = localUserId;
     _localStream = await _getUserMedia();
     onLocalStream.add(_localStream!);
@@ -233,6 +247,7 @@ class GroupCallSignalingService {
       'callerUserId': localUserId,
       'isGroup': true,
     });
+    _isBusyOrCalling = false;
     await _teardown();
   }
 
@@ -250,8 +265,26 @@ class GroupCallSignalingService {
     final type = msg['type']?.toString();
     final from = msg['fromUserId']?.toString() ?? '';
 
+    if (type == 'CANCEL_RINGING') {
+      onCancelRinging.add(msg);
+      return;
+    }
+    if (type == 'CALL_REJECTED_BUSY' ||
+        type == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE') {
+      _isBusyOrCalling = false;
+      onCallBusy.add(msg);
+      return;
+    }
+    if (type == 'INCOMING_CALL' || type == 'CALL_OFFER') {
+      if (msg['isCallWaiting'] == true ||
+          msg['isCallWaiting']?.toString() == 'true') {
+        onCallWaiting.add(msg);
+        return;
+      }
+    }
     switch (type) {
       case 'JOIN_CALL':
+
         if (localUserId == _callerId) {
           _handleJoin(from, msg);
         }
@@ -521,5 +554,9 @@ class GroupCallSignalingService {
     if (!onParticipantsChanged.isClosed) onParticipantsChanged.close();
     if (!onLocalStream.isClosed) onLocalStream.close();
     if (!onParticipantDeclined.isClosed) onParticipantDeclined.close();
+    if (!onCallWaiting.isClosed) onCallWaiting.close();
+    if (!onCallBusy.isClosed) onCallBusy.close();
+    if (!onCancelRinging.isClosed) onCancelRinging.close();
   }
 }
+

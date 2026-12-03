@@ -7,7 +7,9 @@ import 'package:love_in_chat/model/emun/ConversationType.dart';
 import '../provider/AuthProvider.dart';
 import '../provider/ConversationProvider.dart';
 import '../service/CallKitService.dart';
+import '../service/CallOverlayController.dart';
 import '../service/NotificationService.dart';
+import '../service/PresenceService.dart';
 import '../util/AppBarStyle.dart';
 import 'ChatRequestScreen.dart';
 import 'ChatSearchDelegate.dart';
@@ -78,13 +80,71 @@ class _HomeScreenState extends State<HomeScreen> {
       };
 
       conversationProvider.initSocket(authProvider);
+      if (authProvider.accessToken != null) {
+        PresenceService().fetchOnlineUsers(authProvider.accessToken!);
+      }
 
       // Initialize CallKit event listeners and check cold-start active calls
+      CallKitService.onCallDismissed = conversationProvider.markCallEnded;
       CallKitService.initializeEventListeners(conversationProvider.callSignaling);
       CallKitService.checkActiveCallsOnLaunch(conversationProvider.callSignaling);
       CallKitService.requestPermissions();
 
       // Listen for incoming WebRTC calls and show the unified CallKit UI.
+      conversationProvider.onCallBusy = (data) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('You have an active call or your account is busy on another device.'),
+          duration: Duration(seconds: 3),
+        ));
+      };
+      conversationProvider.onActiveCallOnAnotherDevice = () {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showMaterialBanner(
+          const MaterialBanner(
+            content: Text('Active call on another device'),
+            leading: Icon(Icons.phone_in_talk_outlined, color: Colors.pinkAccent),
+            actions: [SizedBox.shrink()],
+          ),
+        );
+        Future.delayed(const Duration(seconds: 4), () {
+          if (mounted) ScaffoldMessenger.of(context).hideCurrentMaterialBanner();
+        });
+      };
+      conversationProvider.onCancelRinging = () {
+        CallKitService.endAllCalls();
+      };
+      conversationProvider.onCallWaiting = (offer) {
+        if (!mounted) return;
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => AlertDialog(
+            title: const Text('Call waiting'),
+            content: const Text('Another call is ringing. What would you like to do?'),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  conversationProvider.callSignaling.rejectCallWaiting(offer);
+                  Navigator.of(context).pop();
+                },
+                child: const Text('Decline'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  Navigator.of(context).pop();
+                  if (conversationProvider.callSignaling.hasActivePrivateCall) {
+                    await conversationProvider.callSignaling.hangup();
+                  }
+                  await conversationProvider.callSignaling.resetForCallWaiting();
+                  conversationProvider.onIncomingCall?.call(offer);
+                },
+                child: const Text('End Current & Accept'),
+              ),
+            ],
+          ),
+        );
+      };
       conversationProvider.onIncomingCall = (rawOffer) {
         if (!mounted) return;
 
@@ -99,6 +159,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (fromId.isEmpty || fromId == localUserId) {
           debugPrint(
               '[HomeScreen] Ignoring self-incoming call offer from $fromId');
+          conversationProvider.markCallEnded();
           return;
         }
 
@@ -259,6 +320,20 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 icon: const Icon(Icons.search_rounded, color: Colors.white),
               ),
+            ValueListenableBuilder<bool>(
+              valueListenable: CallOverlayController.minimizedNotifier,
+              builder: (_, minimized, __) {
+                if (!minimized || !CallOverlayController.isShowing) {
+                  return const SizedBox.shrink();
+                }
+                return IconButton(
+                  tooltip: 'Back to call',
+                  onPressed: CallOverlayController.expandCall,
+                  icon: const Icon(Icons.phone_in_talk_rounded,
+                      color: Colors.white),
+                );
+              },
+            ),
             PopupMenuButton<dynamic>(
               icon: const Icon(Icons.more_vert, color: Colors.white),
               onSelected: (value) {

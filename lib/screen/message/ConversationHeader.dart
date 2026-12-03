@@ -4,8 +4,8 @@ import 'package:provider/provider.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
-import '../../screen/CallScreen.dart';
-import '../../screen/GroupCallScreen.dart';
+import '../../service/CallOverlayController.dart';
+import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
 import 'ConversationDetailPage.dart';
 
@@ -101,8 +101,64 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
     );
   }
 
+  Widget _buildSubtitle(
+    BuildContext context,
+    ConversationProvider convoProvider,
+    ConversationResponse? currentConvo,
+    AuthProvider authProvider,
+  ) {
+    final typingUser = convoProvider.activeTypingUser;
+    if (typingUser != null && typingUser.isNotEmpty) {
+      return Text(
+        "$typingUser is typing...",
+        style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.bold),
+      );
+    }
+
+    if (isGroup) {
+      return const Text(
+        "Tap for group info & members",
+        style: TextStyle(fontSize: 11, color: Colors.white70),
+      );
+    }
+
+    if (currentConvo != null && authProvider.currentUserId != null) {
+      final currentUserId = authProvider.currentUserId!.trim();
+      final other = currentConvo.members
+          .where((m) => m.userId.trim() != currentUserId && m.leftAt == null)
+          .firstOrNull;
+
+      if (other != null) {
+        final isOnline = PresenceService().isOnline(other.userId);
+        if (isOnline) {
+          return const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.circle, color: Colors.greenAccent, size: 8),
+              SizedBox(width: 4),
+              Text("Online", style: TextStyle(fontSize: 11, color: Colors.white)),
+            ],
+          );
+        } else {
+          final label = PresenceService().lastSeenLabel(other.userId);
+          return Text(
+            label.isNotEmpty ? label : "Tap for contact info",
+            style: const TextStyle(fontSize: 11, color: Colors.white70),
+          );
+        }
+      }
+    }
+
+    return const Text(
+      "Tap for contact info",
+      style: TextStyle(fontSize: 11, color: Colors.white70),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final authProvider = context.read<AuthProvider>();
+
     return Consumer<ConversationProvider>(
       builder: (context, convoProvider, _) {
         final currentConvo = convoProvider.conversations
@@ -112,63 +168,62 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
             ? currentConvo!.name!
             : chatName;
 
-        return AppBar(
-          backgroundColor: Colors.pinkAccent,
-          title: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => _navigateToInfo(context),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    backgroundColor: Colors.white,
-                    radius: 18,
-                    child: Icon(avatar, color: Colors.pinkAccent, size: 20),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          displayTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 16, color: Colors.white, fontWeight: FontWeight.bold),
+        return ListenableBuilder(
+          listenable: PresenceService(),
+          builder: (context, _) {
+            return AppBar(
+              backgroundColor: Colors.pinkAccent,
+              title: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => _navigateToInfo(context),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                  child: Row(
+                    children: [
+                      CircleAvatar(
+                        backgroundColor: Colors.white,
+                        radius: 18,
+                        child: Icon(avatar, color: Colors.pinkAccent, size: 20),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              displayTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 16, color: Colors.white, fontWeight: FontWeight.bold),
+                            ),
+                            _buildSubtitle(context, convoProvider, currentConvo, authProvider),
+                          ],
                         ),
-                        Text(
-                          isGroup ? "Tap for group info & members" : "Tap for contact info",
-                          style: const TextStyle(fontSize: 11, color: Colors.white70),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
-          actions: [
-            // Quick rename button
-            IconButton(
-              tooltip: 'Edit Title',
-              icon: const Icon(Icons.edit_note_rounded, color: Colors.white),
-              onPressed: () => _showRenameDialog(context, displayTitle),
-            ),
-            // Audio call button
-            IconButton(
-              tooltip: isGroup ? 'Group voice call' : 'Voice call',
-              icon: const Icon(Icons.call, color: Colors.white),
-              onPressed: () => _startCall(context, video: false),
-            ),
-            // Video call button
-            IconButton(
-              tooltip: isGroup ? 'Group video call' : 'Video call',
-              icon: const Icon(Icons.videocam_outlined, color: Colors.white),
-              onPressed: () => _startCall(context, video: true),
-            ),
-            const SizedBox(width: 4),
-          ],
+              actions: [
+                IconButton(
+                  tooltip: 'Edit Title',
+                  icon: const Icon(Icons.edit_note_rounded, color: Colors.white),
+                  onPressed: () => _showRenameDialog(context, displayTitle),
+                ),
+                IconButton(
+                  tooltip: isGroup ? 'Group voice call' : 'Voice call',
+                  icon: const Icon(Icons.call, color: Colors.white),
+                  onPressed: () => _startCall(context, video: false),
+                ),
+                IconButton(
+                  tooltip: isGroup ? 'Group video call' : 'Video call',
+                  icon: const Icon(Icons.videocam_outlined, color: Colors.white),
+                  onPressed: () => _startCall(context, video: true),
+                ),
+                const SizedBox(width: 4),
+              ],
+            );
+          },
         );
       },
     );
@@ -185,38 +240,33 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
     if (conv == null) return;
 
     if (isGroup) {
-      // ── Group call — caller path ─────────────────────────────────────────
       final memberUserIds = conv.members
           .where((m) => m.userId != currentUserId && m.leftAt == null)
           .map((m) => m.userId)
           .toList();
 
-      Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => GroupCallScreen(
-          conversationId: conversationId,
-          groupName:      chatName,
-          isVideo:        video,
-          localUserId:    currentUserId,
-          memberUserIds:  memberUserIds,
-          // callerUserId is null → this device is the caller
-        ),
-      ));
+      CallOverlayController.showGroupCall(
+        context: context,
+        conversationId: conversationId,
+        groupName: chatName,
+        isVideo: video,
+        localUserId: currentUserId,
+        memberUserIds: memberUserIds,
+      );
     } else {
-      // ── 1-to-1 call ──────────────────────────────────────────────────────
       final other = conv.members
           .where((m) => m.userId != currentUserId && m.leftAt == null)
           .firstOrNull;
       if (other == null) return;
 
-      Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => CallScreen(
-          remoteUserId:     other.userId,
-          remoteName:       other.username,
-          conversationId:   conversationId,
-          isVideo:          video,
-          signalingService: convos.callSignaling,
-        ),
-      ));
+      CallOverlayController.showCall(
+        context: context,
+        remoteUserId: other.userId,
+        remoteName: other.username,
+        conversationId: conversationId,
+        isVideo: video,
+        signalingService: convos.callSignaling,
+      );
     }
   }
 

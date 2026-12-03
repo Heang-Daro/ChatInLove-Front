@@ -8,6 +8,7 @@ import 'package:stomp_dart_client/stomp_frame.dart';
 import 'StompService.dart';
 import 'CallKitService.dart';
 import 'CallRingtoneService.dart';
+import 'CallDeviceIdentity.dart';
 
 // ── Signal types ──────────────────────────────────────────────────────────────
 enum SignalType {
@@ -115,41 +116,57 @@ class CallSignalingService {
   final async.StreamController<SignalType> onCallEnded =
   async.StreamController<SignalType>.broadcast();
 
-  // ── Safe stream emitters ──────────────────────────────────────────────────
+  final async.StreamController<Map<String, dynamic>> onCallBusy =
+      async.StreamController<Map<String, dynamic>>.broadcast();
+  final async.StreamController<Map<String, dynamic>> onCallStateSync =
+      async.StreamController<Map<String, dynamic>>.broadcast();
+  final async.StreamController<Map<String, dynamic>> onCallCollision =
+      async.StreamController<Map<String, dynamic>>.broadcast();
+  final async.StreamController<Map<String, dynamic>> onCancelRinging =
+      async.StreamController<Map<String, dynamic>>.broadcast();
+  final async.StreamController<Map<String, dynamic>> onCallWaiting =
+      async.StreamController<Map<String, dynamic>>.broadcast();
+  final async.StreamController<Map<String, dynamic>> onCallMergedActive =
+      async.StreamController<Map<String, dynamic>>.broadcast();
+  final async.StreamController<Map<String, dynamic>> onTakeoverRequest =
+      async.StreamController<Map<String, dynamic>>.broadcast();
+  final async.StreamController<Map<String, dynamic>> onTakeoverPending =
+      async.StreamController<Map<String, dynamic>>.broadcast();
+  final async.StreamController<Map<String, dynamic>> onTakeoverResult =
+      async.StreamController<Map<String, dynamic>>.broadcast();
+
+  bool _isBusyOrCalling = false;
+  bool get isBusyOrCalling => _isBusyOrCalling;
+
+  void _addDeviceId(Map<String, dynamic> payload) {
+    final deviceId = CallDeviceIdentity.cachedId;
+    if (deviceId.isNotEmpty) payload['deviceId'] = deviceId;
+  }
+
+  bool get hasActivePrivateCall => _pc != null || _localStream != null;
+
+  // ── Public methods ─────────────────────────────────────────────────────────
 
   void _emitRemoteStream(MediaStream stream) {
     _remoteStream = stream;
-    if (!onRemoteStream.isClosed) {
-      onRemoteStream.add(stream);
-    }
+    if (!onRemoteStream.isClosed) onRemoteStream.add(stream);
   }
-
   void _emitLocalStream(MediaStream stream) {
     _localStream = stream;
-    if (!onLocalStream.isClosed) {
-      onLocalStream.add(stream);
-    }
+    if (!onLocalStream.isClosed) onLocalStream.add(stream);
   }
-
   void _emitIncomingCall(Map<String, dynamic> msg) {
-    if (!onIncomingCall.isClosed) {
-      onIncomingCall.add(msg);
-    }
+    if (!onIncomingCall.isClosed) onIncomingCall.add(msg);
   }
-
   void _emitCallEnded(SignalType type) {
-    if (!onCallEnded.isClosed) {
-      onCallEnded.add(type);
-    }
+    if (!onCallEnded.isClosed) onCallEnded.add(type);
   }
-
-  // ── STOMP subscription ────────────────────────────────────────────────────
-
   void listenForIncoming() {
+    async.unawaited(CallDeviceIdentity.getOrCreate());
     _stomp.subscribeToSignaling(_onSignalFrame);
   }
 
-  void _onSignalFrame(StompFrame frame) {
+  void _onSignalFrame(StompFrame frame) async {
     if (frame.body == null) return;
     Map<String, dynamic> msg;
     try {
@@ -159,8 +176,87 @@ class CallSignalingService {
     }
 
     final type = _parseSignalType(msg['type']?.toString());
+    final rawType = msg['type']?.toString().toUpperCase();
+
+    if (rawType == 'CALL_MERGED_ACTIVE') {
+      await CallRingtoneService.stop();
+      await CallKitService.endAllCalls();
+      _isBusyOrCalling = true;
+      if (!onCallMergedActive.isClosed) onCallMergedActive.add(msg);
+      return;
+    }
+    if (rawType == 'CALL_TAKEOVER_REQUEST') {
+      if (!onTakeoverRequest.isClosed) onTakeoverRequest.add(msg);
+      return;
+    }
+    if (rawType == 'CALL_TAKEOVER_PENDING') {
+      if (!onTakeoverPending.isClosed) onTakeoverPending.add(msg);
+      return;
+    }
+    if (rawType == 'CALL_TAKEOVER_RESULT') {
+      if (msg['status'] == 'denied') {
+        _isBusyOrCalling = false;
+        await _teardown();
+      }
+      if (!onTakeoverResult.isClosed) onTakeoverResult.add(msg);
+      return;
+    }
+
+    if (rawType == 'CALL_STATE_SYNC') {
+      final otherDevice = msg['deviceId']?.toString();
+      if (otherDevice != null &&
+          otherDevice.isNotEmpty &&
+          otherDevice != CallDeviceIdentity.cachedId) {
+        if (!onCallStateSync.isClosed) onCallStateSync.add(msg);
+      }
+      return;
+    }
+    if (rawType == 'CANCEL_RINGING') {
+      if (!onCancelRinging.isClosed) onCancelRinging.add(msg);
+      async.unawaited(CallRingtoneService.stop());
+      async.unawaited(CallKitService.endAllCalls());
+      return;
+    }
+    if (rawType == 'COLLISION_AUTO_ACCEPT') {
+      final offerUser = (msg['fromUserId'] ?? msg['callerUserId'])?.toString();
+      if (_isBusyOrCalling && offerUser != null && offerUser == _remoteUserId) {
+        async.unawaited(_autoAcceptCollision(msg));
+      } else if (!onCallCollision.isClosed) {
+        onCallCollision.add(msg);
+      }
+      return;
+    }
+    if (rawType == 'PONG') {
+      debugPrint('[Signaling] Received heartbeat pong');
+      return;
+    }
+    if (rawType == 'CALL-ENDED' || rawType == 'CALL_ENDED') {
+      final reason = msg['reason']?.toString() ?? 'NORMAL';
+      debugPrint('[Signaling] Call ended by server: $reason');
+      await _teardown();
+      _isBusyOrCalling = false;
+      _emitCallEnded(SignalType.callHangup);
+      async.unawaited(CallKitService.endAllCalls());
+      return;
+    }
+    if (rawType == 'CALL_REJECTED_BUSY' ||
+        rawType == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE') {
+      _isBusyOrCalling = false;
+      if (!onCallBusy.isClosed) onCallBusy.add(msg);
+      return;
+    }
+
     if (type == null) {
-      if (msg['type']?.toString() == 'GROUP_CALL_STARTED') {
+      if (rawType == 'INCOMING_CALL' || rawType == 'CALL_OFFER') {
+        if (msg['isCallWaiting'] == true ||
+            msg['isCallWaiting']?.toString() == 'true') {
+          if (!onCallWaiting.isClosed) onCallWaiting.add(msg);
+        } else {
+          _emitIncomingCall(msg);
+        }
+        return;
+      }
+      if (rawType == 'GROUP_CALL_STARTED') {
         final caller = msg['fromUserId'] ?? msg['callerUserId'];
         if (caller != null && caller != localUserId) {
           msg['isGroup'] = true;
@@ -176,12 +272,12 @@ class CallSignalingService {
       case SignalType.callOffer:
         final fromId = (msg['fromUserId'] ?? msg['callerUserId'])?.toString();
         if (fromId != null && fromId.isNotEmpty && fromId != localUserId) {
-          // Do NOT clear _pendingCandidates here. Trickle ICE routinely makes
-          // candidates arrive before the offer (observed 24 candidates then the
-          // offer); wiping them on offer receipt leaves the callee with no
-          // remote candidates and the call never connects. Stale candidates
-          // from a previous call are already dropped by _teardown().
-          _emitIncomingCall(msg);
+          if (msg['isCallWaiting'] == true ||
+              msg['isCallWaiting']?.toString() == 'true') {
+            if (!onCallWaiting.isClosed) onCallWaiting.add(msg);
+          } else {
+            _emitIncomingCall(msg);
+          }
         }
         break;
       case SignalType.callAnswer:
@@ -194,9 +290,10 @@ class CallSignalingService {
       case SignalType.callCancel:
       case SignalType.callHangup:
       case SignalType.callBusy:
-        _teardown();
+        await _teardown();
+        _isBusyOrCalling = false;
         _emitCallEnded(type);
-        CallKitService.endAllCalls();
+        async.unawaited(CallKitService.endAllCalls());
         break;
     }
   }
@@ -204,7 +301,30 @@ class CallSignalingService {
   // ── Outbound signaling helpers ────────────────────────────────────────────
 
   void _send(String targetUserId, Map<String, dynamic> payload) {
+    _addDeviceId(payload);
     _stomp.sendSignal(targetUserId, payload);
+  }
+
+  void respondToTakeover({
+    required String requestId,
+    required bool approved,
+  }) {
+    _send(localUserId, {
+      'type': 'CALL_TAKEOVER_RESPONSE',
+      'requestId': requestId,
+      'approved': approved,
+    });
+  }
+
+  void sendPing(String targetUserId) {
+    _send(targetUserId, {'type': 'ping'});
+  }
+
+  void sendEndCall(String targetUserId, String sessionId) {
+    _send(targetUserId, {
+      'type': 'end-call',
+      'callId': sessionId,
+    });
   }
 
   // ── Start a call (caller side) ────────────────────────────────────────────
@@ -214,6 +334,13 @@ class CallSignalingService {
     required String conversationId,
     bool video = false,
   }) async {
+    if (_isBusyOrCalling) {
+      if (!onCallBusy.isClosed) {
+        onCallBusy.add(const {'type': 'CALL_REJECTED_BUSY'});
+      }
+      return;
+    }
+    _isBusyOrCalling = true;
     await _teardown();
     _remoteUserId = remoteUserId;
     _conversationId = conversationId;
@@ -223,6 +350,17 @@ class CallSignalingService {
     _emitLocalStream(stream);
 
     await _createPeerConnection();
+
+    final stateSync = <String, dynamic>{
+      'type': 'CALL_STATE_SYNC',
+      'state': 'ACTIVE',
+      'callType': video ? 'VIDEO' : 'AUDIO',
+      'conversationId': conversationId,
+      'fromUserId': localUserId,
+    };
+    _addDeviceId(stateSync);
+    _send(remoteUserId, stateSync);
+
     _localStream!.getTracks().forEach((t) => _pc!.addTrack(t, _localStream!));
 
     final offer = await _pc!.createOffer(_offerSdpConstraints);
@@ -235,6 +373,13 @@ class CallSignalingService {
       'callType': video ? 'VIDEO' : 'AUDIO',
       'sdp': offer.toMap(),
     });
+  }
+
+  Future<void> _autoAcceptCollision(Map<String, dynamic> offerMsg) async {
+    await answerCall(
+      offerMsg: offerMsg,
+      video: offerMsg['callType']?.toString().toUpperCase() == 'VIDEO',
+    );
   }
 
   // ── Answer an incoming call (callee side) ─────────────────────────────────
@@ -251,6 +396,7 @@ class CallSignalingService {
     _remoteUserId = offerMsg['fromUserId']?.toString();
     _conversationId = offerMsg['conversationId']?.toString();
     _isOffer = false;
+    _isBusyOrCalling = true;
 
     final stream = await _getUserMedia(video: video);
     _emitLocalStream(stream);
@@ -305,15 +451,15 @@ class CallSignalingService {
     }
 
     if (_callSessionId != null && _callSessionId!.isNotEmpty) {
+      final action = offerMsg['isCallWaiting'] == true ? 'answer-and-end-current' : 'accept';
       async.unawaited(CallKitService.postCallAction(
-        'accept',
+        action,
         _callSessionId!,
         sdp: answer.toMap(),
       ));
     }
   }
 
-  /// បើកកាមេរ៉ាអំឡុងពេលកំពុង Voice Call (Upgrade Audio -> Video Call)
   Future<void> enableVideo() async {
     if (_pc == null || _localStream == null) return;
     if (_localStream!.getVideoTracks().isNotEmpty) {
@@ -358,6 +504,28 @@ class CallSignalingService {
     });
   }
 
+  void rejectCallWaiting(Map<String, dynamic> offerMsg) {
+    final sessionId = offerMsg['callSessionId']?.toString() ??
+        offerMsg['callId']?.toString() ?? '';
+    async.unawaited(_stomp.sendCallAction('reject', sessionId,
+        payload: <String, dynamic>{
+          'fromUserId': localUserId,
+          'conversationId': offerMsg['conversationId'],
+          'deviceId': CallDeviceIdentity.cachedId,
+        }));
+  }
+
+  Future<void> endCallSession(Map<String, dynamic> call) async {
+    final sessionId = call['callSessionId']?.toString() ??
+        call['callId']?.toString() ?? '';
+    await _stomp.sendCallAction('end', sessionId,
+        payload: <String, dynamic>{
+          'fromUserId': localUserId,
+          'conversationId': call['conversationId'],
+          'deviceId': CallDeviceIdentity.cachedId,
+        });
+  }
+
   // ── Hang up ───────────────────────────────────────────────────────────────
 
   Future<void> hangup() async {
@@ -371,6 +539,7 @@ class CallSignalingService {
       });
     }
     await _teardown();
+    _isBusyOrCalling = false;
   }
 
   // ── Peer connection lifecycle ─────────────────────────────────────────────
@@ -475,7 +644,11 @@ class CallSignalingService {
     _conversationId = null;
   }
 
-  // ── Speaker / mute toggles ────────────────────────────────────────────────
+  Future<void> resetForCallWaiting() async {
+    await _teardown();
+    _isBusyOrCalling = false;
+    await CallKitService.endAllCalls();
+  }
 
   void toggleMute(bool muted) {
     _localStream?.getAudioTracks().forEach((t) => t.enabled = !muted);
@@ -493,9 +666,19 @@ class CallSignalingService {
 
   void dispose() {
     _teardown();
+    _isBusyOrCalling = false;
     if (!onRemoteStream.isClosed) onRemoteStream.close();
     if (!onLocalStream.isClosed) onLocalStream.close();
     if (!onIncomingCall.isClosed) onIncomingCall.close();
     if (!onCallEnded.isClosed) onCallEnded.close();
+    if (!onCallBusy.isClosed) onCallBusy.close();
+    if (!onCallStateSync.isClosed) onCallStateSync.close();
+    if (!onCallCollision.isClosed) onCallCollision.close();
+    if (!onCancelRinging.isClosed) onCancelRinging.close();
+    if (!onCallWaiting.isClosed) onCallWaiting.close();
+    if (!onCallMergedActive.isClosed) onCallMergedActive.close();
+    if (!onTakeoverRequest.isClosed) onTakeoverRequest.close();
+    if (!onTakeoverPending.isClosed) onTakeoverPending.close();
+    if (!onTakeoverResult.isClosed) onTakeoverResult.close();
   }
 }

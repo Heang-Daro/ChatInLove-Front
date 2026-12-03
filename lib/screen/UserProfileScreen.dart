@@ -92,14 +92,17 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
         maxWidth: foreground ? 1600 : 1024, // keep uploads small on mobile data
       );
     } catch (_) {
-      _toast('Could not access ${source == ImageSource.camera ? 'the camera' : 'your photos'}. '
-          'Check app permissions in Settings.', error: true);
+      _toast(
+        'Could not access ${source == ImageSource.camera ? 'the camera' : 'your photos'}. '
+            'Check app permissions in Settings.',
+        error: true,
+      );
       return;
     }
     if (image == null || !mounted) return;
 
     setState(() =>
-        foreground ? _uploadingForeground = true : _uploadingProfile = true);
+    foreground ? _uploadingForeground = true : _uploadingProfile = true);
 
     String? error;
     try {
@@ -112,7 +115,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
 
     if (!mounted) return;
     setState(() =>
-        foreground ? _uploadingForeground = false : _uploadingProfile = false);
+    foreground ? _uploadingForeground = false : _uploadingProfile = false);
     _toast(
       error ?? (foreground ? 'Banner updated' : 'Profile photo updated'),
       error: error != null,
@@ -202,7 +205,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
         return _buildProfile(
           context,
           username:
-              u?.username.isNotEmpty == true ? u!.username : 'My profile',
+          u?.username.isNotEmpty == true ? u!.username : 'My profile',
           email: u?.email ?? '',
           avatarUrl: u?.profileImageUrl,
           foregroundUrl: u?.foregroundImageUrl,
@@ -221,12 +224,12 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
   }
 
   Widget _buildProfile(
-    BuildContext context, {
-    required String username,
-    required String email,
-    String? avatarUrl,
-    String? foregroundUrl,
-  }) {
+      BuildContext context, {
+        required String username,
+        required String email,
+        String? avatarUrl,
+        String? foregroundUrl,
+      }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
@@ -236,24 +239,27 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
           // Keeps the layout readable on tablets / web.
           constraints: const BoxConstraints(maxWidth: 640),
           child: Column(children: [
-            // ── Banner + overlapping avatar (one Stack = no layout gap) ─────
+            // ── Banner + overlapping avatar (expanded hit-test bounds) ───────
             Stack(
-              clipBehavior: Clip.none,
               alignment: Alignment.topCenter,
               children: [
-                GestureDetector(
-                  onTap: () => _openImage(foregroundUrl, 'banner'),
-                  child: Hero(
-                    tag: 'banner',
-                    child: ClipRRect(
-                      borderRadius: const BorderRadius.vertical(
-                          bottom: Radius.circular(24)),
-                      child: SizedBox(
-                        width: double.infinity,
-                        height: _bannerHeight,
-                        child: _NetworkImage(
-                          url: foregroundUrl,
-                          fallback: const _BannerPlaceholder(),
+                // Bottom padding expands Stack height so the camera button is tappable
+                Padding(
+                  padding: const EdgeInsets.only(bottom: _avatarRadius),
+                  child: GestureDetector(
+                    onTap: () => _openImage(foregroundUrl, 'banner'),
+                    child: Hero(
+                      tag: 'banner',
+                      child: ClipRRect(
+                        borderRadius: const BorderRadius.vertical(
+                            bottom: Radius.circular(24)),
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: _bannerHeight,
+                          child: _NetworkImage(
+                            url: foregroundUrl,
+                            fallback: const _BannerPlaceholder(),
+                          ),
                         ),
                       ),
                     ),
@@ -276,7 +282,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                     ),
                   ),
                 Positioned(
-                  bottom: -_avatarRadius,
+                  bottom: 0,
                   child: _AvatarWithEdit(
                     url: avatarUrl,
                     isOwner: widget.isOwner,
@@ -288,8 +294,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
               ],
             ),
 
-            // Space for the half of the avatar that hangs below the banner.
-            const SizedBox(height: _avatarRadius + 12),
+            const SizedBox(height: 12),
 
             // ── Name + email ────────────────────────────────────────────────
             Padding(
@@ -488,7 +493,7 @@ class _VisitorActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final shape =
-        RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
+    RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -497,23 +502,23 @@ class _VisitorActions extends StatelessWidget {
         height: 48,
         child: requestSent
             ? OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(shape: shape),
-                onPressed: null,
-                icon: const Icon(Icons.hourglass_top_rounded, size: 18),
-                label: const Text('Request sent'),
-              )
+          style: OutlinedButton.styleFrom(shape: shape),
+          onPressed: null,
+          icon: const Icon(Icons.hourglass_top_rounded, size: 18),
+          label: const Text('Request sent'),
+        )
             : FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: _brand,
-                  foregroundColor: Colors.white,
-                  shape: shape,
-                ),
-                onPressed: sending ? null : onSendMessage,
-                icon: sending
-                    ? const _Spinner(size: 18, color: Colors.white)
-                    : const Icon(Icons.chat_bubble_outline_rounded, size: 18),
-                label: Text(sending ? 'Opening chat…' : 'Send message'),
-              ),
+          style: FilledButton.styleFrom(
+            backgroundColor: _brand,
+            foregroundColor: Colors.white,
+            shape: shape,
+          ),
+          onPressed: sending ? null : onSendMessage,
+          icon: sending
+              ? const _Spinner(size: 18, color: Colors.white)
+              : const Icon(Icons.chat_bubble_outline_rounded, size: 18),
+          label: Text(sending ? 'Opening chat…' : 'Send message'),
+        ),
       ),
     );
   }
@@ -550,17 +555,17 @@ class _BannerPlaceholder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: [
-              Colors.pinkAccent.withValues(alpha: 0.3),
-              Colors.pinkAccent.withValues(alpha: 0.08),
-            ],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
-      );
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        colors: [
+          Colors.pinkAccent.withValues(alpha: 0.3),
+          Colors.pinkAccent.withValues(alpha: 0.08),
+        ],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      ),
+    ),
+  );
 }
 
 class _Spinner extends StatelessWidget {
@@ -570,10 +575,10 @@ class _Spinner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        width: size,
-        height: size,
-        child: CircularProgressIndicator(strokeWidth: 2, color: color),
-      );
+    width: size,
+    height: size,
+    child: CircularProgressIndicator(strokeWidth: 2, color: color),
+  );
 }
 
 // ── Full-screen, pinch-to-zoom viewer ────────────────────────────────────────

@@ -3,9 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/service/CallKitService.dart';
+import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/StompService.dart';
-import 'GroupCallScreen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Design tokens
@@ -82,16 +82,17 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
     HapticFeedback.mediumImpact();
     CallRingtoneService.stop();
     CallKitService.endAllCalls();
-    Navigator.of(context).pushReplacement(MaterialPageRoute(
-      builder: (_) => GroupCallScreen(
-        conversationId: widget.conversationId,
-        groupName: widget.groupName,
-        isVideo: widget.isVideo,
-        localUserId: widget.localUserId,
-        callerUserId: widget.callerUserId,
-        callerUsername: widget.callerUsername,
-      ),
-    ));
+    final rootCtx = navigatorKey.currentContext ?? context;
+    if (mounted) Navigator.of(context).pop();
+    CallOverlayController.showGroupCall(
+      context: rootCtx,
+      conversationId: widget.conversationId,
+      groupName: widget.groupName,
+      isVideo: widget.isVideo,
+      localUserId: widget.localUserId,
+      callerUserId: widget.callerUserId,
+      callerUsername: widget.callerUsername,
+    );
   }
 
   void _decline() {

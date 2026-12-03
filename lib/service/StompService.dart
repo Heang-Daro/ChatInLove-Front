@@ -7,6 +7,8 @@ import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'CallDeviceIdentity.dart';
+import 'PresenceService.dart';
 
 class StompService {
   static final StompService _instance = StompService._internal();
@@ -116,6 +118,9 @@ class StompService {
             _notifyIncoming(message);
           });
 
+          // 1.8. Subscribe to presence broadcasts
+          _doSubscribePresence();
+
           // 2. Re-bind active conversation topic subscriptions
           _activeConversationSubscriptions.forEach((id, callback) {
             _doSubscribeConversation(id, callback);
@@ -186,6 +191,24 @@ class StompService {
     } else {
       _pendingSubscriptions.add(() => _doSubscribeConversation(conversationId, onMessage));
     }
+  }
+
+  void _doSubscribePresence() {
+    if (_stompClient == null || !_isConnected) return;
+    _stompClient!.subscribe(
+      destination: '/topic/presence',
+      callback: (StompFrame frame) {
+        if (frame.body != null) {
+          try {
+            final data = json.decode(frame.body!) as Map<String, dynamic>;
+            debugPrint('>>> PRESENCE FRAME RECEIVED: ${frame.body} <<<');
+            PresenceService().updateFromMap(data);
+          } catch (e) {
+            debugPrint('Error parsing presence frame: $e');
+          }
+        }
+      },
+    );
   }
 
   void _doSubscribeTyping(String conversationId, Function(Map<String, dynamic>) onTyping) {
@@ -349,7 +372,7 @@ class StompService {
     }
     _stompClient!.send(
       destination: '/app/signal/$targetUserId',
-      body: json.encode(payload),
+      body: json.encode(_withDeviceIdentity(payload)),
     );
   }
 
@@ -361,7 +384,32 @@ class StompService {
     }
     _stompClient!.send(
       destination: '/app/signal/group/$conversationId',
-      body: json.encode(payload),
+      body: json.encode(_withDeviceIdentity(payload)),
     );
   }
+
+  Future<void> sendCallAction(String action, String sessionId,
+      {Map<String, dynamic>? payload}) async {
+    if (_stompClient == null || !_isConnected) {
+      debugPrint('[Signaling] STOMP not connected — cannot send call action');
+      return;
+    }
+    await CallDeviceIdentity.getOrCreate();
+    final body = _withDeviceIdentity(<String, dynamic>{
+      'callSessionId': sessionId,
+      'callId': sessionId,
+      ...?payload,
+    });
+    _stompClient!.send(
+      destination: '/app/call.$action',
+      body: json.encode(body),
+    );
+  }
+}
+
+Map<String, dynamic> _withDeviceIdentity(Map<String, dynamic> payload) {
+  final copy = Map<String, dynamic>.from(payload);
+  final deviceId = CallDeviceIdentity.cachedId;
+  if (deviceId.isNotEmpty) copy['deviceId'] = deviceId;
+  return copy;
 }

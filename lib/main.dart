@@ -13,13 +13,6 @@ import 'package:love_in_chat/service/ChatAppearanceService.dart';
 import 'package:love_in_chat/service/NotificationService.dart';
 import 'package:provider/provider.dart';
 
-// Top-level function for background FCM messages
-@pragma('vm:entry-point')
-Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  await Firebase.initializeApp();
-  debugPrint('Handling a background message: ${message.messageId}');
-}
-
 void main() async {
   // ថែទាំការผูก Binding ឱ្យបានត្រឹមត្រូវ
   WidgetsFlutterBinding.ensureInitialized();

@@ -90,14 +90,23 @@ class AuthProvider extends ChangeNotifier {
 
   Future<void> _fetchUserProfile(String token) async {
     try {
-      final response = await http.get(Uri.parse('$baseUrl/principal'), headers: {
+      var response = await http.get(Uri.parse('$REST_URL/api/users/me'), headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $token',
       }).timeout(_timeout);
+
+      if (response.statusCode != 200) {
+        response = await http.get(Uri.parse('$baseUrl/principal'), headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        }).timeout(_timeout);
+      }
+
       if (response.statusCode == 200) {
         _currentUser = UserResponse.fromJson(json.decode(response.body));
         notifyListeners();
         syncFcmToken();
+        syncPushTokens();
       }
     } catch (_) {}
   }
@@ -417,7 +426,16 @@ class AuthProvider extends ChangeNotifier {
     final token = _accessToken;
     if (token != null && token.isNotEmpty) {
       try {
-        await http.post(Uri.parse('$baseUrl/logout'), headers: {'Authorization': 'Bearer $token'}).timeout(const Duration(seconds: 5));
+        var res = await http.post(
+          Uri.parse('$REST_URL/api/users/logout'),
+          headers: {'Authorization': 'Bearer $token'},
+        ).timeout(const Duration(seconds: 5));
+        if (res.statusCode != 200 && res.statusCode != 204) {
+          await http.post(
+            Uri.parse('$baseUrl/logout'),
+            headers: {'Authorization': 'Bearer $token'},
+          ).timeout(const Duration(seconds: 5));
+        }
       } catch (_) {}
     }
     final prefs = await SharedPreferences.getInstance();
@@ -429,6 +447,19 @@ class AuthProvider extends ChangeNotifier {
       await AccountManager.removeAccount(userId);
     }
     notifyListeners();
+  }
+
+  Future<void> logoutAll() async {
+    final token = _accessToken;
+    if (token != null && token.isNotEmpty) {
+      try {
+        await http.post(
+          Uri.parse('$REST_URL/api/users/logout-all'),
+          headers: {'Authorization': 'Bearer $token'},
+        ).timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
+    await logout();
   }
 
   /// Switches to a different already-saved account using its stored refresh

@@ -182,14 +182,25 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
     });
 
     try {
-      final response = await _auth
+      var response = await _auth
           .authorizedRequest(
             (token) => http.get(
-          Uri.parse('$_baseUrl/devices'),
+          Uri.parse('$REST_URL/api/users/device-sessions'),
           headers: _headers(token),
         ),
       )
           .timeout(_timeout);
+
+      if (response.statusCode != 200) {
+        response = await _auth
+            .authorizedRequest(
+              (token) => http.get(
+            Uri.parse('$_baseUrl/devices'),
+            headers: _headers(token),
+          ),
+        )
+            .timeout(_timeout);
+      }
 
       if (!mounted) return;
 
@@ -235,14 +246,25 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
     setState(() => _isWorking = true);
 
     try {
-      final response = await _auth
+      var response = await _auth
           .authorizedRequest(
             (token) => http.delete(
-          Uri.parse('$_baseUrl/devices/${device.id}'),
+          Uri.parse('$REST_URL/api/users/device-sessions/${device.id}'),
           headers: _headers(token),
         ),
       )
           .timeout(_timeout);
+
+      if (response.statusCode != 200 && response.statusCode != 204) {
+        response = await _auth
+            .authorizedRequest(
+              (token) => http.delete(
+            Uri.parse('$_baseUrl/devices/${device.id}'),
+            headers: _headers(token),
+          ),
+        )
+            .timeout(_timeout);
+      }
 
       if (!mounted) return;
 

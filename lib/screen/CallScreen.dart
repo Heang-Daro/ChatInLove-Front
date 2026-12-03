@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show FontFeature, ImageFilter;
+import 'dart:ui' show FontFeature;
 
+import 'package:floating/floating.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -14,6 +15,7 @@ import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/CallSignalingService.dart';
+import 'package:love_in_chat/service/SystemPipService.dart';
 import 'HomeScreen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -24,12 +26,17 @@ class _C {
   static final Color brand = Colors.pinkAccent.shade400;
   static const Color bg = Color(0xFF0D090C);
   static const Color surface = Color(0xFF241820);
+  static const Color pipCard = Color(0xFF18191C);
   static const Color danger = Color(0xFFE53935);
   static const Color online = Color(0xFF4CD964);
 }
 
-String _initial(String name) =>
-    name.trim().isNotEmpty ? name.trim()[0].toUpperCase() : '?';
+String _initials(String name) {
+  final parts = name.trim().split(RegExp(r'\s+'));
+  if (parts.isEmpty || parts.first.isEmpty) return '?';
+  if (parts.length == 1) return parts.first[0].toUpperCase();
+  return '${parts.first[0]}${parts[1][0]}'.toUpperCase();
+}
 
 class CallScreen extends StatefulWidget {
   final String remoteUserId;
@@ -58,10 +65,12 @@ class _CallScreenState extends State<CallScreen> {
 
   final _localRenderer = RTCVideoRenderer();
   final _remoteRenderer = RTCVideoRenderer();
+  final _floating = Floating();
 
   StreamSubscription? _remoteSub;
   StreamSubscription? _localSub;
   StreamSubscription? _endedSub;
+  StreamSubscription? _busySub;
 
   AuthProvider? _auth;
   ConversationProvider? _convos;
@@ -75,16 +84,31 @@ class _CallScreenState extends State<CallScreen> {
   bool _leaving = false;
   bool _showUi = true;
   bool _minimized = false;
+  String? _statusOverride;
+
+  void _onOverlayMinimizeChanged() {
+    if (!mounted) return;
+    final next = CallOverlayController.isMinimized;
+    if (_minimized == next) return;
+    setState(() {
+      _minimized = next;
+      if (!next) _showUi = true;
+    });
+    if (!next) _scheduleHide();
+  }
 
   bool get _isCaller => widget.incomingOffer == null;
 
-  bool get _hasActiveVideo {
+  bool get _hasRemoteVideo {
     if (!_connected) return false;
     final remoteTracks = _remoteRenderer.srcObject?.getVideoTracks() ?? [];
-    final remoteVideoActive =
-        remoteTracks.isNotEmpty && remoteTracks.any((t) => t.enabled);
-    return !_cameraOff || remoteVideoActive;
+    return remoteTracks.isNotEmpty && remoteTracks.any((t) => t.enabled);
   }
+
+  bool get _hasLocalVideo =>
+      !_cameraOff && (_localRenderer.srcObject?.getVideoTracks().isNotEmpty ?? false);
+
+  bool get _hasActiveVideo => _connected && (!_cameraOff || _hasRemoteVideo);
 
   Duration _elapsed = Duration.zero;
   Timer? _timer;
@@ -105,6 +129,7 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   String get _statusLabel {
+    if (_statusOverride != null) return _statusOverride!;
     if (_connected) return _durationLabel;
     return _isCaller && _ringing ? 'Ringing…' : 'Connecting…';
   }
@@ -126,19 +151,41 @@ class _CallScreenState extends State<CallScreen> {
     }
   }
 
-  // ── Minimize / Expand ────────────────────────────────────────────────────
+  // ── Minimize / System PiP / Expand ───────────────────────────────────────
+
+  Future<void> _setupAutoPip() async {
+    try {
+      final available = await _floating.isPipAvailable;
+      if (available && !_leaving && mounted) {
+        await SystemPipService.enableForCall(numerator: 3, denominator: 4);
+      }
+    } catch (e) {
+      debugPrint('[CallScreen] AutoPiP error: $e');
+    }
+  }
+
+  Future<void> _enterSystemPip() async {
+    try {
+      final available = await _floating.isPipAvailable;
+      if (available && !_leaving && mounted) {
+        await SystemPipService.enterPipNow(numerator: 3, denominator: 4);
+      }
+    } catch (e) {
+      debugPrint('[CallScreen] Manual PiP error: $e');
+    }
+  }
 
   void _minimizeCall() {
     if (_minimized || _leaving) return;
     HapticFeedback.lightImpact();
-    CallOverlayController.isMinimized = true;
+    CallOverlayController.minimizeCall();
     setState(() => _minimized = true);
   }
 
   void _expandCall() {
     if (!_minimized) return;
     HapticFeedback.selectionClick();
-    CallOverlayController.isMinimized = false;
+    CallOverlayController.expandCall();
     setState(() {
       _minimized = false;
       _showUi = true;
@@ -152,6 +199,8 @@ class _CallScreenState extends State<CallScreen> {
   void initState() {
     super.initState();
     _cameraOff = !widget.isVideo;
+    _minimized = CallOverlayController.isMinimized;
+    CallOverlayController.minimizedNotifier.addListener(_onOverlayMinimizeChanged);
     try {
       _auth = context.read<AuthProvider>();
       _convos = context.read<ConversationProvider>();
@@ -163,12 +212,13 @@ class _CallScreenState extends State<CallScreen> {
 
   Future<void> _onRemoteStreamReady(MediaStream stream) async {
     _ringTimer?.cancel();
-    await CallRingtoneService.stop();
+    await CallRingtoneService.playConnected();
     if (!mounted) return;
     setState(() {
       _remoteRenderer.srcObject = stream;
       _connected = true;
       _ringing = false;
+      _statusOverride = null;
     });
     _startTimer();
     _scheduleHide();
@@ -176,6 +226,7 @@ class _CallScreenState extends State<CallScreen> {
 
   Future<void> _initCall() async {
     unawaited(CallRingtoneService.stop());
+    unawaited(_setupAutoPip());
 
     await _localRenderer.initialize();
     await _remoteRenderer.initialize();
@@ -183,7 +234,6 @@ class _CallScreenState extends State<CallScreen> {
 
     final sig = widget.signalingService;
 
-    // ភ្ជាប់ Stream Listeners
     _remoteSub = sig.onRemoteStream.stream.listen(_onRemoteStreamReady);
 
     _localSub = sig.onLocalStream.stream.listen((stream) {
@@ -192,18 +242,47 @@ class _CallScreenState extends State<CallScreen> {
     });
 
     _endedSub = sig.onCallEnded.stream.listen((type) async {
+      if (_leaving) return;
       _ringTimer?.cancel();
       if (_connected) {
+        await CallRingtoneService.playCallEnded();
         await _sendCallMessage(_durationLabel);
+        _leave();
       } else {
+        await CallRingtoneService.playBusy();
+        if (mounted) {
+          setState(() {
+            _ringing = false;
+            _statusOverride = type == SignalType.callReject
+                ? 'Call declined'
+                : type == SignalType.callBusy
+                    ? 'Line busy'
+                    : 'No answer';
+          });
+        }
         await _sendCallMessage(
           type == SignalType.callReject ? 'REJECTED' : 'MISSED',
         );
+        await Future.delayed(const Duration(milliseconds: 1100));
+        _leave();
       }
+    });
+
+    _busySub = sig.onCallBusy.stream.listen((_) async {
+      if (_leaving) return;
+      _ringTimer?.cancel();
+      await CallRingtoneService.playBusy();
+      if (mounted) {
+        setState(() {
+          _ringing = false;
+          _statusOverride = 'Line busy';
+        });
+      }
+      await _sendCallMessage('MISSED');
+      await Future.delayed(const Duration(milliseconds: 1100));
       _leave();
     });
 
-    // ពិនិត្យមើលថាតើ Stream មានរួចហើយឬនៅ (ការពារ Race Condition)
     if (sig.latestLocalStream != null) {
       _localRenderer.srcObject = sig.latestLocalStream;
     }
@@ -229,7 +308,6 @@ class _CallScreenState extends State<CallScreen> {
           video: widget.isVideo,
         );
       } else {
-        // រង់ចាំ STOMP ភ្ជាប់រួចរាល់ (អតិបរមា 3 វិនាទី) ករណី Activity ទើប Resume
         for (int i = 0; i < 30; i++) {
           if (sig.stomp.isConnected) break;
           await Future.delayed(const Duration(milliseconds: 100));
@@ -242,6 +320,7 @@ class _CallScreenState extends State<CallScreen> {
       }
     } catch (e) {
       debugPrint('[CallScreen] call setup failed: $e');
+      await CallRingtoneService.playBusy();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -277,6 +356,14 @@ class _CallScreenState extends State<CallScreen> {
 
   Future<void> _onRingTimeout() async {
     if (_connected || _leaving) return;
+    await CallRingtoneService.playBusy();
+    if (mounted) {
+      setState(() {
+        _ringing = false;
+        _statusOverride = 'No answer';
+      });
+    }
+    await Future.delayed(const Duration(milliseconds: 1100));
     await _hangup(outcomeOverride: 'MISSED');
   }
 
@@ -291,6 +378,8 @@ class _CallScreenState extends State<CallScreen> {
     try {
       _convos?.markCallEnded();
     } catch (_) {}
+
+    unawaited(SystemPipService.endCallPip(exitPip: true));
 
     if (CallOverlayController.isShowing) {
       CallOverlayController.closeCall();
@@ -316,6 +405,14 @@ class _CallScreenState extends State<CallScreen> {
   Future<void> _hangup({String? outcomeOverride}) async {
     if (_leaving) return;
     _ringTimer?.cancel();
+
+    if (outcomeOverride == null) {
+      if (_connected) {
+        await CallRingtoneService.playCallEnded();
+      } else {
+        await CallRingtoneService.stop();
+      }
+    }
 
     final outcome =
         outcomeOverride ?? (_connected ? _durationLabel : 'CANCELLED');
@@ -415,10 +512,15 @@ class _CallScreenState extends State<CallScreen> {
     _remoteSub?.cancel();
     _localSub?.cancel();
     _endedSub?.cancel();
+    _busySub?.cancel();
+    CallOverlayController.minimizedNotifier
+        .removeListener(_onOverlayMinimizeChanged);
     _localRenderer.dispose();
     _remoteRenderer.dispose();
+    _floating.dispose();
     CallRingtoneService.stop();
     CallKitService.endAllCalls();
+    unawaited(SystemPipService.endCallPip(exitPip: true));
     Helper.setSpeakerphoneOn(false).catchError((_) {});
     super.dispose();
   }
@@ -427,24 +529,42 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final liveVideo = _hasActiveVideo;
-
-    if (_minimized) {
-      return _FloatingCallBubble(
+    // Handles native Android System PiP (when app goes to Home Screen)
+    return PiPSwitcher(
+      floating: _floating,
+      childWhenEnabled: _SmallCallCard(
         remoteName: widget.remoteName,
-        isVideo: liveVideo,
-        connected: _connected,
-        statusLabel: _statusLabel,
+        muted: _muted,
+        hasRemoteVideo: _hasRemoteVideo && _remoteRenderer.srcObject != null,
         remoteRenderer: _remoteRenderer,
-        hasRemoteVideo: liveVideo && _remoteRenderer.srcObject != null,
+        hasLocalVideo: _hasLocalVideo && _localRenderer.srcObject != null,
+        localRenderer: _localRenderer,
+        isSystemPip: true,
+      ),
+      childWhenDisabled: _buildMainOrOverlay(context),
+    );
+  }
+
+  Widget _buildMainOrOverlay(BuildContext context) {
+    // Handles In-App Floating Small Card (when user navigates inside app)
+    if (_minimized) {
+      return _DraggableSmallCallBubble(
+        remoteName: widget.remoteName,
+        muted: _muted,
+        hasRemoteVideo: _hasRemoteVideo && _remoteRenderer.srcObject != null,
+        remoteRenderer: _remoteRenderer,
+        hasLocalVideo: _hasLocalVideo && _localRenderer.srcObject != null,
+        localRenderer: _localRenderer,
         onExpand: _expandCall,
         onHangup: () {
           HapticFeedback.mediumImpact();
           _hangup();
         },
+        onSystemPip: _enterSystemPip,
       );
     }
 
+    final liveVideo = _hasActiveVideo;
     final pad = MediaQuery.of(context).padding;
     final uiVisible = _showUi || !liveVideo;
 
@@ -496,43 +616,26 @@ class _CallScreenState extends State<CallScreen> {
                 ),
               ),
 
-            // Header (Live Video Call)
-            if (liveVideo)
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: _AutoHide(
-                  visible: uiVisible,
-                  hiddenOffset: const Offset(0, -0.4),
-                  child: _VideoHeader(
-                    name: widget.remoteName,
-                    status: _statusLabel,
-                    muted: _muted,
-                    onMinimize: _minimizeCall,
-                  ),
+            // Top Header (Works for BOTH Voice & Video)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: _AutoHide(
+                visible: uiVisible,
+                hiddenOffset: const Offset(0, -0.4),
+                child: _CallHeader(
+                  name: widget.remoteName,
+                  status: _statusLabel,
+                  muted: _muted,
+                  showTitle: liveVideo,
+                  onMinimize: _minimizeCall,
+                  onSystemPip: _enterSystemPip,
                 ),
               ),
+            ),
 
-            // ប៊ូតុង Minimize សម្រាប់ Voice Call ឬពេលកំពុង Ringing
-            if (!liveVideo)
-              Positioned(
-                top: pad.top + 10,
-                left: 16,
-                child: IconButton(
-                  onPressed: _minimizeCall,
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.white.withValues(alpha: 0.14),
-                  ),
-                  icon: const Icon(
-                    Icons.picture_in_picture_alt_rounded,
-                    color: Colors.white,
-                    size: 20,
-                  ),
-                ),
-              ),
-
-            // Controls
+            // Bottom Controls
             Positioned(
               left: 0,
               right: 0,
@@ -597,7 +700,7 @@ class _CallScreenState extends State<CallScreen> {
         ],
         SafeArea(
           child: Padding(
-            padding: const EdgeInsets.only(bottom: 120),
+            padding: const EdgeInsets.only(bottom: 110),
             child: _CallerInfo(
               name: widget.remoteName,
               status: _statusLabel,
@@ -613,44 +716,216 @@ class _CallScreenState extends State<CallScreen> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Floating Call Bubble (Minimized State)
+// Small Call Card (Dark Card + Mic + Mini Cam + Avatar)
 // ─────────────────────────────────────────────────────────────────────────────
 
-class _FloatingCallBubble extends StatefulWidget {
+class _SmallCallCard extends StatelessWidget {
   final String remoteName;
-  final bool isVideo;
-  final bool connected;
-  final String statusLabel;
-  final RTCVideoRenderer remoteRenderer;
+  final bool muted;
   final bool hasRemoteVideo;
-  final VoidCallback onExpand;
-  final VoidCallback onHangup;
+  final RTCVideoRenderer remoteRenderer;
+  final bool hasLocalVideo;
+  final RTCVideoRenderer localRenderer;
+  final bool isSystemPip;
+  final VoidCallback? onExpand;
+  final VoidCallback? onHangup;
 
-  const _FloatingCallBubble({
+  const _SmallCallCard({
     required this.remoteName,
-    required this.isVideo,
-    required this.connected,
-    required this.statusLabel,
-    required this.remoteRenderer,
+    required this.muted,
     required this.hasRemoteVideo,
-    required this.onExpand,
-    required this.onHangup,
+    required this.remoteRenderer,
+    required this.hasLocalVideo,
+    required this.localRenderer,
+    this.isSystemPip = false,
+    this.onExpand,
+    this.onHangup,
   });
 
   @override
-  State<_FloatingCallBubble> createState() => _FloatingCallBubbleState();
+  Widget build(BuildContext context) {
+    final initials = _initials(remoteName);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: _C.pipCard,
+        borderRadius: BorderRadius.circular(isSystemPip ? 0 : 22),
+        border: isSystemPip
+            ? null
+            : Border.all(color: Colors.white.withValues(alpha: 0.12), width: 1.2),
+        boxShadow: isSystemPip
+            ? null
+            : [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.65),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(isSystemPip ? 0 : 21),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // 1. Background: Remote Video OR Centered Avatar + Name
+            if (hasRemoteVideo)
+              RTCVideoView(
+                remoteRenderer,
+                objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+              )
+            else
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const SizedBox(height: 8),
+                  CircleAvatar(
+                    radius: 30,
+                    backgroundColor: const Color(0xFF569CD6),
+                    child: Text(
+                      initials,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      remoteName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+
+            // 2. Top-Left Mic Indicator
+            Positioned(
+              top: 10,
+              left: 10,
+              child: Icon(
+                muted ? Icons.mic_off_rounded : Icons.mic_none_rounded,
+                color: muted ? _C.danger : Colors.white.withValues(alpha: 0.85),
+                size: 20,
+              ),
+            ),
+
+            // 3. Top-Right Local Camera Mini Preview
+            if (hasLocalVideo)
+              Positioned(
+                top: 8,
+                right: 8,
+                width: 42,
+                height: 58,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.black,
+                      border: Border.all(color: Colors.white24, width: 1),
+                    ),
+                    child: RTCVideoView(
+                      localRenderer,
+                      mirror: true,
+                      objectFit:
+                      RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                    ),
+                  ),
+                ),
+              ),
+
+            // 4. Quick action buttons when in-app floating
+            if (!isSystemPip && onExpand != null && onHangup != null)
+              Positioned(
+                top: 6,
+                right: hasLocalVideo ? 56 : 8,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _miniCircleBtn(
+                      icon: Icons.open_in_full_rounded,
+                      color: Colors.white.withValues(alpha: 0.16),
+                      onTap: onExpand!,
+                    ),
+                    const SizedBox(width: 4),
+                    _miniCircleBtn(
+                      icon: Icons.call_end_rounded,
+                      color: _C.danger,
+                      onTap: onHangup!,
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _miniCircleBtn({
+    required IconData icon,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 24,
+        height: 24,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        child: Icon(icon, color: Colors.white, size: 13),
+      ),
+    );
+  }
 }
 
-class _FloatingCallBubbleState extends State<_FloatingCallBubble> {
-  double _left = 16;
-  double _top = 90;
+class _DraggableSmallCallBubble extends StatefulWidget {
+  final String remoteName;
+  final bool muted;
+  final bool hasRemoteVideo;
+  final RTCVideoRenderer remoteRenderer;
+  final bool hasLocalVideo;
+  final RTCVideoRenderer localRenderer;
+  final VoidCallback onExpand;
+  final VoidCallback onHangup;
+  final VoidCallback onSystemPip;
+
+  const _DraggableSmallCallBubble({
+    required this.remoteName,
+    required this.muted,
+    required this.hasRemoteVideo,
+    required this.remoteRenderer,
+    required this.hasLocalVideo,
+    required this.localRenderer,
+    required this.onExpand,
+    required this.onHangup,
+    required this.onSystemPip,
+  });
+
+  @override
+  State<_DraggableSmallCallBubble> createState() =>
+      _DraggableSmallCallBubbleState();
+}
+
+class _DraggableSmallCallBubbleState extends State<_DraggableSmallCallBubble> {
+  double _left = 190;
+  double _top = 72;
 
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
-    final w = widget.isVideo ? 124.0 : 168.0;
-    final h = widget.isVideo ? 176.0 : 68.0;
-    final initial = _initial(widget.remoteName);
+    const w = 164.0;
+    const h = 176.0;
 
     return Stack(
       children: [
@@ -661,6 +936,7 @@ class _FloatingCallBubbleState extends State<_FloatingCallBubble> {
             color: Colors.transparent,
             child: GestureDetector(
               onTap: widget.onExpand,
+              onLongPress: widget.onSystemPip,
               onPanUpdate: (d) {
                 setState(() {
                   _left += d.delta.dx;
@@ -674,160 +950,25 @@ class _FloatingCallBubbleState extends State<_FloatingCallBubble> {
                       : 12.0;
                 });
               },
-              child: Container(
+              child: SizedBox(
                 width: w,
                 height: h,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E131A),
-                  borderRadius: BorderRadius.circular(widget.isVideo ? 18 : 34),
-                  border: Border.all(color: _C.brand, width: 2),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.55),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(widget.isVideo ? 16 : 32),
-                  child: widget.isVideo
-                      ? Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (widget.hasRemoteVideo)
-                        RTCVideoView(
-                          widget.remoteRenderer,
-                          objectFit: RTCVideoViewObjectFit
-                              .RTCVideoViewObjectFitCover,
-                        )
-                      else
-                        Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            CircleAvatar(
-                              radius: 26,
-                              backgroundColor: _C.brand,
-                              child: Text(
-                                initial,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8),
-                              child: Text(
-                                widget.statusLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 24),
-                          ],
-                        ),
-                      Positioned(
-                        bottom: 6,
-                        left: 0,
-                        right: 0,
-                        child: Row(
-                          mainAxisAlignment:
-                          MainAxisAlignment.spaceEvenly,
-                          children: [
-                            _miniBtn(
-                              icon: Icons.open_in_full_rounded,
-                              color: Colors.black54,
-                              onTap: widget.onExpand,
-                            ),
-                            _miniBtn(
-                              icon: Icons.call_end_rounded,
-                              color: _C.danger,
-                              onTap: widget.onHangup,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  )
-                      : Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 20,
-                          backgroundColor: _C.brand,
-                          child: Text(
-                            initial,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                widget.remoteName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                widget.statusLabel,
-                                style: TextStyle(
-                                  color: widget.connected
-                                      ? _C.online
-                                      : Colors.white70,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                child: _SmallCallCard(
+                  remoteName: widget.remoteName,
+                  muted: widget.muted,
+                  hasRemoteVideo: widget.hasRemoteVideo,
+                  remoteRenderer: widget.remoteRenderer,
+                  hasLocalVideo: widget.hasLocalVideo,
+                  localRenderer: widget.localRenderer,
+                  isSystemPip: false,
+                  onExpand: widget.onExpand,
+                  onHangup: widget.onHangup,
                 ),
               ),
             ),
           ),
         ),
       ],
-    );
-  }
-
-  Widget _miniBtn({
-    required IconData icon,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 30,
-        height: 30,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        child: Icon(icon, color: Colors.white, size: 15),
-      ),
     );
   }
 }
@@ -844,9 +985,9 @@ class _Backdrop extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: RadialGradient(
-          center: const Alignment(0, -0.5),
-          radius: 1.3,
-          colors: [_C.brand.withValues(alpha: 0.30), _C.bg],
+          center: const Alignment(0, -0.45),
+          radius: 1.35,
+          colors: [_C.brand.withValues(alpha: 0.34), _C.bg],
         ),
       ),
     );
@@ -941,8 +1082,8 @@ class _CallerInfo extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _RippleAvatar(name: name, rippling: waiting, size: 128),
-          const SizedBox(height: 28),
+          _RippleAvatar(name: name, rippling: waiting, size: 132),
+          const SizedBox(height: 24),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 32),
             child: Text(
@@ -952,24 +1093,29 @@ class _CallerInfo extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 28,
                 color: Colors.white,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
                 letterSpacing: 0.2,
               ),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (connected) ...[
-                const _PulseDot(color: _C.online),
-                const SizedBox(width: 8),
+                const Icon(
+                  Icons.signal_cellular_alt_rounded,
+                  color: Colors.white,
+                  size: 16,
+                ),
+                const SizedBox(width: 6),
               ],
               Text(
                 status,
                 style: const TextStyle(
-                  fontSize: 17,
-                  color: Colors.white70,
+                  fontSize: 16,
+                  color: Colors.white,
+                  fontWeight: FontWeight.w500,
                   fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
@@ -984,7 +1130,7 @@ class _CallerInfo extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(
                     horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.12),
+                  color: Colors.white.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Row(
@@ -1055,7 +1201,7 @@ class _RippleAvatarState extends State<_RippleAvatar>
   @override
   Widget build(BuildContext context) {
     final size = widget.size;
-    final box = size * 2.1;
+    final box = size * 1.6;
 
     return SizedBox(
       width: box,
@@ -1069,27 +1215,22 @@ class _RippleAvatarState extends State<_RippleAvatar>
               if (widget.rippling)
                 for (var i = 0; i < 3; i++) _ring((_c.value + i / 3) % 1.0),
               Container(
-                width: size + 14,
-                height: size + 14,
+                width: size + 22,
+                height: size + 22,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  border: Border.all(
-                    color: widget.rippling
-                        ? Colors.white.withValues(alpha: 0.35)
-                        : _C.brand,
-                    width: 3,
-                  ),
+                  color: Colors.white.withValues(alpha: 0.14),
                 ),
               ),
               CircleAvatar(
                 radius: size / 2,
                 backgroundColor: _C.brand,
                 child: Text(
-                  _initial(widget.name),
+                  _initials(widget.name),
                   style: TextStyle(
-                    fontSize: size * 0.4,
+                    fontSize: size * 0.36,
                     color: Colors.white,
-                    fontWeight: FontWeight.bold,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
@@ -1101,7 +1242,7 @@ class _RippleAvatarState extends State<_RippleAvatar>
   }
 
   Widget _ring(double t) {
-    final scale = 1.0 + t * 0.95;
+    final scale = 1.0 + t * 0.65;
     return Opacity(
       opacity: (1 - t) * 0.35,
       child: Container(
@@ -1117,20 +1258,24 @@ class _RippleAvatarState extends State<_RippleAvatar>
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Live video: header + picture-in-picture
+// Header (Diagonal Minimize Icon + Video Title)
 // ─────────────────────────────────────────────────────────────────────────────
 
-class _VideoHeader extends StatelessWidget {
+class _CallHeader extends StatelessWidget {
   final String name;
   final String status;
   final bool muted;
+  final bool showTitle;
   final VoidCallback onMinimize;
+  final VoidCallback onSystemPip;
 
-  const _VideoHeader({
+  const _CallHeader({
     required this.name,
     required this.status,
     required this.muted,
+    required this.showTitle,
     required this.onMinimize,
+    required this.onSystemPip,
   });
 
   @override
@@ -1138,8 +1283,9 @@ class _VideoHeader extends StatelessWidget {
     final top = MediaQuery.of(context).padding.top;
 
     return Container(
-      padding: EdgeInsets.fromLTRB(16, top + 10, 20, 32),
-      decoration: BoxDecoration(
+      padding: EdgeInsets.fromLTRB(12, top + 8, 16, 24),
+      decoration: showTitle
+          ? BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
@@ -1148,55 +1294,69 @@ class _VideoHeader extends StatelessWidget {
             Colors.transparent,
           ],
         ),
-      ),
+      )
+          : null,
       child: Row(
         children: [
           IconButton(
+            tooltip: 'Minimize Call',
             onPressed: onMinimize,
-            style: IconButton.styleFrom(
-              backgroundColor: Colors.white.withValues(alpha: 0.14),
-            ),
             icon: const Icon(
-              Icons.picture_in_picture_alt_rounded,
+              Icons.close_fullscreen_rounded,
               color: Colors.white,
-              size: 20,
+              size: 24,
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Row(
-                  children: [
-                    const _PulseDot(color: _C.online),
-                    const SizedBox(width: 6),
-                    Text(
-                      status,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 14,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
+          if (showTitle) ...[
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
                     ),
-                  ],
-                ),
-              ],
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      const _PulseDot(color: _C.online),
+                      const SizedBox(width: 6),
+                      Text(
+                        status,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13.5,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ] else
+            const Spacer(),
+
+          IconButton(
+            tooltip: 'Pop out over Home Screen',
+            onPressed: onSystemPip,
+            icon: Icon(
+              Icons.picture_in_picture_alt_rounded,
+              color: Colors.white.withValues(alpha: 0.85),
+              size: 22,
             ),
           ),
-          if (muted)
+
+          if (muted && showTitle)
             Container(
+              margin: const EdgeInsets.only(left: 4),
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
                 color: Colors.white.withValues(alpha: 0.14),
@@ -1328,7 +1488,7 @@ class _PipStageState extends State<_PipStage> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Control bar
+// Control bar (Speaker, Start Video, Mute, End Call)
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _ControlBar extends StatelessWidget {
@@ -1356,21 +1516,15 @@ class _ControlBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final buttons = <Widget>[
       _ControlButton(
-        icon: muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-        label: muted ? 'Unmute' : 'Mute',
-        active: muted,
-        onTap: onMute,
-      ),
-      _ControlButton(
         icon: speakerOn ? Icons.volume_up_rounded : Icons.hearing_rounded,
-        label: speakerOn ? 'Speaker' : 'Earpiece',
+        label: 'Speaker',
         active: speakerOn,
         onTap: onSpeaker,
       ),
       _ControlButton(
         icon: cameraOff ? Icons.videocam_off_rounded : Icons.videocam_rounded,
-        label: cameraOff ? 'Start cam' : 'Stop cam',
-        active: cameraOff,
+        label: cameraOff ? 'Start Video' : 'Stop Video',
+        active: !cameraOff,
         onTap: onCameraToggle,
       ),
       if (!cameraOff)
@@ -1380,36 +1534,24 @@ class _ControlBar extends StatelessWidget {
           onTap: onSwitchCamera,
         ),
       _ControlButton(
+        icon: muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+        label: muted ? 'Unmute' : 'Mute',
+        active: muted,
+        onTap: onMute,
+      ),
+      _ControlButton(
         icon: Icons.call_end_rounded,
-        label: 'End',
+        label: 'End Call',
         danger: true,
-        size: 64,
         onTap: onHangup,
       ),
     ];
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(40),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.42),
-            borderRadius: BorderRadius.circular(40),
-            border: Border.all(color: Colors.white12),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var i = 0; i < buttons.length; i++) ...[
-                if (i > 0) const SizedBox(width: 12),
-                buttons[i],
-              ],
-            ],
-          ),
-        ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: buttons,
       ),
     );
   }
@@ -1420,7 +1562,6 @@ class _ControlButton extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   final bool active;
-  final bool enabled;
   final bool danger;
   final double size;
 
@@ -1429,9 +1570,8 @@ class _ControlButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.active = false,
-    this.enabled = true,
     this.danger = false,
-    this.size = 56,
+    this.size = 60,
   });
 
   @override
@@ -1440,72 +1580,48 @@ class _ControlButton extends StatelessWidget {
         ? _C.danger
         : active
         ? Colors.white
-        : Colors.white.withValues(alpha: 0.16);
+        : Colors.white.withValues(alpha: 0.22);
     final Color fg = (active && !danger) ? _C.bg : Colors.white;
 
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: label,
-      child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 150),
-        opacity: enabled ? 1 : 0.35,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enabled ? onTap : null,
-          child: SizedBox(
-            width: 58,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  height: 64,
-                  child: Center(
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
-                      width: size,
-                      height: size,
-                      decoration: BoxDecoration(
-                        color: bg,
-                        shape: BoxShape.circle,
-                        boxShadow: danger
-                            ? [
-                          BoxShadow(
-                            color: _C.danger.withValues(alpha: 0.45),
-                            blurRadius: 14,
-                            offset: const Offset(0, 4),
-                          ),
-                        ]
-                            : null,
-                      ),
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 180),
-                        transitionBuilder: (child, anim) =>
-                            ScaleTransition(scale: anim, child: child),
-                        child: Icon(
-                          icon,
-                          key: ValueKey(icon),
-                          color: fg,
-                          size: size * 0.45,
-                        ),
-                      ),
-                    ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: SizedBox(
+        width: 66,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                color: bg,
+                shape: BoxShape.circle,
+                boxShadow: danger
+                    ? [
+                  BoxShadow(
+                    color: _C.danger.withValues(alpha: 0.45),
+                    blurRadius: 14,
+                    offset: const Offset(0, 4),
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
+                ]
+                    : null,
+              ),
+              child: Icon(icon, color: fg, size: 26),
             ),
-          ),
+            const SizedBox(height: 8),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
         ),
       ),
     );

@@ -14,7 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import 'package:love_in_chat/api/api.dart';
-import '../screen/GroupCallScreen.dart';
+import 'CallDeviceIdentity.dart';
 import 'CallOverlayController.dart';
 import 'CallRingtoneService.dart';
 import 'CallSignalingService.dart';
@@ -35,16 +35,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   final data = message.data;
   debugPrint('[FCM Background] High-priority data payload received: $data');
 
-  final type = data['type']?.toString().toUpperCase();
-
-  if (type == 'INCOMING_CALL' || type == 'CALL_OFFER') {
-    await CallKitService.showIncomingCall(data);
-  } else if (type == 'CALL_CANCELLED' ||
-      type == 'CALL_CANCEL' ||
-      type == 'CALL_HANGUP' ||
-      type == 'CALL_REJECT') {
-    await CallKitService.endAllCalls();
-  }
+  await CallKitService.handleRemoteMessageData(data);
 }
 
 class CallKitService {
@@ -52,6 +43,11 @@ class CallKitService {
   static final Set<String> _acceptedSessions = {};
   static CallSignalingService? _signalingService;
   static StreamSubscription? _eventSub;
+  static StreamSubscription<RemoteMessage>? _fcmForegroundSub;
+
+  /// Optional callback notified whenever a CallKit incoming call is dismissed,
+  /// declined, timed out, or ended so providers can clear in-progress state.
+  static VoidCallback? onCallDismissed;
 
   /// True while WE are ending the CallKit UI (after accept/decline), so the
   /// resulting actionCallEnded event doesn't tear down the real call.
@@ -67,6 +63,33 @@ class CallKitService {
 
   static void setSignalingService(CallSignalingService service) {
     _signalingService = service;
+  }
+
+  /// Processes an incoming FCM data payload for both background and foreground
+  /// call events.
+  static Future<void> handleRemoteMessageData(Map<String, dynamic> data) async {
+    if (data.isEmpty) return;
+    final type = data['type']?.toString().toUpperCase().trim() ?? '';
+
+    if (type == 'INCOMING_CALL' ||
+        type == 'CALL_OFFER' ||
+        type == 'GROUP_CALL_STARTED') {
+      final prefs = await SharedPreferences.getInstance();
+      final localUserId = prefs.getString(_kUserId) ?? '';
+      final fromId =
+          (data['fromUserId'] ?? data['callerUserId'])?.toString() ?? '';
+      if (localUserId.isNotEmpty && fromId == localUserId) {
+        return;
+      }
+      await showIncomingCall(data);
+    } else if (type == 'CALL_CANCELLED' ||
+        type == 'CALL_CANCEL' ||
+        type == 'CANCEL_RINGING' ||
+        type == 'CALL_HANGUP' ||
+        type == 'CALL_REJECT' ||
+        type == 'CALL_ENDED') {
+      await endAllCalls();
+    }
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -93,8 +116,6 @@ class CallKitService {
     return value;
   }
 
-  /// ធានាថា offer['sdp'] តែងតែមានទម្រង់ {'type': 'offer', 'sdp': '...'} ត្រឹមត្រូវ
-  /// ទោះបីជាមកពី FCM String ឬ STOMP Map ក៏ដោយ
   static Map<String, dynamic> _normalizeOfferPayload(dynamic raw) {
     final map = _deepNormalizeMap(raw);
     final rawSdp = map['sdp'];
@@ -141,22 +162,29 @@ class CallKitService {
   // Show / end
   // ───────────────────────────────────────────────────────────────────────────
 
-  /// Displays the native CallKit incoming call UI (foreground, background, killed)
+  static String _firstNonEmpty(List<dynamic> values) {
+    for (final v in values) {
+      final s = v?.toString().trim() ?? '';
+      if (s.isNotEmpty && s != 'null') return s;
+    }
+    return '';
+  }
+
   static Future<void> showIncomingCall(Map<String, dynamic> data) async {
     final normalizedData = _normalizeOfferPayload(data);
 
-    final callId = normalizedData['callId']?.toString() ??
-        normalizedData['callSessionId']?.toString() ??
-        normalizedData['conversationId']?.toString() ??
-        const Uuid().v4();
+    final resolvedId = _firstNonEmpty([
+      normalizedData['callId'],
+      normalizedData['callSessionId'],
+      normalizedData['conversationId'],
+    ]);
+    final callId = resolvedId.isNotEmpty ? resolvedId : const Uuid().v4();
 
-    // In-isolate dedupe
-    if (_handledCallIds.contains(callId)) {
-      debugPrint('[CallKit] Call ID $callId already handled. Skipping.');
+    if (_handledCallIds.contains(callId) || _acceptedSessions.contains(callId)) {
+      debugPrint('[CallKit] Call ID $callId already handled/accepted. Skipping.');
       return;
     }
 
-    // Cross-isolate dedupe
     try {
       final active = await FlutterCallkitIncoming.activeCalls();
       if (active is List && active.any((c) => c['id']?.toString() == callId)) {
@@ -198,6 +226,10 @@ class CallKitService {
         backgroundColor: '#1A0F16',
         actionColor: '#F50057',
         textColor: '#ffffff',
+        incomingCallNotificationChannelName: 'Incoming Calls',
+        missedCallNotificationChannelName: 'Missed Calls',
+        isShowFullLockedScreen: true,
+        isImportant: true,
       ),
       ios: const IOSParams(
         iconName: 'CallKitIcon',
@@ -218,15 +250,13 @@ class CallKitService {
     await FlutterCallkitIncoming.showCallkitIncoming(params);
   }
 
-  /// Dismisses all active CallKit calls
   static Future<void> endAllCalls() async {
     _handledCallIds.clear();
     _acceptedSessions.clear();
+    onCallDismissed?.call();
     await FlutterCallkitIncoming.endAllCalls();
   }
 
-  /// Ends the CallKit UI after the user accepted/declined, without letting the
-  /// resulting "ended" event hang up the real call.
   static Future<void> _endCallKitUiSilently() async {
     _suppressEnded = true;
     _handledCallIds.clear();
@@ -241,9 +271,15 @@ class CallKitService {
   // Event listeners
   // ───────────────────────────────────────────────────────────────────────────
 
-  /// Initialize CallKit event listeners for Accept, Decline, Timeout, and Ended
   static void initializeEventListeners(CallSignalingService signalingService) {
     _signalingService = signalingService;
+
+    _fcmForegroundSub?.cancel();
+    _fcmForegroundSub = FirebaseMessaging.onMessage.listen((RemoteMessage msg) {
+      if (msg.data.isNotEmpty) {
+        unawaited(handleRemoteMessageData(msg.data));
+      }
+    });
 
     _eventSub?.cancel();
     _eventSub = FlutterCallkitIncoming.onEvent.listen((CallEvent? event) async {
@@ -264,7 +300,9 @@ class CallKitService {
           break;
         case Event.actionCallTimeout:
           _handledCallIds.clear();
+          _acceptedSessions.clear();
           await CallRingtoneService.stop();
+          onCallDismissed?.call();
           break;
         case Event.actionCallEnded:
           _handledCallIds.clear();
@@ -272,7 +310,9 @@ class CallKitService {
             _suppressEnded = false;
             break;
           }
+          _acceptedSessions.clear();
           await CallRingtoneService.stop();
+          onCallDismissed?.call();
           break;
         default:
           break;
@@ -281,10 +321,9 @@ class CallKitService {
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Accept / Decline
+  // Accept / Decline / Takeover REST APIs
   // ───────────────────────────────────────────────────────────────────────────
 
-  /// POST /api/calls/{action}/{sessionId}. Returns true on 2xx.
   static Future<bool> postCallAction(String action, String sessionId,
       {Map<String, dynamic>? sdp}) async {
     if (sessionId.isEmpty) return false;
@@ -294,13 +333,26 @@ class CallKitService {
       if (token == null || token.isEmpty) return false;
 
       final bodyData = <String, dynamic>{};
+      final deviceId = CallDeviceIdentity.cachedId;
+      if (deviceId.isNotEmpty) {
+        bodyData['deviceId'] = deviceId;
+      }
       if (sdp != null) {
         bodyData['sdp'] = sdp;
       }
 
+      final Uri uri;
+      if (action == 'answer-and-end-current') {
+        uri = Uri.parse('$REST_URL/api/calls/$sessionId/answer-and-end-current');
+      } else if (action == 'join-and-end-current') {
+        uri = Uri.parse('$REST_URL/api/groups/calls/$sessionId/join-and-end-current');
+      } else {
+        uri = Uri.parse('$REST_URL/api/calls/$action/$sessionId');
+      }
+
       final res = await http
           .post(
-        Uri.parse('$REST_URL/api/calls/$action/$sessionId'),
+        uri,
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
@@ -316,7 +368,52 @@ class CallKitService {
     }
   }
 
-  /// Waits for MaterialApp to build (needed on cold start from a killed state).
+  static Future<bool> approveTakeover(String requestId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString(_kAccessToken);
+      if (token == null || token.isEmpty) return false;
+
+      final res = await http.post(
+        Uri.parse('$REST_URL/api/calls/takeover/$requestId/approve'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+          if (CallDeviceIdentity.cachedId.isNotEmpty)
+            'X-Device-Id': CallDeviceIdentity.cachedId,
+        },
+      ).timeout(const Duration(seconds: 5));
+
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (e) {
+      debugPrint('[CallKit] approveTakeover error: $e');
+      return false;
+    }
+  }
+
+  static Future<bool> denyTakeover(String requestId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString(_kAccessToken);
+      if (token == null || token.isEmpty) return false;
+
+      final res = await http.post(
+        Uri.parse('$REST_URL/api/calls/takeover/$requestId/deny'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+          if (CallDeviceIdentity.cachedId.isNotEmpty)
+            'X-Device-Id': CallDeviceIdentity.cachedId,
+        },
+      ).timeout(const Duration(seconds: 5));
+
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (e) {
+      debugPrint('[CallKit] denyTakeover error: $e');
+      return false;
+    }
+  }
+
   static Future<NavigatorState?> _waitForNavigator() async {
     for (var i = 0; i < 50; i++) {
       final nav = navigatorKey.currentState;
@@ -332,10 +429,7 @@ class CallKitService {
     final sessionId = _sessionIdOf(normalizedExtra);
 
     debugPrint('[CallKit] accept extra keys: ${normalizedExtra.keys.toList()}');
-    debugPrint('[CallKit] navigator ready: ${navigatorKey.currentState != null}, '
-        'signaling set: ${_signalingService != null}');
 
-    // Guard against duplicate accept events
     if (sessionId.isNotEmpty) {
       if (_acceptedSessions.contains(sessionId)) {
         debugPrint('[CallKit] Session $sessionId already accepted. Skipping.');
@@ -349,41 +443,44 @@ class CallKitService {
     final callerName = _callerNameOf(normalizedExtra);
     final isVideo = _isVideoCall(normalizedExtra);
     final isGroup = _isGroupCall(normalizedExtra);
+    final isCallWaiting = normalizedExtra['isCallWaiting'] == true || normalizedExtra['isCallWaiting']?.toString() == 'true';
 
-    // 1. Tell the server right away so the caller stops ringing
-    unawaited(postCallAction('accept', sessionId));
+    final action = isGroup
+        ? (isCallWaiting ? 'join-and-end-current' : 'accept')
+        : (isCallWaiting ? 'answer-and-end-current' : 'accept');
 
-    // 2. Stop ringtone & dismiss the CallKit UI silently
+    unawaited(postCallAction(action, sessionId));
+
     await CallRingtoneService.stop();
     await _endCallKitUiSilently();
 
-    // 3. Resolve local user
     final prefs = await SharedPreferences.getInstance();
     final localUserId = prefs.getString(_kUserId) ??
         normalizedExtra['localUserId']?.toString() ??
         '';
 
-    // 4. Navigate / Show Call Overlay
     final nav = await _waitForNavigator();
-    if (nav == null) return;
+    if (nav == null) {
+      if (sessionId.isNotEmpty) _acceptedSessions.remove(sessionId);
+      onCallDismissed?.call();
+      return;
+    }
 
     if (isGroup) {
       final groupName = normalizedExtra['groupName']?.toString() ??
           normalizedExtra['chatName']?.toString() ??
           'Group Call';
 
-      nav.push(
-        MaterialPageRoute(
-          builder: (_) => GroupCallScreen(
-            conversationId: conversationId,
-            groupName: groupName,
-            isVideo: isVideo,
-            localUserId: localUserId,
-            callerUserId: fromUserId,
-            callerUsername: callerName,
-          ),
-        ),
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        CallOverlayController.showGroupCall(
+          conversationId: conversationId,
+          groupName: groupName,
+          isVideo: isVideo,
+          localUserId: localUserId,
+          callerUserId: fromUserId,
+          callerUsername: callerName,
+        );
+      });
       return;
     }
 
@@ -397,7 +494,6 @@ class CallKitService {
       _signalingService = signaling;
     }
 
-    // រង់ចាំ 1 frame ដើម្បីឱ្យ Overlay របស់ Navigator រួចរាល់ (សំខាន់ពេល Cold Start)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       CallOverlayController.showCall(
         remoteUserId: fromUserId,
@@ -413,9 +509,11 @@ class CallKitService {
   static Future<void> _handleCallDecline(Map<String, dynamic> extra) async {
     final normalizedExtra = _normalizeOfferPayload(extra);
     final sessionId = _sessionIdOf(normalizedExtra);
+    if (sessionId.isNotEmpty) _acceptedSessions.remove(sessionId);
 
     await CallRingtoneService.stop();
     await _endCallKitUiSilently();
+    onCallDismissed?.call();
 
     if (_isGroupCall(normalizedExtra)) {
       try {
@@ -449,11 +547,6 @@ class CallKitService {
     }
   }
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Cold start
-  // ───────────────────────────────────────────────────────────────────────────
-
-  /// Check active accepted call on cold launch
   static Future<void> checkActiveCallsOnLaunch(
       CallSignalingService signalingService) async {
     _signalingService = signalingService;
@@ -473,27 +566,24 @@ class CallKitService {
     }
   }
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Permissions & tokens
-  // ───────────────────────────────────────────────────────────────────────────
-
-  /// Request Notification and Full Intent permissions for Android 13+ / 14
   static Future<void> requestPermissions() async {
     try {
       await FlutterCallkitIncoming.requestNotificationPermission({
         "title": "Notification permission",
-        "messageText":
-        "Love In Chat needs notification permission for incoming calls.",
-        "textAccept": "Allow",
-        "textDecline": "Deny"
+        "rationaleMessagePermission":
+            "Love In Chat needs notification permission to show incoming calls.",
+        "postNotificationMessageRequired":
+            "Please enable notification permission in Settings for incoming calls.",
       });
-      await FlutterCallkitIncoming.requestFullIntentPermission();
+      final canFull = await FlutterCallkitIncoming.canUseFullScreenIntent();
+      if (canFull != true) {
+        await FlutterCallkitIncoming.requestFullIntentPermission();
+      }
     } catch (e) {
       debugPrint('[CallKit Permissions] Request error: $e');
     }
   }
 
-  /// Fetch iOS VoIP token
   static Future<String?> getVoipToken() async {
     try {
       return await FlutterCallkitIncoming.getDevicePushTokenVoIP();
@@ -503,7 +593,6 @@ class CallKitService {
     }
   }
 
-  /// Fetch FCM Push Token
   static Future<String?> getFcmToken() async {
     try {
       return await FirebaseMessaging.instance.getToken();
