@@ -69,6 +69,9 @@ class GroupCallScreen extends StatefulWidget {
   final String? callerUsername; // display name for the caller (callee path)
   final List<String> memberUserIds;
 
+  /// Real backend group-call session id, when the incoming offer provided it.
+  final String? callSessionId;
+
   const GroupCallScreen({
     super.key,
     required this.conversationId,
@@ -78,6 +81,7 @@ class GroupCallScreen extends StatefulWidget {
     this.callerUserId,
     this.callerUsername,
     this.memberUserIds = const [],
+    this.callSessionId,
   });
 
   @override
@@ -196,6 +200,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
       conversationId: widget.conversationId,
       video: widget.isVideo,
       memberUserIds: widget.memberUserIds,
+      callSessionId: widget.callSessionId,
     );
 
     _changeSub = _sig.onParticipantsChanged.stream.listen((_) {

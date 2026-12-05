@@ -488,6 +488,7 @@ class CallKitService {
           localUserId: localUserId,
           callerUserId: fromUserId,
           callerUsername: callerName,
+          callSessionId: sessionId,
         );
       });
       return;

@@ -43,6 +43,18 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
   bool _sendingMessage = false;
   bool _requestSent = false; // visitor: chat request already pending
 
+  @override
+  void initState() {
+    super.initState();
+    // Pull the latest profile each time the owner view opens. Profile changes
+    // made on the phone are then visible on web without reloading the app.
+    if (widget.isOwner) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) context.read<AuthProvider>().refreshProfile();
+      });
+    }
+  }
+
   // ── Helpers ───────────────────────────────────────────────────────────────
   void _toast(String message, {bool error = false}) {
     if (!mounted) return;

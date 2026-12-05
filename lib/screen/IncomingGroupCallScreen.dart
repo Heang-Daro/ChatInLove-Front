@@ -35,6 +35,9 @@ class IncomingGroupCallScreen extends StatefulWidget {
   final String callerUsername;
   final String localUsername;
 
+  /// Real backend group-call session id from the incoming GROUP_CALL_STARTED.
+  final String? callSessionId;
+
   const IncomingGroupCallScreen({
     super.key,
     required this.conversationId,
@@ -44,6 +47,7 @@ class IncomingGroupCallScreen extends StatefulWidget {
     required this.callerUserId,
     required this.callerUsername,
     this.localUsername = '',
+    this.callSessionId,
   });
 
   @override
@@ -120,6 +124,7 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
       localUserId: widget.localUserId,
       callerUserId: widget.callerUserId,
       callerUsername: widget.callerUsername,
+      callSessionId: widget.callSessionId,
     );
   }
 

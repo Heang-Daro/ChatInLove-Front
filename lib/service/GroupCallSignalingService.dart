@@ -9,13 +9,7 @@ import 'CallDeviceIdentity.dart';
 import 'CallKitService.dart';
 import 'CallRegistry.dart';
 import 'StompService.dart';
-
-const _iceServers = {
-  'iceServers': [
-    {'urls': 'stun:stun.l.google.com:19302'},
-    {'urls': 'stun:stun1.l.google.com:19302'},
-  ],
-};
+import 'WebRtcConfig.dart';
 
 const _offerConstraints = {
   'mandatory': {'OfferToReceiveAudio': true, 'OfferToReceiveVideo': true},
@@ -73,7 +67,18 @@ class GroupCallSignalingService {
     required this.conversationId,
     required this.video,
     this.memberUserIds = const [],
-  });
+    this.callSessionId,
+  }) {
+    // The backend creates a real group-call session id (different from the
+    // conversation id). Use it when the caller/joiner already received it;
+    // otherwise keep the conversation id until GROUP_CALL_STARTED arrives.
+    _callSessionId = (callSessionId?.isNotEmpty ?? false)
+        ? callSessionId!
+        : conversationId;
+  }
+
+  /// Real backend group-call session id, when known.
+  final String? callSessionId;
 
   // ── State ──────────────────────────────────────────────────────────────────
   MediaStream? _localStream;
@@ -84,7 +89,7 @@ class GroupCallSignalingService {
   final Map<String, List<RTCIceCandidate>> _pendingCandidates = {};
 
   String? _callerId; // who started the call
-  late String _callSessionId = conversationId;
+  late String _callSessionId;
   bool _isBusyOrCalling = false;
   bool get isBusyOrCalling => _isBusyOrCalling;
 
@@ -143,13 +148,11 @@ class GroupCallSignalingService {
       'isGroup': true,
     };
 
+    // One broadcast is enough: the backend relays it to the conversation
+    // topic and to every member's /user/queue/signal. Sending a private copy
+    // as well caused duplicate incoming-call payloads (one with the temporary
+    // conversation-id session, one with the real backend session id).
     stomp.sendGroupSignal(conversationId, groupPayload);
-
-    for (final mId in memberUserIds) {
-      if (mId.isNotEmpty && mId != localUserId) {
-        stomp.sendSignal(mId, groupPayload);
-      }
-    }
 
     debugPrint('[GroupCall] GROUP_CALL_STARTED broadcast sent for $conversationId');
   }
@@ -160,7 +163,11 @@ class GroupCallSignalingService {
     required String callerUsername,
   }) async {
     _callerId = callerUserId;
-    _callSessionId = conversationId;
+    // Keep the real backend session id received with the incoming call; only
+    // fall back to the conversation id when it is unknown.
+    if ((callSessionId?.isNotEmpty ?? false)) {
+      _callSessionId = callSessionId!;
+    }
     await CallDeviceIdentity.getOrCreate();
     _localStream ??= await _getUserMedia();
     if (!onLocalStream.isClosed) onLocalStream.add(_localStream!);
@@ -168,7 +175,11 @@ class GroupCallSignalingService {
     stomp.subscribeToSignaling(_onPrivateFrame);
     stomp.subscribeToGroupCallTopic(conversationId, _onGroupFrame);
 
-    stomp.sendSignal(callerUserId, {
+    // Broadcast the join instead of sending it only to the caller. Every
+    // participant who is already in the mesh has to open a peer connection to
+    // the newcomer; otherwise the newcomer can hear the caller but not the
+    // other members (the classic 3+ participant group-call bug).
+    stomp.sendGroupSignal(conversationId, {
       'type': 'JOIN_CALL',
       'fromUserId': localUserId,
       'conversationId': conversationId,
@@ -177,8 +188,9 @@ class GroupCallSignalingService {
       'videoOn': _cameraOn,
       'isGroup': true,
       'joinerUsername': _usernameOf(localUserId),
+      'targetCallerId': callerUserId,
     });
-    debugPrint('[GroupCall] JOIN_CALL sent to caller $callerUserId');
+    debugPrint('[GroupCall] JOIN_CALL broadcast for $conversationId');
   }
 
   // ── Mid-call: upgrade voice → video ────────────────────────────────────────
@@ -337,11 +349,6 @@ class GroupCallSignalingService {
       }
     }
     switch (type) {
-      case 'JOIN_CALL':
-        if (localUserId == _callerId) {
-          _handleJoin(from, msg);
-        }
-        break;
       case 'CALL_RENEGOTIATE':
         if (isGroup) {
           final sdpMap = msg['sdp'] as Map<String, dynamic>?;
@@ -386,9 +393,24 @@ class GroupCallSignalingService {
 
     final type = msg['type']?.toString();
     final from = msg['fromUserId']?.toString() ?? '';
-    if (from == localUserId) return;
 
-    if (type == 'LEAVE_CALL') {
+    if (type == 'GROUP_CALL_STARTED') {
+      // The backend rewrites the payload with the real session id and echoes it
+      // on the conversation topic — including to the caller. Adopt it before
+      // the self-filter, otherwise the caller keeps sending the conversation id
+      // as its callSessionId and the server can never find/end the session.
+      final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+      if (sid.isNotEmpty) _callSessionId = sid;
+      return;
+    }
+    if (from == localUserId) return;
+    if (type == 'JOIN_CALL') {
+      // Every existing participant (not just the caller) connects to the
+      // newcomer so the mesh stays fully connected.
+      _handleJoin(from, msg);
+      return;
+    }
+    if (type == 'LEAVE_CALL' || type == 'CALL_HANGUP') {
       _removeParticipant(from);
     }
   }
@@ -397,6 +419,16 @@ class GroupCallSignalingService {
   void _handleJoin(String from, Map<String, dynamic> msg) async {
     final username = msg['joinerUsername']?.toString() ?? from;
     debugPrint('[GroupCall] $from ($username) joined — creating offer');
+
+    final existing = _activeParticipants[from];
+    if (existing?.pc != null &&
+        existing!.pc!.signalingState !=
+            RTCSignalingState.RTCSignalingStateStable) {
+      // A duplicate JOIN_CALL arrived while we are already negotiating with
+      // this participant; creating another offer would break the state.
+      debugPrint('[GroupCall] already negotiating with $from — ignoring join');
+      return;
+    }
 
     final p = await _getOrCreateParticipant(from, username);
     if (msg['videoOn'] is bool) p.videoOn = msg['videoOn'] as bool;
@@ -409,7 +441,7 @@ class GroupCallSignalingService {
     }
 
     await _renegotiate(p);
-    onParticipantsChanged.add(null);
+    if (!onParticipantsChanged.isClosed) onParticipantsChanged.add(null);
   }
 
   void _handleOffer(String from, Map<String, dynamic> msg) async {
@@ -418,6 +450,14 @@ class GroupCallSignalingService {
     final p = await _getOrCreateParticipant(from, username);
     final pc = p.pc!;
     if (msg['videoOn'] is bool) p.videoOn = msg['videoOn'] as bool;
+
+    // The backend delivers a group signal both on the conversation topic and
+    // on every member's private queue, so the same offer is seen twice.
+    // Applying an offer twice throws "Called in wrong state" and drops ICE.
+    if (pc.signalingState == RTCSignalingState.RTCSignalingStateHaveRemoteOffer) {
+      debugPrint('[GroupCall] ignoring duplicate offer from $from');
+      return;
+    }
 
     if (pc.signalingState ==
         RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
@@ -475,6 +515,15 @@ class GroupCallSignalingService {
     final sdpMap = msg['sdp'] as Map<String, dynamic>?;
     if (sdpMap == null) return;
 
+    // The same answer can arrive twice (topic + user queue); applying it when
+    // we are already stable throws and loses the pending ICE candidates.
+    if (p.pc!.signalingState !=
+        RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+      debugPrint('[GroupCall] ignoring duplicate answer from $from '
+          '(${p.pc!.signalingState})');
+      return;
+    }
+
     try {
       await p.pc!.setRemoteDescription(RTCSessionDescription(
         sdpMap['sdp']?.toString(),
@@ -513,7 +562,7 @@ class GroupCallSignalingService {
     final p = _activeParticipants[from];
     if (p == null) return;
     p.videoOn = msg['videoOn'] == true;
-    onParticipantsChanged.add(null);
+    if (!onParticipantsChanged.isClosed) onParticipantsChanged.add(null);
   }
 
   Future<GroupParticipant> _getOrCreateParticipant(
@@ -530,7 +579,8 @@ class GroupCallSignalingService {
   }
 
   Future<void> _createPeerConnection(GroupParticipant p) async {
-    final pc = await createPeerConnection(_iceServers);
+    WebRtcConfig.warnIfNoTurn();
+    final pc = await createPeerConnection(WebRtcConfig.peerConnectionConfig);
     p.pc = pc;
 
     pc.onIceCandidate = (c) {

@@ -77,6 +77,7 @@ class CallOverlayController {
     String? callerUserId,
     String? callerUsername,
     List<String> memberUserIds = const [],
+    String? callSessionId,
   }) {
     if (isShowing && _callEntry != null) {
       if (_activeGroupConversationId == conversationId) {
@@ -107,6 +108,7 @@ class CallOverlayController {
         callerUserId: callerUserId,
         callerUsername: callerUsername,
         memberUserIds: memberUserIds,
+        callSessionId: callSessionId,
       ),
     );
 

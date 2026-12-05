@@ -11,6 +11,7 @@ import 'CallKitService.dart';
 import 'CallRegistry.dart';
 import 'CallRingtoneService.dart';
 import 'StompService.dart';
+import 'WebRtcConfig.dart';
 
 // ── Signal types ──────────────────────────────────────────────────────────────
 enum SignalType {
@@ -70,13 +71,9 @@ Map<String, dynamic> _getIceServersConfig({List<Map<String, String>>? customServ
   if (customServers != null && customServers.isNotEmpty) {
     return {'iceServers': customServers};
   }
-  return {
-    'iceServers': [
-      {'urls': 'stun:stun.l.google.com:19302'},
-      {'urls': 'stun:stun1.l.google.com:19302'},
-      {'urls': 'stun:stun2.l.google.com:19302'},
-    ]
-  };
+  // Shared with group calls. Includes TURN when the app was built with
+  // --dart-define=TURN_URL / TURN_USERNAME / TURN_CREDENTIAL.
+  return WebRtcConfig.peerConnectionConfig;
 }
 
 const _offerSdpConstraints = {
@@ -761,6 +758,7 @@ class CallSignalingService {
   // ── Peer connection lifecycle ─────────────────────────────────────────────
 
   Future<void> _createPeerConnection() async {
+    WebRtcConfig.warnIfNoTurn();
     _pc = await createPeerConnection(_getIceServersConfig(customServers: customIceServers));
 
     _pc!.onIceCandidate = (candidate) {

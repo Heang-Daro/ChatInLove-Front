@@ -58,6 +58,7 @@ class WebCallNotificationAdapter implements CallNotificationAdapter {
         localUserId: payload['localUserId']?.toString() ?? '',
         callerUserId: entry.fromUserId,
         callerUsername: callerName,
+        callSessionId: entry.callSessionId,
       );
     } else if (_signalingService != null) {
       CallOverlayController.showCall(

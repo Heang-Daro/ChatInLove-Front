@@ -175,6 +175,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       localUserId: localUserId,
                       callerUserId: fromId,
                       callerUsername: callerName,
+                      callSessionId: (offerMap['callSessionId'] ??
+                              offerMap['callId'])
+                          ?.toString(),
                     );
                   } else {
                     String callerName = fromId;
@@ -270,6 +273,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   callerUserId: fromId,
                   callerUsername: callerName,
                   localUsername: localUsername,
+                  callSessionId: regResult.entry.callSessionId,
                 ),
               ),
             );

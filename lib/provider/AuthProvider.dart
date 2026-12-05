@@ -88,27 +88,40 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _fetchUserProfile(String token) async {
+  Future<void> _fetchUserProfile(String token, {bool syncTokens = true}) async {
+    // The backend only exposes GET /api/auth/principal (there is no
+    // /api/users/me). Calling the missing path from web fails the CORS
+    // preflight and throws, which used to skip the fallback and leave
+    // currentUser null -> the Profile tab showed "My profile".
     try {
-      var response = await http.get(Uri.parse('$REST_URL/api/users/me'), headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      }).timeout(_timeout);
-
-      if (response.statusCode != 200) {
-        response = await http.get(Uri.parse('$baseUrl/principal'), headers: {
+      final response = await http.get(
+        Uri.parse('$baseUrl/principal'),
+        headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
-        }).timeout(_timeout);
-      }
+        },
+      ).timeout(_timeout);
 
       if (response.statusCode == 200) {
         _currentUser = UserResponse.fromJson(json.decode(response.body));
         notifyListeners();
-        syncFcmToken();
-        syncPushTokens();
+        if (syncTokens) {
+          syncFcmToken();
+          syncPushTokens();
+        }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[AuthProvider] Could not load profile: $e');
+    }
+  }
+
+  /// Re-fetches the signed-in user's profile (username, avatar, banner) from
+  /// the server. Call this when a screen opens so changes made on another
+  /// device (e.g. the mobile app) show up on web without a full reload.
+  Future<void> refreshProfile() async {
+    final token = _accessToken;
+    if (token == null || token.isEmpty) return;
+    await _fetchUserProfile(token, syncTokens: false);
   }
 
   Future<void> syncFcmToken() async {
@@ -388,10 +401,17 @@ class AuthProvider extends ChangeNotifier {
     final token = _accessToken;
     if (token == null || token.isEmpty) return false;
     try {
-      final profile = await DeviceLocationService.currentProfile(askPermission: askPermission);
-      final response = await http.put(Uri.parse('$baseUrl/devices/current'), headers: {
-        'Content-Type': 'application/json', 'Authorization': 'Bearer $token',
-      }, body: json.encode(profile.toJson())).timeout(_timeout);
+      // Backend: PUT /api/auth/devices/location (flat DeviceLocationRequest).
+      // /api/auth/devices/current only exists for GET and is blocked on web.
+      final location = await DeviceLocationService.requestLocation(askPermission: askPermission);
+      final response = await http.put(
+        Uri.parse('$baseUrl/devices/location'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+        body: json.encode(location?.toJson() ?? <String, dynamic>{}),
+      ).timeout(_timeout);
       return response.statusCode >= 200 && response.statusCode < 300;
     } catch (e) { debugPrint('AuthProvider: could not sync the device: $e'); return false; }
   }
@@ -426,16 +446,10 @@ class AuthProvider extends ChangeNotifier {
     final token = _accessToken;
     if (token != null && token.isNotEmpty) {
       try {
-        var res = await http.post(
-          Uri.parse('$REST_URL/api/users/logout'),
+        await http.post(
+          Uri.parse('$baseUrl/logout'),
           headers: {'Authorization': 'Bearer $token'},
         ).timeout(const Duration(seconds: 5));
-        if (res.statusCode != 200 && res.statusCode != 204) {
-          await http.post(
-            Uri.parse('$baseUrl/logout'),
-            headers: {'Authorization': 'Bearer $token'},
-          ).timeout(const Duration(seconds: 5));
-        }
       } catch (_) {}
     }
     final prefs = await SharedPreferences.getInstance();
@@ -454,7 +468,7 @@ class AuthProvider extends ChangeNotifier {
     if (token != null && token.isNotEmpty) {
       try {
         await http.post(
-          Uri.parse('$REST_URL/api/users/logout-all'),
+          Uri.parse('$baseUrl/logout-all'),
           headers: {'Authorization': 'Bearer $token'},
         ).timeout(const Duration(seconds: 5));
       } catch (_) {}

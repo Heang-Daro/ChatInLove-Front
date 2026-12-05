@@ -56,6 +56,24 @@ flutter build web --release
 The Vercel rewrite sends application routes to `index.html`, which is required
 for Flutter web navigation.
 
+### TURN server (calls across different networks)
+
+STUN alone only works when both devices can reach each other directly (same
+Wi-Fi or friendly NATs). On mobile data or strict/carrier NAT the call may show
+as connected while no audio or video arrives. A TURN relay is required.
+
+Set these Vercel environment variables before deploying (or pass the same
+`--dart-define` flags when building the mobile app):
+
+```bash
+TURN_URL="turn:turn.example.com:3478,turns:turn.example.com:5349?transport=tcp"
+TURN_USERNAME="your-turn-username"
+TURN_CREDENTIAL="your-turn-password"
+```
+
+`TURN_URL` accepts a comma-separated list. `vercel-build.sh` forwards them to
+`flutter build web`. `WebRtcConfig` adds them to both 1-to-1 and group calls.
+
 ## Architecture
 
 The UI is composed of screens and widgets. `AuthProvider` owns authentication

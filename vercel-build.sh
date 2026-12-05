@@ -7,4 +7,20 @@ if [ ! -x "flutter/bin/flutter" ]; then
 fi
 
 ./flutter/bin/flutter pub get
-./flutter/bin/flutter build web --release
+
+# TURN relay (required for calls between different networks). Set these as
+# Vercel environment variables; without TURN, cross-network calls connect but
+# carry no audio/video.
+EXTRA_DEFINES=""
+if [ -n "${TURN_URL:-}" ]; then
+  EXTRA_DEFINES="$EXTRA_DEFINES --dart-define=TURN_URL=${TURN_URL}"
+fi
+if [ -n "${TURN_USERNAME:-}" ]; then
+  EXTRA_DEFINES="$EXTRA_DEFINES --dart-define=TURN_USERNAME=${TURN_USERNAME}"
+fi
+if [ -n "${TURN_CREDENTIAL:-}" ]; then
+  EXTRA_DEFINES="$EXTRA_DEFINES --dart-define=TURN_CREDENTIAL=${TURN_CREDENTIAL}"
+fi
+
+# shellcheck disable=SC2086
+./flutter/bin/flutter build web --release $EXTRA_DEFINES

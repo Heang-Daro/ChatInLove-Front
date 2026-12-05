@@ -160,6 +160,7 @@ class GroupCallMessageCard extends StatelessWidget {
       localUserId: auth.currentUserId ?? '',
       callerUserId: callerUserId,
       callerUsername: callerMember?.username ?? callerUserId,
+      callSessionId: callSessionId,
     );
   }
 }
