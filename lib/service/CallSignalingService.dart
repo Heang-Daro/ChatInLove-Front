@@ -306,6 +306,14 @@ class CallSignalingService {
     final type = _parseSignalType(msg['type']?.toString());
     final rawType = msg['type']?.toString().toUpperCase();
 
+    final isGroupSignal = msg['isGroup'] == true ||
+        msg['isGroup']?.toString() == 'true';
+    if (isGroupSignal && rawType != 'GROUP_CALL_STARTED') {
+      // Group WebRTC signaling frames (CALL_OFFER, CALL_ANSWER, ICE_CANDIDATE, LEAVE_CALL, etc.)
+      // are handled by GroupCallSignalingService. Ignore them in 1-on-1 CallSignalingService.
+      return;
+    }
+
     if (rawType == 'CALL_MERGED_ACTIVE') {
       await CallRingtoneService.stop();
       await CallKitService.endAllCalls();
@@ -962,7 +970,11 @@ class CallSignalingService {
 
   Future<MediaStream> _getUserMedia({required bool video}) async {
     final constraints = {
-      'audio': true,
+      'audio': {
+        'echoCancellation': true,
+        'noiseSuppression': true,
+        'autoGainControl': true,
+      },
       'video': video
           ? {
         'facingMode': 'user',
@@ -995,7 +1007,6 @@ class CallSignalingService {
   Future<void> resetForCallWaiting() async {
     await _teardown();
     _isBusyOrCalling = false;
-    await CallKitService.endAllCalls();
   }
 
   void toggleMute(bool muted) {

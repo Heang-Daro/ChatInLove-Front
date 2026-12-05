@@ -123,25 +123,81 @@ class _HomeScreenState extends State<HomeScreen> {
         showDialog<void>(
           context: context,
           barrierDismissible: false,
-          builder: (_) => AlertDialog(
+          builder: (dialogCtx) => AlertDialog(
             title: const Text('Call waiting'),
             content: const Text('Another call is ringing. What would you like to do?'),
             actions: [
               TextButton(
                 onPressed: () {
                   conversationProvider.callSignaling.rejectCallWaiting(offer);
-                  Navigator.of(context).pop();
+                  Navigator.of(dialogCtx).pop();
                 },
                 child: const Text('Decline'),
               ),
               ElevatedButton(
                 onPressed: () async {
-                  Navigator.of(context).pop();
-                  if (conversationProvider.callSignaling.hasActivePrivateCall) {
-                    await conversationProvider.callSignaling.hangup();
+                  Navigator.of(dialogCtx).pop();
+                  final offerMap = _deepNormalizeMap(offer);
+                  final sessionId = offerMap['callSessionId']?.toString() ??
+                      offerMap['callId']?.toString() ??
+                      offerMap['conversationId']?.toString() ??
+                      '';
+                  if (sessionId.isNotEmpty) {
+                    CallRegistry().markAccepted(sessionId);
                   }
-                  await conversationProvider.callSignaling.resetForCallWaiting();
-                  conversationProvider.onIncomingCall?.call(offer);
+
+                  if (CallOverlayController.isShowing) {
+                    CallOverlayController.closeCall();
+                  }
+
+                  final fromId = (offerMap['fromUserId'] ?? offerMap['callerUserId'])?.toString() ?? '';
+                  final convId = offerMap['conversationId']?.toString() ?? '';
+                  final isGroup = offerMap['isGroup'] == true ||
+                      offerMap['type']?.toString() == 'GROUP_CALL_STARTED';
+                  final isVideo = offerMap['callType']?.toString().toUpperCase() == 'VIDEO' ||
+                      offerMap['isVideo'] == true;
+                  final localUserId = context.read<AuthProvider>().currentUserId ?? '';
+
+                  if (isGroup) {
+                    final conv = conversationProvider.conversations
+                        .where((c) => c.id == convId)
+                        .firstOrNull;
+                    String callerName = fromId;
+                    final callerMember = conv?.members.where((m) => m.userId == fromId).firstOrNull;
+                    if (callerMember != null) callerName = callerMember.username;
+                    final groupName = conv?.name ?? 'Group Call';
+
+                    CallOverlayController.showGroupCall(
+                      context: context,
+                      conversationId: convId,
+                      groupName: groupName,
+                      isVideo: isVideo,
+                      localUserId: localUserId,
+                      callerUserId: fromId,
+                      callerUsername: callerName,
+                    );
+                  } else {
+                    String callerName = fromId;
+                    for (final c in conversationProvider.conversations) {
+                      final member = c.members.where((m) => m.userId == fromId).firstOrNull;
+                      if (member != null) {
+                        callerName = member.username;
+                        break;
+                      }
+                    }
+                    offerMap['callerName'] = callerName;
+                    offerMap['fromUserId'] = fromId;
+
+                    CallOverlayController.showCall(
+                      context: context,
+                      remoteUserId: fromId,
+                      remoteName: callerName,
+                      conversationId: convId,
+                      isVideo: isVideo,
+                      incomingOffer: offerMap,
+                      signalingService: conversationProvider.callSignaling,
+                    );
+                  }
                 },
                 child: const Text('End Current & Accept'),
               ),
@@ -153,8 +209,8 @@ class _HomeScreenState extends State<HomeScreen> {
         if (!mounted) return;
 
         final regResult = CallRegistry().registerOrMerge(rawOffer);
-        if (!regResult.isNewScreenNeeded) {
-          debugPrint('[HomeScreen] Call event merged into registry; screen already displayed.');
+        if (regResult.entry.isAccepted || regResult.entry.isRejected) {
+          debugPrint('[HomeScreen] Call already accepted or rejected in registry. Skipping UI.');
           return;
         }
 

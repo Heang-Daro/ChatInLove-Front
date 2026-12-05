@@ -5,6 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:stomp_dart_client/stomp_frame.dart';
 
+import 'CallDeviceIdentity.dart';
+import 'CallKitService.dart';
+import 'CallRegistry.dart';
 import 'StompService.dart';
 
 const _iceServers = {
@@ -81,6 +84,7 @@ class GroupCallSignalingService {
   final Map<String, List<RTCIceCandidate>> _pendingCandidates = {};
 
   String? _callerId; // who started the call
+  late String _callSessionId = conversationId;
   bool _isBusyOrCalling = false;
   bool get isBusyOrCalling => _isBusyOrCalling;
 
@@ -114,20 +118,24 @@ class GroupCallSignalingService {
   // ── Caller: start the call ─────────────────────────────────────────────────
   Future<void> startCall() async {
     if (_isBusyOrCalling) {
-      onCallBusy.add(const {'type': 'CALL_REJECTED_BUSY'});
+      if (!onCallBusy.isClosed) {
+        onCallBusy.add(const {'type': 'CALL_REJECTED_BUSY'});
+      }
       return;
     }
     _isBusyOrCalling = true;
     _callerId = localUserId;
+    _callSessionId = conversationId;
+    await CallDeviceIdentity.getOrCreate();
     _localStream = await _getUserMedia();
-    onLocalStream.add(_localStream!);
+    if (!onLocalStream.isClosed) onLocalStream.add(_localStream!);
 
     stomp.subscribeToSignaling(_onPrivateFrame);
     stomp.subscribeToGroupCallTopic(conversationId, _onGroupFrame);
 
     final groupPayload = {
       'type': 'GROUP_CALL_STARTED',
-      'callSessionId': conversationId,
+      'callSessionId': _callSessionId,
       'conversationId': conversationId,
       'callType': video ? 'VIDEO' : 'AUDIO',
       'callerUserId': localUserId,
@@ -152,15 +160,19 @@ class GroupCallSignalingService {
     required String callerUsername,
   }) async {
     _callerId = callerUserId;
+    _callSessionId = conversationId;
+    await CallDeviceIdentity.getOrCreate();
     _localStream ??= await _getUserMedia();
-    onLocalStream.add(_localStream!);
+    if (!onLocalStream.isClosed) onLocalStream.add(_localStream!);
 
     stomp.subscribeToSignaling(_onPrivateFrame);
+    stomp.subscribeToGroupCallTopic(conversationId, _onGroupFrame);
 
     stomp.sendSignal(callerUserId, {
       'type': 'JOIN_CALL',
       'fromUserId': localUserId,
       'conversationId': conversationId,
+      'callSessionId': _callSessionId,
       'callType': video ? 'VIDEO' : 'AUDIO',
       'videoOn': _cameraOn,
       'isGroup': true,
@@ -207,10 +219,14 @@ class GroupCallSignalingService {
     if (pc == null) return;
     final offer = await pc.createOffer(_offerConstraints);
     await pc.setLocalDescription(offer);
+    // Use CALL_RENEGOTIATE (not CALL_OFFER) so the server relays the peer SDP
+    // untouched instead of creating a new 1-on-1 call session and rejecting it
+    // with CALL_REJECTED_BUSY / ACCOUNT_BUSY_ON_ANOTHER_DEVICE.
     stomp.sendSignal(p.userId, {
-      'type': 'CALL_OFFER',
+      'type': 'CALL_RENEGOTIATE',
       'fromUserId': localUserId,
       'conversationId': conversationId,
+      'callSessionId': _callSessionId,
       'callType': video ? 'VIDEO' : 'AUDIO',
       'videoOn': _cameraOn,
       'sdp': offer.toMap(),
@@ -237,16 +253,44 @@ class GroupCallSignalingService {
         'type': 'LEAVE_CALL',
         'fromUserId': localUserId,
         'conversationId': conversationId,
+        'callSessionId': _callSessionId,
         'isGroup': true,
       });
+    }
+    if (localUserId == _callerId && _activeParticipants.isEmpty) {
+      for (final mId in memberUserIds) {
+        if (mId.isNotEmpty && mId != localUserId) {
+          stomp.sendSignal(mId, {
+            'type': 'CANCEL_RINGING',
+            'fromUserId': localUserId,
+            'conversationId': conversationId,
+            'callSessionId': _callSessionId,
+            'isGroup': true,
+          });
+        }
+      }
     }
     stomp.sendGroupSignal(conversationId, {
       'type': 'LEAVE_CALL',
       'fromUserId': localUserId,
       'conversationId': conversationId,
+      'callSessionId': _callSessionId,
       'callerUserId': localUserId,
       'isGroup': true,
     });
+
+    // End any server-side call session created for this group call so the
+    // account is not left marked as active/busy on the next call attempt.
+    final sidToEnd = _callSessionId;
+    if (sidToEnd.isNotEmpty) {
+      unawaited(CallKitService.postCallAction('hangup', sidToEnd));
+    }
+    if (conversationId.isNotEmpty && conversationId != sidToEnd) {
+      unawaited(CallKitService.postCallAction('hangup', conversationId));
+    }
+    CallRegistry().remove(sidToEnd);
+    CallRegistry().remove(conversationId);
+
     _isBusyOrCalling = false;
     await _teardown();
   }
@@ -264,39 +308,59 @@ class GroupCallSignalingService {
     if (msg['conversationId'] != conversationId) return;
     final type = msg['type']?.toString();
     final from = msg['fromUserId']?.toString() ?? '';
+    final isGroup = msg['isGroup'] == true || msg['isGroup']?.toString() == 'true';
+
+    if (type == 'CALL_SESSION_CREATED') {
+      final dev = msg['deviceId']?.toString() ?? '';
+      if (dev.isEmpty || dev == CallDeviceIdentity.cachedId) {
+        final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+        if (sid.isNotEmpty) _callSessionId = sid;
+      }
+      return;
+    }
 
     if (type == 'CANCEL_RINGING') {
-      onCancelRinging.add(msg);
+      if (!onCancelRinging.isClosed) onCancelRinging.add(msg);
       return;
     }
     if (type == 'CALL_REJECTED_BUSY' ||
         type == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE') {
       _isBusyOrCalling = false;
-      onCallBusy.add(msg);
+      if (!onCallBusy.isClosed) onCallBusy.add(msg);
       return;
     }
     if (type == 'INCOMING_CALL' || type == 'CALL_OFFER') {
       if (msg['isCallWaiting'] == true ||
           msg['isCallWaiting']?.toString() == 'true') {
-        onCallWaiting.add(msg);
+        if (!onCallWaiting.isClosed) onCallWaiting.add(msg);
         return;
       }
     }
     switch (type) {
       case 'JOIN_CALL':
-
         if (localUserId == _callerId) {
           _handleJoin(from, msg);
         }
         break;
+      case 'CALL_RENEGOTIATE':
+        if (isGroup) {
+          final sdpMap = msg['sdp'] as Map<String, dynamic>?;
+          final sdpType = sdpMap?['type']?.toString();
+          if (sdpType == 'answer') {
+            _handleAnswer(from, msg);
+          } else {
+            _handleOffer(from, msg);
+          }
+        }
+        break;
       case 'CALL_OFFER':
-        if (msg['isGroup'] == true) _handleOffer(from, msg);
+        if (isGroup) _handleOffer(from, msg);
         break;
       case 'CALL_ANSWER':
-        if (msg['isGroup'] == true) _handleAnswer(from, msg);
+        if (isGroup) _handleAnswer(from, msg);
         break;
       case 'ICE_CANDIDATE':
-        if (msg['isGroup'] == true) _handleIce(from, msg);
+        if (isGroup) _handleIce(from, msg);
         break;
       case 'VIDEO_STATE':
         _handleVideoState(from, msg);
@@ -380,22 +444,29 @@ class GroupCallSignalingService {
       ));
     }
 
-    for (final c in _pendingCandidates[from] ?? []) {
-      await pc.addCandidate(c);
-    }
-    _pendingCandidates[from] = [];
-
     final answer = await pc.createAnswer(_offerConstraints);
     await pc.setLocalDescription(answer);
 
+    for (final c in _pendingCandidates[from] ?? []) {
+      try {
+        await pc.addCandidate(c);
+      } catch (e) {
+        debugPrint('[GroupCall] Error adding candidate in offer: $e');
+      }
+    }
+    _pendingCandidates[from] = [];
+
+    final replyType =
+        msg['type']?.toString() == 'CALL_OFFER' ? 'CALL_ANSWER' : 'CALL_RENEGOTIATE';
     stomp.sendSignal(from, {
-      'type': 'CALL_ANSWER',
+      'type': replyType,
       'fromUserId': localUserId,
       'conversationId': conversationId,
+      'callSessionId': _callSessionId,
       'sdp': answer.toMap(),
       'isGroup': true,
     });
-    onParticipantsChanged.add(null);
+    if (!onParticipantsChanged.isClosed) onParticipantsChanged.add(null);
   }
 
   void _handleAnswer(String from, Map<String, dynamic> msg) async {
@@ -473,20 +544,23 @@ class GroupCallSignalingService {
       });
     };
 
-    pc.onTrack = (event) {
+    pc.onTrack = (event) async {
+      MediaStream stream;
       if (event.streams.isNotEmpty) {
-        final stream = event.streams.first;
-        p.remoteStream = stream;
-
-        if (event.track.kind == 'video' &&
-            p.renderer.srcObject?.id == stream.id) {
-          p.renderer.srcObject = null;
-        }
-        p.renderer.srcObject = stream;
-
-        p.connected = true;
-        onParticipantsChanged.add(null);
+        stream = event.streams.first;
+      } else {
+        p.remoteStream ??= await createLocalMediaStream('remote_${p.userId}');
+        p.remoteStream!.addTrack(event.track);
+        stream = p.remoteStream!;
       }
+      p.remoteStream = stream;
+
+      if (event.track.kind == 'video') {
+        p.videoOn = true;
+      }
+      p.renderer.srcObject = stream;
+      p.connected = true;
+      onParticipantsChanged.add(null);
     };
 
     pc.onConnectionState = (state) {
@@ -516,7 +590,11 @@ class GroupCallSignalingService {
   // ── Helpers ────────────────────────────────────────────────────────────────
   Future<MediaStream> _getUserMedia() async {
     return navigator.mediaDevices.getUserMedia({
-      'audio': true,
+      'audio': {
+        'echoCancellation': true,
+        'noiseSuppression': true,
+        'autoGainControl': true,
+      },
       'video': video ? _videoConstraints : false,
     });
   }
@@ -543,6 +621,7 @@ class GroupCallSignalingService {
 
   Future<void> _teardown() async {
     stomp.unsubscribeFromSignaling(_onPrivateFrame);
+    stomp.unsubscribeFromGroupCallTopic(_onGroupFrame);
     for (final p in _activeParticipants.values) {
       await p.dispose();
     }

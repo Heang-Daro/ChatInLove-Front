@@ -261,6 +261,10 @@ class CallKitService {
     }
   }
 
+  /// Dismisses the native CallKit incoming UI without firing [onCallDismissed].
+  /// Used when the user accepts from the in-app incoming call screen.
+  static Future<void> dismissIncomingUiSilently() => _endCallKitUiSilently();
+
   static Future<void> _endCallKitUiSilently() async {
     _suppressEnded = true;
     _handledCallIds.clear();

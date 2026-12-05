@@ -30,6 +30,7 @@ class StompService {
   final Map<String, Function(Map<String, dynamic>)> _activeTypingSubscriptions = {};
 
   final List<VoidCallback> _pendingSubscriptions = [];
+  final List<VoidCallback> _pendingSignals = [];
 
   bool get isConnected => _isConnected;
 
@@ -79,6 +80,7 @@ class StompService {
       _stompClient = null;
       _isConnected = false;
       _liveSignalSubscriptions.clear();
+      _liveGroupCallSubscriptions.clear();
     }
 
     final token = authProvider.accessToken;
@@ -138,10 +140,22 @@ class StompService {
             sub();
           }
 
+          // 4.5. Flush any pending WebRTC signals
+          final pendingSigs = List<VoidCallback>.from(_pendingSignals);
+          _pendingSignals.clear();
+          for (var sig in pendingSigs) {
+            try {
+              sig();
+            } catch (e) {
+              debugPrint('Error sending pending signal: $e');
+            }
+          }
+
           // 5. Re-subscribe to the signal queue if any callback was registered
           //    (handles reconnects — without this, incoming calls stop arriving
           //    after a STOMP reconnect because the subscription is lost).
           _liveSignalSubscriptions.clear();
+      _liveGroupCallSubscriptions.clear();
           for (final sigCb in List.of(_signalingCallbacks)) {
             _subscribeSignal(sigCb);
           }
@@ -296,6 +310,7 @@ class StompService {
     _isConnected = false;
     _stompClient = null;
     _pendingSubscriptions.clear();
+    _pendingSignals.clear();
     _activeConversationSubscriptions.clear();
     _activeTypingSubscriptions.clear();
     _signalingCallbacks.clear();
@@ -313,9 +328,11 @@ class StompService {
   /// callback meant a group call silently disabled 1-on-1 call signalling.
   final List<Function(StompFrame)> _signalingCallbacks = [];
 
-  /// Callbacks that currently have a live broker subscription. Used to avoid
-  /// duplicate subscriptions (a duplicate delivers every frame twice).
-  final Set<Function(StompFrame)> _liveSignalSubscriptions = {};
+  /// Callbacks that currently have a live broker subscription mapped to their
+  /// STOMP unsubscribe function. Used to avoid duplicate subscriptions and to
+  /// actually unsubscribe when a call service tears down.
+  final Map<Function(StompFrame), dynamic> _liveSignalSubscriptions = {};
+  final Map<Function(StompFrame), dynamic> _liveGroupCallSubscriptions = {};
 
   /// Subscribe to incoming WebRTC signaling messages on /user/queue/signal.
   /// Storing the callback ensures it is re-subscribed automatically after a
@@ -332,18 +349,23 @@ class StompService {
 
   void _subscribeSignal(Function(StompFrame) onFrame) {
     if (_stompClient == null || !_isConnected) return;
-    if (_liveSignalSubscriptions.contains(onFrame)) return;
-    _liveSignalSubscriptions.add(onFrame);
-    _stompClient!.subscribe(
+    if (_liveSignalSubscriptions.containsKey(onFrame)) return;
+    final unsub = _stompClient!.subscribe(
       destination: '/user/queue/signal',
       callback: onFrame,
     );
+    _liveSignalSubscriptions[onFrame] = unsub;
   }
 
   /// Remove a signaling subscriber (e.g. when a call service is disposed).
   void unsubscribeFromSignaling(Function(StompFrame) onFrame) {
     _signalingCallbacks.remove(onFrame);
-    _liveSignalSubscriptions.remove(onFrame);
+    final unsub = _liveSignalSubscriptions.remove(onFrame);
+    if (unsub is Function) {
+      try {
+        unsub();
+      } catch (_) {}
+    }
   }
 
   /// Subscribe to group call events on a conversation's /call topic.
@@ -352,10 +374,12 @@ class StompService {
       String conversationId, Function(StompFrame) onFrame) {
     void doSub() {
       if (_stompClient == null || !_isConnected) return;
-      _stompClient!.subscribe(
+      if (_liveGroupCallSubscriptions.containsKey(onFrame)) return;
+      final unsub = _stompClient!.subscribe(
         destination: '/topic/conversations/$conversationId/call',
         callback: onFrame,
       );
+      _liveGroupCallSubscriptions[onFrame] = unsub;
     }
     if (_isConnected && _stompClient != null) {
       doSub();
@@ -364,28 +388,50 @@ class StompService {
     }
   }
 
+  /// Unsubscribe a group call topic listener when the group call ends.
+  void unsubscribeFromGroupCallTopic(Function(StompFrame) onFrame) {
+    final unsub = _liveGroupCallSubscriptions.remove(onFrame);
+    if (unsub is Function) {
+      try {
+        unsub();
+      } catch (_) {}
+    }
+  }
+
   /// Forward a 1-to-1 signaling payload to [targetUserId] via STOMP.
   void sendSignal(String targetUserId, Map<String, dynamic> payload) {
-    if (_stompClient == null || !_isConnected) {
-      debugPrint('[Signaling] STOMP not connected — cannot send signal');
-      return;
+    void doSend() {
+      if (_stompClient == null || !_isConnected) return;
+      _stompClient!.send(
+        destination: '/app/signal/$targetUserId',
+        body: json.encode(_withDeviceIdentity(payload)),
+      );
     }
-    _stompClient!.send(
-      destination: '/app/signal/$targetUserId',
-      body: json.encode(_withDeviceIdentity(payload)),
-    );
+
+    if (_isConnected && _stompClient != null) {
+      doSend();
+    } else {
+      debugPrint('[Signaling] STOMP not connected — queuing signal for $targetUserId');
+      _pendingSignals.add(doSend);
+    }
   }
 
   /// Broadcast a group call event to all members of [conversationId].
   void sendGroupSignal(String conversationId, Map<String, dynamic> payload) {
-    if (_stompClient == null || !_isConnected) {
-      debugPrint('[Signaling] STOMP not connected — cannot send group signal');
-      return;
+    void doSend() {
+      if (_stompClient == null || !_isConnected) return;
+      _stompClient!.send(
+        destination: '/app/signal/group/$conversationId',
+        body: json.encode(_withDeviceIdentity(payload)),
+      );
     }
-    _stompClient!.send(
-      destination: '/app/signal/group/$conversationId',
-      body: json.encode(_withDeviceIdentity(payload)),
-    );
+
+    if (_isConnected && _stompClient != null) {
+      doSend();
+    } else {
+      debugPrint('[Signaling] STOMP not connected — queuing group signal for $conversationId');
+      _pendingSignals.add(doSend);
+    }
   }
 
   Future<void> sendCallAction(String action, String sessionId,

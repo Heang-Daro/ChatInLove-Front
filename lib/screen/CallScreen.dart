@@ -225,6 +225,11 @@ class _CallScreenState extends State<CallScreen> {
       _ringing = false;
       _statusOverride = null;
     });
+    try {
+      await Helper.setSpeakerphoneOn(_speakerOn);
+    } catch (e) {
+      debugPrint('[CallScreen] setSpeakerphoneOn error: $e');
+    }
     _startTimer();
     _scheduleHide();
   }

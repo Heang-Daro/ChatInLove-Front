@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
+import 'package:love_in_chat/service/CallRegistry.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/StompService.dart';
 
@@ -57,16 +60,40 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
   bool _handled = false;
 
   late final ConversationProvider _convos;
+  StreamSubscription<Map<String, dynamic>>? _cancelSub;
 
   @override
   void initState() {
     super.initState();
     _convos = context.read<ConversationProvider>();
     CallRingtoneService.playRingtone();
+    CallOverlayController.showingNotifier.addListener(_onOverlayShowingChanged);
+    _cancelSub = _convos.callSignaling.onCancelRinging.stream.listen((msg) {
+      if (_handled || !mounted) return;
+      final convId = msg['conversationId']?.toString() ?? '';
+      if (convId.isNotEmpty && convId != widget.conversationId) return;
+      _handled = true;
+      CallRingtoneService.stop();
+      Navigator.of(context).pop();
+    });
+  }
+
+  void _onOverlayShowingChanged() {
+    if (!mounted || _handled) return;
+    if (CallOverlayController.isShowing) {
+      // Accepted via CallKit notification while this screen was open.
+      _handled = true;
+      _joined = true;
+      CallRingtoneService.stop();
+      Navigator.of(context).pop();
+    }
   }
 
   @override
   void dispose() {
+    _cancelSub?.cancel();
+    CallOverlayController.showingNotifier
+        .removeListener(_onOverlayShowingChanged);
     if (!_joined) {
       CallRingtoneService.stop();
       CallKitService.endAllCalls();
@@ -80,8 +107,9 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
     _handled = true;
     _joined = true;
     HapticFeedback.mediumImpact();
+    CallRegistry().markAccepted(widget.conversationId);
     CallRingtoneService.stop();
-    CallKitService.endAllCalls();
+    CallKitService.dismissIncomingUiSilently();
     final rootCtx = navigatorKey.currentContext ?? context;
     if (mounted) Navigator.of(context).pop();
     CallOverlayController.showGroupCall(
@@ -99,6 +127,7 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
     if (_handled) return;
     _handled = true;
     HapticFeedback.mediumImpact();
+    CallRegistry().markRejected(widget.conversationId);
     CallRingtoneService.stop();
     CallKitService.endAllCalls();
     try {
@@ -106,6 +135,7 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
         'type': 'DECLINE_CALL',
         'fromUserId': widget.localUserId,
         'conversationId': widget.conversationId,
+        'callSessionId': widget.conversationId,
         'isGroup': true,
         'declinedUsername': widget.localUsername.isNotEmpty
             ? widget.localUsername
