@@ -1,3 +1,5 @@
+import '../../util/DateTimeHelper.dart';
+
 class ConversationMemberResponse {
   final String userId;
   final String username;
@@ -20,8 +22,8 @@ class ConversationMemberResponse {
       userId: json['userId']?.toString() ?? '',
       username: json['username']?.toString() ?? '',
       role: json['role']?.toString() ?? '',
-      joinedAt: json['joinedAt'] != null ? DateTime.parse(json['joinedAt']).toUtc() : null,
-      leftAt: json['leftAt'] != null ? DateTime.parse(json['leftAt']).toUtc() : null,
+      joinedAt: DateTimeHelper.parseTimestamp(json['joinedAt']),
+      leftAt: DateTimeHelper.parseTimestamp(json['leftAt']),
       profileImageUrl: json['profileImageUrl']?.toString(),
     );
   }
@@ -31,8 +33,10 @@ class ConversationMemberResponse {
       'userId': userId,
       'username': username,
       'role': role,
-      'joinedAt': joinedAt?.toIso8601String(),
-      'leftAt': leftAt?.toIso8601String(),
+      'joinedAt': joinedAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(joinedAt!),
+      'leftAt': leftAt == null ? null : DateTimeHelper.toUtcIso8601(leftAt!),
       'profileImageUrl': profileImageUrl,
     };
   }

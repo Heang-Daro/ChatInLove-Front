@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
+import 'package:love_in_chat/util/DateTimeHelper.dart';
 
 class MessageBubble extends StatelessWidget {
   final MessageResponse message;
@@ -17,14 +18,14 @@ class MessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final String timeString = message.createdAt != null
-        ? "${message.createdAt!.hour.toString().padLeft(2, '0')}:${message.createdAt!.minute.toString().padLeft(2, '0')}"
-        : "";
+    final timeString = DateTimeHelper.formatTime(message.createdAt);
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 10),
       child: Row(
-        mainAxisAlignment: isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
+        mainAxisAlignment: isMe
+            ? MainAxisAlignment.end
+            : MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           // Facebook Messenger style: Show sender avatar for incoming messages
@@ -64,7 +65,9 @@ class MessageBubble extends StatelessWidget {
                     : null,
                 color: isMe
                     ? null
-                    : (isDark ? const Color(0xFF3E4042) : const Color(0xFFE4E6EB)),
+                    : (isDark
+                          ? const Color(0xFF3E4042)
+                          : const Color(0xFFE4E6EB)),
                 borderRadius: BorderRadius.only(
                   topLeft: const Radius.circular(20),
                   topRight: const Radius.circular(20),
@@ -87,13 +90,17 @@ class MessageBubble extends StatelessWidget {
                           fontSize: 9.5,
                           color: isMe
                               ? Colors.white70
-                              : (isDark ? Colors.grey.shade400 : Colors.grey.shade600),
+                              : (isDark
+                                    ? Colors.grey.shade400
+                                    : Colors.grey.shade600),
                         ),
                       ),
                       if (isMe) ...[
                         const SizedBox(width: 4),
                         Icon(
-                          message.isRead ? Icons.check_circle : Icons.check_circle_outline,
+                          message.isRead
+                              ? Icons.check_circle
+                              : Icons.check_circle_outline,
                           size: 11,
                           color: Colors.white70,
                         ),
@@ -138,7 +145,10 @@ class MessageBubble extends StatelessWidget {
           children: [
             Icon(Icons.play_circle_fill, color: textColor, size: 28),
             const SizedBox(width: 8),
-            Text("Voice Note", style: TextStyle(color: textColor, fontWeight: FontWeight.bold)),
+            Text(
+              "Voice Note",
+              style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
+            ),
           ],
         );
 
@@ -153,7 +163,11 @@ class MessageBubble extends StatelessWidget {
                 color: Colors.black87,
                 borderRadius: BorderRadius.circular(14),
               ),
-              child: const Icon(Icons.play_circle_fill, size: 48, color: Colors.white),
+              child: const Icon(
+                Icons.play_circle_fill,
+                size: 48,
+                color: Colors.white,
+              ),
             ),
           ],
         );

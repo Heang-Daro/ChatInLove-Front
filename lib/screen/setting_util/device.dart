@@ -14,6 +14,7 @@ import 'package:love_in_chat/model/Response/DeviceSessionResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/util/AnimatedComponents.dart';
 import 'package:love_in_chat/util/AppBarStyle.dart';
+import 'package:love_in_chat/util/DateTimeHelper.dart';
 import 'package:love_in_chat/util/browser_launcher.dart';
 
 // -----------------------------------------------------------------------------
@@ -45,7 +46,8 @@ class _Palette {
   Color get surface => _isDark ? const Color(0xFF1B1E26) : Colors.white;
 
   /// Background of a soft area (empty state, chip background).
-  Color get muted => _isDark ? const Color(0xFF232733) : const Color(0xFFEFEFF4);
+  Color get muted =>
+      _isDark ? const Color(0xFF232733) : const Color(0xFFEFEFF4);
 
   /// The main text.
   Color get textPrimary =>
@@ -60,10 +62,12 @@ class _Palette {
       _isDark ? const Color(0xFF6F7688) : const Color(0xFF9A9EAD);
 
   /// Lines and borders.
-  Color get border => _isDark ? const Color(0xFF2B303C) : const Color(0xFFE8E8EE);
+  Color get border =>
+      _isDark ? const Color(0xFF2B303C) : const Color(0xFFE8E8EE);
 
   /// Destructive actions.
-  Color get danger => _isDark ? const Color(0xFFFF6B6E) : const Color(0xFFE5484D);
+  Color get danger =>
+      _isDark ? const Color(0xFFFF6B6E) : const Color(0xFFE5484D);
 
   /// Disabled icons.
   Color get disabled => _isDark ? const Color(0xFF5A6070) : Colors.grey;
@@ -139,7 +143,9 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
   // ---------------------------------------------------------------------------
 
   /// Current device first, then the others by last activity (newest first).
-  List<DeviceSessionResponse> _sortDevices(List<DeviceSessionResponse> devices) {
+  List<DeviceSessionResponse> _sortDevices(
+    List<DeviceSessionResponse> devices,
+  ) {
     final sorted = List<DeviceSessionResponse>.from(devices);
     sorted.sort((a, b) {
       final aCurrent = _isCurrent(a);
@@ -187,10 +193,10 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
       final response = await _auth
           .authorizedRequest(
             (token) => http.get(
-          Uri.parse('$_baseUrl/devices'),
-          headers: _headers(token),
-        ),
-      )
+              Uri.parse('$_baseUrl/devices'),
+              headers: _headers(token),
+            ),
+          )
           .timeout(_timeout);
 
       if (!mounted) return;
@@ -198,7 +204,9 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
       if (response.statusCode == 200) {
         final List data = json.decode(response.body);
         final loaded = data
-            .map((e) => DeviceSessionResponse.fromJson(e as Map<String, dynamic>))
+            .map(
+              (e) => DeviceSessionResponse.fromJson(e as Map<String, dynamic>),
+            )
             .toList();
 
         setState(() {
@@ -240,10 +248,10 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
       final response = await _auth
           .authorizedRequest(
             (token) => http.delete(
-          Uri.parse('$_baseUrl/devices/${device.id}'),
-          headers: _headers(token),
-        ),
-      )
+              Uri.parse('$_baseUrl/devices/${device.id}'),
+              headers: _headers(token),
+            ),
+          )
           .timeout(_timeout);
 
       if (!mounted) return;
@@ -276,9 +284,9 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
       title: "Sign out other devices?",
       message: others.length == 1
           ? "${_nameOf(others.first)} will be signed out. "
-          "You stay signed in on this device."
+                "You stay signed in on this device."
           : "${others.length} devices will be signed out. "
-          "You stay signed in on this device.",
+                "You stay signed in on this device.",
       confirmLabel: "Sign out others",
     );
     if (confirmed != true || !mounted) return;
@@ -292,10 +300,10 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
         final response = await _auth
             .authorizedRequest(
               (token) => http.delete(
-            Uri.parse('$_baseUrl/devices/${device.id}'),
-            headers: _headers(token),
-          ),
-        )
+                Uri.parse('$_baseUrl/devices/${device.id}'),
+                headers: _headers(token),
+              ),
+            )
             .timeout(_timeout);
 
         if (response.statusCode == 204 || response.statusCode == 200) {
@@ -315,9 +323,11 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
       _isWorking = false;
     });
 
-    _toast(terminated == 0
-        ? "Could not sign out the other devices"
-        : "$terminated device(s) signed out");
+    _toast(
+      terminated == 0
+          ? "Could not sign out the other devices"
+          : "$terminated device(s) signed out",
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -344,10 +354,7 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
             color: palette.textPrimary,
           ),
         ),
-        content: Text(
-          message,
-          style: TextStyle(color: palette.textSecondary),
-        ),
+        content: Text(message, style: TextStyle(color: palette.textSecondary)),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -374,7 +381,9 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
         SnackBar(
           content: Text(message),
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
         ),
       );
   }
@@ -427,9 +436,7 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
 
     return Scaffold(
       backgroundColor: palette.pageBg,
-      appBar: AppBarStyle.build(
-        title: "Device Security",
-      ),
+      appBar: AppBarStyle.build(title: "Device Security"),
       body: _buildBody(),
     );
   }
@@ -442,9 +449,7 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
       child: LayoutBuilder(
         builder: (context, constraints) => ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          children: [
-            SizedBox(height: constraints.maxHeight, child: child),
-          ],
+          children: [SizedBox(height: constraints.maxHeight, child: child)],
         ),
       ),
     );
@@ -474,7 +479,8 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
         const _StateMessage(
           icon: Icons.devices_other_rounded,
           title: "No active sessions",
-          message: "Sessions signed in to your account will show up here.\n"
+          message:
+              "Sessions signed in to your account will show up here.\n"
               "Pull down to refresh.",
         ),
       );
@@ -546,7 +552,7 @@ class _DeviceSessionScreenState extends State<DeviceSessionScreen> {
               ),
               const SizedBox(height: 12),
               ..._devices.map(
-                    (device) => _SessionTile(
+                (device) => _SessionTile(
                   device: device,
                   isCurrent: _isCurrent(device),
                   isSelected: device.id == selected.id,
@@ -806,12 +812,7 @@ class _LocationHero extends StatelessWidget {
         ),
         MarkerLayer(
           markers: [
-            Marker(
-              point: point,
-              width: 48,
-              height: 48,
-              child: const _MapPin(),
-            ),
+            Marker(point: point, width: 48, height: 48, child: const _MapPin()),
           ],
         ),
       ],
@@ -868,7 +869,8 @@ class _DeviceDetails extends StatelessWidget {
             _InfoRow(
               icon: Icons.my_location_rounded,
               label: "Coordinates",
-              value: '${device.mapX!.toStringAsFixed(5)}, '
+              value:
+                  '${device.mapX!.toStringAsFixed(5)}, '
                   '${device.mapY!.toStringAsFixed(5)}',
             ),
           _InfoRow(
@@ -935,7 +937,9 @@ class _InfoRow extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 11),
       decoration: BoxDecoration(
-        border: isLast ? null : Border(bottom: BorderSide(color: palette.border)),
+        border: isLast
+            ? null
+            : Border(bottom: BorderSide(color: palette.border)),
       ),
       child: Row(
         children: [
@@ -1059,10 +1063,7 @@ class _SessionTile extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         _timeAgo(device.lastActiveAt, prefix: "Active "),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: palette.textHint,
-                        ),
+                        style: TextStyle(fontSize: 12, color: palette.textHint),
                       ),
                     ],
                   ),
@@ -1131,7 +1132,7 @@ class _DangerZone extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             "Sign out $count other ${count == 1 ? 'device' : 'devices'} "
-                "and stay signed in here.",
+            "and stay signed in here.",
             style: TextStyle(fontSize: 12.5, color: palette.textSecondary),
           ),
           const SizedBox(height: 12),
@@ -1340,10 +1341,7 @@ class _StateMessage extends StatelessWidget {
             Text(
               message,
               textAlign: TextAlign.center,
-              style: TextStyle(
-                color: palette.textSecondary,
-                fontSize: 13.5,
-              ),
+              style: TextStyle(color: palette.textSecondary, fontSize: 13.5),
             ),
             if (actionLabel != null && onAction != null) ...[
               const SizedBox(height: 18),
@@ -1351,8 +1349,10 @@ class _StateMessage extends StatelessWidget {
                 onPressed: onAction,
                 style: FilledButton.styleFrom(
                   backgroundColor: _brand,
-                  padding:
-                  const EdgeInsets.symmetric(horizontal: 28, vertical: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 28,
+                    vertical: 12,
+                  ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -1389,18 +1389,16 @@ IconData _iconFor(String deviceType) {
 }
 
 /// "just now", "5 min ago", "3 h ago", "2 d ago" or a dd/mm/yyyy date.
-String _timeAgo(DateTime? time, {String prefix = "", String never = "Unknown"}) {
-  if (time == null) return never;
-
-  final local = time.toLocal();
-  final diff = DateTime.now().difference(local);
-
-  if (diff.inMinutes < 1) return "${prefix}just now";
-  if (diff.inMinutes < 60) return "$prefix${diff.inMinutes} min ago";
-  if (diff.inHours < 24) return "$prefix${diff.inHours} h ago";
-  if (diff.inDays < 7) return "$prefix${diff.inDays} d ago";
-
-  String two(int v) => v.toString().padLeft(2, '0');
-  return "$prefix${two(local.day)}/${two(local.month)}/${local.year} "
-      "${two(local.hour)}:${two(local.minute)}";
+String _timeAgo(
+  DateTime? time, {
+  String prefix = "",
+  String never = "Unknown",
+}) {
+  return DateTimeHelper.formatTimeAgo(
+    time,
+    prefix: prefix,
+    unknown: never,
+    verboseUnits: true,
+    datePattern: 'dd/MM/yyyy HH:mm',
+  );
 }

@@ -11,7 +11,7 @@ import 'CallKitService.dart';
 import 'CallRegistry.dart';
 import 'CallRingtoneService.dart';
 import 'StompService.dart';
-import 'WebRtcConfig.dart';
+import 'IceServersProvider.dart';
 
 // ── Signal types ──────────────────────────────────────────────────────────────
 enum SignalType {
@@ -67,12 +67,20 @@ SignalType? _parseSignalType(String? raw) {
 }
 
 // ── STUN/TURN configuration ───────────────────────────────────────────────────
-Future<List<Map<String, dynamic>>> _resolveIceServers(
-    List<Map<String, String>>? customServers) async {
-  if (customServers != null && customServers.isNotEmpty) return customServers;
-  // Shared with group calls. Fetches TURN credentials when the app was built
-  // with --dart-define=TURN_CREDENTIALS_URL, or uses static TURN_URL values.
-  return WebRtcConfig.resolveIceServers();
+Future<IceServersConfiguration> _resolveIceServers(
+  List<Map<String, String>>? customServers,
+  IceServersProvider provider,
+) async {
+  if (customServers != null && customServers.isNotEmpty) {
+    final servers = customServers
+        .map((server) => Map<String, dynamic>.from(server))
+        .toList();
+    return IceServersConfiguration(
+      iceServers: servers,
+      relayAvailable: IceServersProvider.hasRelayServers(servers),
+    );
+  }
+  return provider.load();
 }
 
 const _offerSdpConstraints = {
@@ -87,12 +95,15 @@ class CallSignalingService {
   final StompService _stomp;
   final String localUserId;
   final List<Map<String, String>>? customIceServers;
+  final IceServersProvider iceServersProvider;
 
   CallSignalingService({
     required StompService stomp,
     required this.localUserId,
     this.customIceServers,
-  }) : _stomp = stomp;
+    IceServersProvider? iceServersProvider,
+  })  : iceServersProvider = iceServersProvider ?? IceServersProvider(),
+        _stomp = stomp;
 
   StompService get stomp => _stomp;
 
@@ -757,9 +768,12 @@ class CallSignalingService {
   // ── Peer connection lifecycle ─────────────────────────────────────────────
 
   Future<void> _createPeerConnection() async {
-    WebRtcConfig.warnIfNoTurn();
-    final iceServers = await _resolveIceServers(customIceServers);
-    _pc = await createPeerConnection({'iceServers': iceServers});
+    final iceConfiguration =
+        await _resolveIceServers(customIceServers, iceServersProvider);
+    if (!iceConfiguration.relayAvailable) iceServersProvider.warnIfNoRelay();
+    _pc = await createPeerConnection({
+      'iceServers': iceConfiguration.iceServers,
+    });
 
     _pc!.onIceCandidate = (candidate) {
       if (_remoteUserId == null) return;

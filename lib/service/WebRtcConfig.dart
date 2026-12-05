@@ -133,8 +133,8 @@ class WebRtcConfig {
           debugPrint('[WebRTC] TURN credentials endpoint returned '
               'HTTP ${response.statusCode}.');
         }
-      } catch (e) {
-        debugPrint('[WebRTC] Could not load TURN credentials: $e');
+      } catch (_) {
+        debugPrint('[WebRTC] Could not load TURN credentials; using fallback.');
       }
     }
 

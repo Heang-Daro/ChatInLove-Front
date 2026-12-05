@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../api/api.dart';
+import '../util/DateTimeHelper.dart';
 
 class UserPresence {
   final String userId;
@@ -18,14 +19,10 @@ class UserPresence {
   });
 
   factory UserPresence.fromJson(Map<String, dynamic> j) {
-    final lastSeenMs = j['lastSeen'] as int? ??
-        (j['lastSeen'] is num ? (j['lastSeen'] as num).toInt() : 0);
     return UserPresence(
       userId: j['userId']?.toString() ?? '',
       online: j['online'] == true || j['online']?.toString() == 'true',
-      lastSeen: lastSeenMs > 0
-          ? DateTime.fromMillisecondsSinceEpoch(lastSeenMs, isUtc: true).toLocal()
-          : null,
+      lastSeen: DateTimeHelper.parseTimestamp(j['lastSeen']),
     );
   }
 }
@@ -58,19 +55,17 @@ class PresenceService extends ChangeNotifier {
     if (p.online) return 'Online';
     final ls = p.lastSeen;
     if (ls == null) return 'Offline';
-    final diff = DateTime.now().difference(ls);
-    if (diff.inMinutes < 1) return 'Just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
+    return DateTimeHelper.formatTimeAgo(ls, capitalize: true);
   }
 
   Future<UserPresence?> fetchPresence(String userId, String token) async {
     try {
-      final resp = await http.get(
-        Uri.parse('$REST_URL/api/users/$userId/presence'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 10));
+      final resp = await http
+          .get(
+            Uri.parse('$REST_URL/api/users/$userId/presence'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 10));
       if (resp.statusCode == 200) {
         final p = UserPresence.fromJson(json.decode(resp.body));
         _presence[p.userId] = p;
@@ -85,10 +80,12 @@ class PresenceService extends ChangeNotifier {
 
   Future<List<UserPresence>> fetchOnlineUsers(String token) async {
     try {
-      final resp = await http.get(
-        Uri.parse('$REST_URL/api/users/online'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 10));
+      final resp = await http
+          .get(
+            Uri.parse('$REST_URL/api/users/online'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 10));
       if (resp.statusCode == 200) {
         final List data = json.decode(resp.body);
         final list = data

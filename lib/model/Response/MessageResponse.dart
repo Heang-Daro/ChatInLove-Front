@@ -1,5 +1,6 @@
 import '../emun/MessageType.dart';
 import '../../api/api.dart';
+import '../../util/DateTimeHelper.dart';
 
 class MessageResponse {
   final String id;
@@ -66,7 +67,7 @@ class MessageResponse {
     if (json['type'] is String) {
       final typeStr = (json['type'] as String).toLowerCase();
       parsedType = MessageType.values.firstWhere(
-            (e) => e.name.toLowerCase() == typeStr,
+        (e) => e.name.toLowerCase() == typeStr,
         orElse: () => MessageType.TEXT,
       );
     }
@@ -79,9 +80,9 @@ class MessageResponse {
       type: parsedType,
       content: json['content'] ?? '',
       isRead: json['isRead'] ?? false,
-      createdAt: json['createdAt'] != null ? DateTime.parse(json['createdAt']).toUtc() : null,
-      editedAt: json['editedAt'] != null ? DateTime.parse(json['editedAt']).toUtc() : null,
-      deletedAt: json['deletedAt'] != null ? DateTime.parse(json['deletedAt']).toUtc() : null,
+      createdAt: DateTimeHelper.parseTimestamp(json['createdAt']),
+      editedAt: DateTimeHelper.parseTimestamp(json['editedAt']),
+      deletedAt: DateTimeHelper.parseTimestamp(json['deletedAt']),
       relatedCallId: json['relatedCallId'],
       sequenceId: json['sequenceId'] is num
           ? (json['sequenceId'] as num).toInt()
@@ -98,9 +99,15 @@ class MessageResponse {
       'type': type.name, // Convert enum back to string format for serialization
       'content': content,
       'isRead': isRead,
-      'createdAt': createdAt?.toIso8601String(),
-      'editedAt': editedAt?.toIso8601String(),
-      'deletedAt': deletedAt?.toIso8601String(),
+      'createdAt': createdAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(createdAt!),
+      'editedAt': editedAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(editedAt!),
+      'deletedAt': deletedAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(deletedAt!),
       'relatedCallId': relatedCallId,
       'sequenceId': sequenceId,
     };

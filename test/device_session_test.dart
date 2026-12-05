@@ -59,7 +59,7 @@ void main() {
       expect(device.currentDevice, isFalse);
     });
 
-    test('parses Jackson timestamp arrays', () {
+    test('parses Jackson timestamp arrays as UTC instants', () {
       final device = DeviceSessionResponse.fromJson({
         'id': 's4',
         'deviceName': 'Old client',
@@ -69,7 +69,7 @@ void main() {
         'revoked': false,
       });
 
-      expect(device.lastActiveAt, DateTime(2026, 11, 10, 8, 30));
+      expect(device.lastActiveAt?.toUtc(), DateTime.utc(2026, 11, 10, 8, 30));
     });
   });
 }

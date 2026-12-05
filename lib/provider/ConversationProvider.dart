@@ -18,14 +18,17 @@ import '../service/AccountManager.dart';
 import '../service/CacheService.dart';
 import '../service/CallOverlayController.dart';
 import '../service/CallSignalingService.dart';
+import '../service/IceServersProvider.dart';
 import '../service/StompService.dart';
 import '../service/ResumableUploadManager.dart';
+import '../util/DateTimeHelper.dart';
 import '../screen/message/GroupCallMessageCard.dart';
 import 'AuthProvider.dart';
 
 class ConversationProvider extends ChangeNotifier {
   final String baseUrl = "${REST_URL}/api/conversations";
   final StompService _stompService = StompService();
+  final IceServersProvider _iceServersProvider = IceServersProvider();
   CallSignalingService? _callSignaling;
   StreamSubscription? _incomingCallSub; // guard: cancelled on reconnect
   StreamSubscription? _callWaitingSub;
@@ -35,7 +38,7 @@ class ConversationProvider extends ChangeNotifier {
   StreamSubscription? _cancelRingingSub;
   StreamSubscription? _callEndedSub;
   StreamSubscription? _takeoverRequestSub;
-  bool _callInProgress = false;         // guard: prevent duplicate popups
+  bool _callInProgress = false; // guard: prevent duplicate popups
   bool _activeCallOnAnotherDevice = false;
 
   /// Set by HomeScreen after STOMP connects. Exposes the signaling service to
@@ -44,9 +47,13 @@ class ConversationProvider extends ChangeNotifier {
     _callSignaling ??= CallSignalingService(
       stomp: _stompService,
       localUserId: authProviderUserId ?? '',
+      iceServersProvider: _iceServersProvider,
     );
+    unawaited(_iceServersProvider.warm());
     return _callSignaling!;
   }
+
+  IceServersProvider get iceServersProvider => _iceServersProvider;
 
   /// Callback set by HomeScreen to show the incoming call overlay.
 
@@ -151,8 +158,9 @@ class ConversationProvider extends ChangeNotifier {
   Future<bool> hydrateFromCache(AuthProvider authProvider) async {
     if (_conversations.isNotEmpty) return false; // live data already wins
 
-    final cached =
-        await CacheService.loadConversations(_cacheUserId(authProvider));
+    final cached = await CacheService.loadConversations(
+      _cacheUserId(authProvider),
+    );
     if (cached == null || cached.items.isEmpty) return false;
 
     _conversations = cached.items;
@@ -228,8 +236,9 @@ class ConversationProvider extends ChangeNotifier {
     // Conversations coming from the server are always kept.
     final cutoff = DateTime.now().subtract(CacheService.cacheTtl);
     return merged
-        .where((c) =>
-            serverIds.contains(c.id) || _activityTime(c).isAfter(cutoff))
+        .where(
+          (c) => serverIds.contains(c.id) || _activityTime(c).isAfter(cutoff),
+        )
         .toList();
   }
 
@@ -242,9 +251,7 @@ class ConversationProvider extends ChangeNotifier {
   ) {
     final serverIds = server.map((m) => m.id).toSet();
 
-    final byId = <String, MessageResponse>{
-      for (final m in cached) m.id: m,
-    };
+    final byId = <String, MessageResponse>{for (final m in cached) m.id: m};
     for (final s in server) {
       byId[s.id] = s;
     }
@@ -254,7 +261,9 @@ class ConversationProvider extends ChangeNotifier {
 
     final cutoff = DateTime.now().subtract(CacheService.cacheTtl);
     return merged
-        .where((m) => serverIds.contains(m.id) || _messageTime(m).isAfter(cutoff))
+        .where(
+          (m) => serverIds.contains(m.id) || _messageTime(m).isAfter(cutoff),
+        )
         .toList();
   }
 
@@ -281,7 +290,11 @@ class ConversationProvider extends ChangeNotifier {
     final userId = _cacheUserId(authProvider);
     _messageCacheTimer?.cancel();
     _messageCacheTimer = Timer(const Duration(milliseconds: 400), () {
-      CacheService.saveMessages(userId, conversationId, List.of(_currentMessages));
+      CacheService.saveMessages(
+        userId,
+        conversationId,
+        List.of(_currentMessages),
+      );
     });
   }
 
@@ -291,6 +304,8 @@ class ConversationProvider extends ChangeNotifier {
 
   void initSocket(AuthProvider authProvider) {
     authProviderUserId = authProvider.currentUserId;
+    _iceServersProvider.setAuthorizedRequest(authProvider.authorizedRequest);
+    unawaited(_iceServersProvider.warm());
     _stompService.connect(
       authProvider,
       onMessageReceived: (message) {
@@ -311,15 +326,16 @@ class ConversationProvider extends ChangeNotifier {
     callSignaling.listenForIncoming();
 
     _incomingCallSub = callSignaling.onIncomingCall.stream.listen((offer) {
-      final isGroup = offer['isGroup'] == true ||
+      final isGroup =
+          offer['isGroup'] == true ||
           offer['isGroup']?.toString() == 'true' ||
           offer['type']?.toString().toUpperCase() == 'GROUP_CALL_STARTED';
 
       if (isGroup) {
         handleGroupCallSignal(offer);
         if (offer['type']?.toString().toUpperCase() == 'GROUP_CALL_STARTED') {
-          final callerId =
-              (offer['fromUserId'] ?? offer['callerUserId'])?.toString();
+          final callerId = (offer['fromUserId'] ?? offer['callerUserId'])
+              ?.toString();
           if (callerId != null && callerId == authProviderUserId) {
             return;
           }
@@ -362,8 +378,7 @@ class ConversationProvider extends ChangeNotifier {
       onCancelRinging?.call();
       markCallEnded();
     });
-    _takeoverRequestSub =
-        callSignaling.onTakeoverRequest.stream.listen((msg) {
+    _takeoverRequestSub = callSignaling.onTakeoverRequest.stream.listen((msg) {
       CallOverlayController.showTakeoverRequestDialog(msg);
     });
   }
@@ -386,7 +401,9 @@ class ConversationProvider extends ChangeNotifier {
       }
 
       // ALWAYS update lastMessage and lastMessageAt in _conversations list in real-time!
-      final idx = _conversations.indexWhere((c) => c.id == message.conversationId);
+      final idx = _conversations.indexWhere(
+        (c) => c.id == message.conversationId,
+      );
       if (idx != -1) {
         final targetChat = _conversations.removeAt(idx);
         final updatedChat = ConversationResponse(
@@ -411,12 +428,16 @@ class ConversationProvider extends ChangeNotifier {
       final isTyping = typingData['isTyping'] ?? false;
       final userId = typingData['userId'];
 
-      if (userId != null && authProviderUserId != null && userId == authProviderUserId) {
+      if (userId != null &&
+          authProviderUserId != null &&
+          userId == authProviderUserId) {
         return;
       }
 
       _typingTimer?.cancel();
-      if (isTyping == true && username != null && username.toString().isNotEmpty) {
+      if (isTyping == true &&
+          username != null &&
+          username.toString().isNotEmpty) {
         _activeTypingUser = username.toString();
         _typingTimer = Timer(const Duration(seconds: 4), () {
           _activeTypingUser = null;
@@ -439,14 +460,20 @@ class ConversationProvider extends ChangeNotifier {
   // 1. User Search
   // ---------------------------------------------------------------------------
 
-  Future<List<UserResponse>> _fetchUsers(AuthProvider authProvider, String query) async {
-    final response = await authProvider.authorizedRequest((token) async {
-      return await http.get(
-        Uri.parse('$REST_URL/api/users/search')
-            .replace(queryParameters: {'username': query.trim()}),
-        headers: _headers(token),
-      );
-    }).timeout(_timeout);
+  Future<List<UserResponse>> _fetchUsers(
+    AuthProvider authProvider,
+    String query,
+  ) async {
+    final response = await authProvider
+        .authorizedRequest((token) async {
+          return await http.get(
+            Uri.parse(
+              '$REST_URL/api/users/search',
+            ).replace(queryParameters: {'username': query.trim()}),
+            headers: _headers(token),
+          );
+        })
+        .timeout(_timeout);
 
     if (response.statusCode == 200) {
       final List<dynamic> body = json.decode(response.body);
@@ -455,7 +482,10 @@ class ConversationProvider extends ChangeNotifier {
     return [];
   }
 
-  Future<List<UserResponse>> searchUsersFuture(AuthProvider authProvider, String query) async {
+  Future<List<UserResponse>> searchUsersFuture(
+    AuthProvider authProvider,
+    String query,
+  ) async {
     if (query.trim().isEmpty) return [];
     try {
       return await _fetchUsers(authProvider, query);
@@ -512,13 +542,16 @@ class ConversationProvider extends ChangeNotifier {
   /// dedicated server endpoint GET /api/conversations/requests.
   Future<void> fetchPendingRequests(AuthProvider authProvider) async {
     try {
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.get(
-          Uri.parse('$baseUrl/requests').replace(
-              queryParameters: {'page': '0', 'size': '50'}),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse(
+                '$baseUrl/requests',
+              ).replace(queryParameters: {'page': '0', 'size': '50'}),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -567,18 +600,19 @@ class ConversationProvider extends ChangeNotifier {
       };
       final lastSync = _lastServerSyncAt;
       if (lastSync != null && _sendSinceParam) {
-        query['since'] = lastSync
-            .subtract(_sinceSafetyMargin)
-            .toUtc()
-            .toIso8601String();
+        query['since'] = DateTimeHelper.toUtcIso8601(
+          lastSync.subtract(_sinceSafetyMargin),
+        );
       }
 
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.get(
-          Uri.parse(baseUrl).replace(queryParameters: query),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse(baseUrl).replace(queryParameters: query),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -586,18 +620,22 @@ class ConversationProvider extends ChangeNotifier {
 
         if (data is Map<String, dynamic> && data.containsKey('content')) {
           final List content = data['content'] ?? [];
-          serverList =
-              content.map((e) => ConversationResponse.fromJson(e)).toList();
+          serverList = content
+              .map((e) => ConversationResponse.fromJson(e))
+              .toList();
           _conversationPage = 0;
           _hasMoreConversations = !(data['last'] ?? true);
         } else if (data is List) {
-          serverList = data.map((e) => ConversationResponse.fromJson(e)).toList();
+          serverList = data
+              .map((e) => ConversationResponse.fromJson(e))
+              .toList();
           _hasMoreConversations = false;
         }
 
         // 3. Apply only the difference between cache and server.
         final merged = _mergeConversations(_conversations, serverList);
-        final changed = merged.length != _conversations.length ||
+        final changed =
+            merged.length != _conversations.length ||
             !_sameConversationSnapshot(merged, _conversations);
         _conversations = merged;
         _showingCachedData = false;
@@ -681,21 +719,26 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   Future<void> loadMoreConversations(AuthProvider authProvider) async {
-    if (_isLoadingMoreConversations || _isLoading || !_hasMoreConversations) return;
+    if (_isLoadingMoreConversations || _isLoading || !_hasMoreConversations)
+      return;
     _isLoadingMoreConversations = true;
     notifyListeners();
 
     try {
       final nextPage = _conversationPage + 1;
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.get(
-          Uri.parse(baseUrl).replace(queryParameters: {
-            'page': '$nextPage',
-            'size': '$_conversationPageSize',
-          }),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse(baseUrl).replace(
+                queryParameters: {
+                  'page': '$nextPage',
+                  'size': '$_conversationPageSize',
+                },
+              ),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body) as Map<String, dynamic>;
@@ -724,7 +767,10 @@ class ConversationProvider extends ChangeNotifier {
   // 3. Messages
   // ---------------------------------------------------------------------------
 
-  Future<void> fetchMessages(AuthProvider authProvider, String conversationId) async {
+  Future<void> fetchMessages(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
     _activeConversationId = conversationId;
     _messagePage = 0;
     _hasMoreMessages = true;
@@ -733,8 +779,10 @@ class ConversationProvider extends ChangeNotifier {
     _errorMessage = null;
 
     // 1. Offline-first: show the cached messages of this chat immediately.
-    final cached =
-        await CacheService.loadMessages(_cacheUserId(authProvider), conversationId);
+    final cached = await CacheService.loadMessages(
+      _cacheUserId(authProvider),
+      conversationId,
+    );
     if (_activeConversationId != conversationId) return;
 
     if (cached != null && cached.items.isNotEmpty) {
@@ -751,27 +799,31 @@ class ConversationProvider extends ChangeNotifier {
     try {
       // 2. Ask the server for the newest page. Only the difference against
       //    the cached snapshot is applied further down.
-      final query = <String, String>{
-        'page': '0',
-        'size': '$_messagePageSize',
-      };
-      final since = cached?.savedAt.toUtc().toIso8601String();
+      final query = <String, String>{'page': '0', 'size': '$_messagePageSize'};
+      final since = cached == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(cached.savedAt);
       if (since != null && _sendSinceParamForMessages) query['since'] = since;
 
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.get(
-          Uri.parse('$baseUrl/$conversationId/messages')
-              .replace(queryParameters: query),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse(
+                '$baseUrl/$conversationId/messages',
+              ).replace(queryParameters: query),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
 
       if (_activeConversationId != conversationId) return;
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body) as Map<String, dynamic>;
         final List content = data['content'] ?? [];
-        final fetched = content.map((e) => MessageResponse.fromJson(e)).toList();
+        final fetched = content
+            .map((e) => MessageResponse.fromJson(e))
+            .toList();
 
         _currentMessages = _mergeMessages(_currentMessages, fetched);
         _hasMoreMessages = !(data['last'] ?? true);
@@ -805,28 +857,39 @@ class ConversationProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> loadMoreMessages(AuthProvider authProvider, String conversationId) async {
-    if (_isLoadingMoreMessages || _isLoadingMessages || !_hasMoreMessages) return;
+  Future<void> loadMoreMessages(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
+    if (_isLoadingMoreMessages || _isLoadingMessages || !_hasMoreMessages)
+      return;
     _isLoadingMoreMessages = true;
     notifyListeners();
 
     try {
       final nextPage = _messagePage + 1;
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.get(
-          Uri.parse('$baseUrl/$conversationId/messages').replace(
-            queryParameters: {'page': '$nextPage', 'size': '$_messagePageSize'},
-          ),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse('$baseUrl/$conversationId/messages').replace(
+                queryParameters: {
+                  'page': '$nextPage',
+                  'size': '$_messagePageSize',
+                },
+              ),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
 
       if (_activeConversationId != conversationId) return;
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body) as Map<String, dynamic>;
         final List content = data['content'] ?? [];
-        final fetched = content.map((e) => MessageResponse.fromJson(e)).toList();
+        final fetched = content
+            .map((e) => MessageResponse.fromJson(e))
+            .toList();
         // Same merge as the first page: cached messages are kept, the server
         // wins for the messages it returned, duplicates are removed.
         _currentMessages = _mergeMessages(_currentMessages, fetched);
@@ -853,23 +916,22 @@ class ConversationProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<bool> sendMessage(
-      AuthProvider authProvider,
-      String conversationId,
-      String content, {
-        MessageType type = MessageType.TEXT,
-      }) async {
+    AuthProvider authProvider,
+    String conversationId,
+    String content, {
+    MessageType type = MessageType.TEXT,
+  }) async {
     _errorMessage = null;
     try {
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.post(
-          Uri.parse('$baseUrl/$conversationId/messages'),
-          headers: _headers(token),
-          body: json.encode({
-            "content": content,
-            "messageType": type.name,
-          }),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse('$baseUrl/$conversationId/messages'),
+              headers: _headers(token),
+              body: json.encode({"content": content, "messageType": type.name}),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 201 || response.statusCode == 200) {
         final newMessage = MessageResponse.fromJson(json.decode(response.body));
@@ -938,21 +1000,27 @@ class ConversationProvider extends ChangeNotifier {
     );
 
     if (url != null) {
-      return await sendMessage(authProvider, conversationId, url, type: mediaType);
+      return await sendMessage(
+        authProvider,
+        conversationId,
+        url,
+        type: mediaType,
+      );
     } else {
-      _errorMessage = "Upload failed or interrupted. It will resume automatically.";
+      _errorMessage =
+          "Upload failed or interrupted. It will resume automatically.";
       notifyListeners();
       return false;
     }
   }
 
   Future<bool> uploadAndSendMessage(
-      AuthProvider authProvider,
-      String conversationId,
-      List<int> bytes,
-      String fileName, {
-        MessageType? overrideType,
-      }) async {
+    AuthProvider authProvider,
+    String conversationId,
+    List<int> bytes,
+    String fileName, {
+    MessageType? overrideType,
+  }) async {
     _errorMessage = null;
     try {
       final token = authProvider.accessToken;
@@ -962,11 +1030,9 @@ class ConversationProvider extends ChangeNotifier {
       final request = http.MultipartRequest('POST', uri);
       request.headers['Authorization'] = 'Bearer $token';
 
-      request.files.add(http.MultipartFile.fromBytes(
-        'file',
-        bytes,
-        filename: fileName,
-      ));
+      request.files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: fileName),
+      );
 
       final streamedResponse = await request.send().timeout(_timeout);
       final response = await http.Response.fromStream(streamedResponse);
@@ -979,12 +1045,17 @@ class ConversationProvider extends ChangeNotifier {
         if (overrideType == null && data['messageType'] != null) {
           final typeStr = data['messageType'].toString().toUpperCase();
           msgType = MessageType.values.firstWhere(
-                (e) => e.name.toUpperCase() == typeStr,
+            (e) => e.name.toUpperCase() == typeStr,
             orElse: () => MessageType.FILE,
           );
         }
 
-        return await sendMessage(authProvider, conversationId, fileUrl, type: msgType);
+        return await sendMessage(
+          authProvider,
+          conversationId,
+          fileUrl,
+          type: msgType,
+        );
       } else {
         _errorMessage = "Failed to upload file (${response.statusCode})";
       }
@@ -1001,20 +1072,25 @@ class ConversationProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<ConversationResponse?> createPrivateConversation(
-      AuthProvider authProvider, String recipientId) async {
+    AuthProvider authProvider,
+    String recipientId,
+  ) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        final response = await authProvider.authorizedRequest((token) async {
-          return await http.post(
-            Uri.parse('$baseUrl/private'),
-            headers: _headers(token),
-            body: jsonEncode({'recipientId': recipientId}),
-          );
-        }).timeout(_timeout);
+        final response = await authProvider
+            .authorizedRequest((token) async {
+              return await http.post(
+                Uri.parse('$baseUrl/private'),
+                headers: _headers(token),
+                body: jsonEncode({'recipientId': recipientId}),
+              );
+            })
+            .timeout(_timeout);
 
         if (response.statusCode == 200 || response.statusCode == 201) {
-          final conversation =
-          ConversationResponse.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+          final conversation = ConversationResponse.fromJson(
+            jsonDecode(response.body) as Map<String, dynamic>,
+          );
           _upsertConversationAtTop(conversation);
           _scheduleConversationCacheSave(authProvider);
           notifyListeners();
@@ -1022,7 +1098,9 @@ class ConversationProvider extends ChangeNotifier {
         }
         if (response.statusCode == 409 && attempt == 0) continue;
 
-        debugPrint('Failed to create private conversation: ${response.statusCode}\n${response.body}');
+        debugPrint(
+          'Failed to create private conversation: ${response.statusCode}\n${response.body}',
+        );
         return null;
       } catch (e) {
         debugPrint('Error creating private conversation: $e');
@@ -1038,33 +1116,39 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   Future<ConversationResponse?> createGroupConversation(
-      AuthProvider authProvider, {
-        required String name,
-        String? description,
-        required List<String> memberIds,
-      }) async {
+    AuthProvider authProvider, {
+    required String name,
+    String? description,
+    required List<String> memberIds,
+  }) async {
     try {
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.post(
-          Uri.parse('$baseUrl/group'),
-          headers: _headers(token),
-          body: jsonEncode({
-            'name': name,
-            if (description != null && description.isNotEmpty) 'description': description,
-            'memberIds': memberIds,
-          }),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse('$baseUrl/group'),
+              headers: _headers(token),
+              body: jsonEncode({
+                'name': name,
+                if (description != null && description.isNotEmpty)
+                  'description': description,
+                'memberIds': memberIds,
+              }),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        final conversation =
-        ConversationResponse.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+        final conversation = ConversationResponse.fromJson(
+          jsonDecode(response.body) as Map<String, dynamic>,
+        );
         _upsertConversationAtTop(conversation);
         _scheduleConversationCacheSave(authProvider);
         notifyListeners();
         return conversation;
       }
-      debugPrint('Failed to create group conversation: ${response.statusCode}\n${response.body}');
+      debugPrint(
+        'Failed to create group conversation: ${response.statusCode}\n${response.body}',
+      );
       return null;
     } catch (e) {
       debugPrint('Error creating group conversation: $e');
@@ -1073,15 +1157,20 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   Future<bool> addMembersToGroup(
-      AuthProvider authProvider, String conversationId, List<String> newMemberIds) async {
+    AuthProvider authProvider,
+    String conversationId,
+    List<String> newMemberIds,
+  ) async {
     try {
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.post(
-          Uri.parse('$baseUrl/$conversationId/members'),
-          headers: _headers(token),
-          body: jsonEncode({'memberIds': newMemberIds}),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse('$baseUrl/$conversationId/members'),
+              headers: _headers(token),
+              body: jsonEncode({'memberIds': newMemberIds}),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         await fetchConversations(authProvider);
@@ -1098,20 +1187,26 @@ class ConversationProvider extends ChangeNotifier {
   // 6. Mark as read & Edit & Delete
   // ---------------------------------------------------------------------------
 
-  Future<void> markAsRead(AuthProvider authProvider, String conversationId) async {
-    if (_activeConversationId != conversationId || _currentMessages.isEmpty) return;
+  Future<void> markAsRead(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
+    if (_activeConversationId != conversationId || _currentMessages.isEmpty)
+      return;
 
     final lastId = _currentMessages.first.id;
     if (lastId == _lastMarkedReadId) return;
     _lastMarkedReadId = lastId;
 
     try {
-      await authProvider.authorizedRequest((token) async {
-        return await http.post(
-          Uri.parse('$baseUrl/$conversationId/messages/$lastId/read'),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      await authProvider
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse('$baseUrl/$conversationId/messages/$lastId/read'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
     } catch (e) {
       _lastMarkedReadId = null;
       debugPrint("Failed to mark as read: $e");
@@ -1119,7 +1214,10 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   Future<bool> editMessage(
-      AuthProvider authProvider, String messageId, String newContent) async {
+    AuthProvider authProvider,
+    String messageId,
+    String newContent,
+  ) async {
     final index = _currentMessages.indexWhere((m) => m.id == messageId);
     MessageResponse? originalMessage;
     if (index != -1) {
@@ -1142,17 +1240,23 @@ class ConversationProvider extends ChangeNotifier {
     }
 
     try {
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.put(
-          Uri.parse('$baseUrl/messages/$messageId'),
-          headers: _headers(token),
-          body: jsonEncode({'content': newContent}),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.put(
+              Uri.parse('$baseUrl/messages/$messageId'),
+              headers: _headers(token),
+              body: jsonEncode({'content': newContent}),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200) {
-        final updatedMessage = MessageResponse.fromJson(jsonDecode(response.body));
-        final targetIndex = _currentMessages.indexWhere((m) => m.id == messageId);
+        final updatedMessage = MessageResponse.fromJson(
+          jsonDecode(response.body),
+        );
+        final targetIndex = _currentMessages.indexWhere(
+          (m) => m.id == messageId,
+        );
         if (targetIndex != -1) {
           _currentMessages[targetIndex] = updatedMessage;
           final activeId = _activeConversationId;
@@ -1164,14 +1268,18 @@ class ConversationProvider extends ChangeNotifier {
         return true;
       }
       // Rollback on failure
-      if (originalMessage != null && index != -1 && index < _currentMessages.length) {
+      if (originalMessage != null &&
+          index != -1 &&
+          index < _currentMessages.length) {
         _currentMessages[index] = originalMessage;
         notifyListeners();
       }
       return false;
     } catch (e) {
       debugPrint("Failed to edit message: $e");
-      if (originalMessage != null && index != -1 && index < _currentMessages.length) {
+      if (originalMessage != null &&
+          index != -1 &&
+          index < _currentMessages.length) {
         _currentMessages[index] = originalMessage;
         notifyListeners();
       }
@@ -1180,7 +1288,9 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   Future<bool> deleteMessage(
-      AuthProvider authProvider, String messageId) async {
+    AuthProvider authProvider,
+    String messageId,
+  ) async {
     final index = _currentMessages.indexWhere((m) => m.id == messageId);
     MessageResponse? removedMessage;
     if (index != -1) {
@@ -1189,12 +1299,14 @@ class ConversationProvider extends ChangeNotifier {
     }
 
     try {
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.delete(
-          Uri.parse('$baseUrl/messages/$messageId'),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.delete(
+              Uri.parse('$baseUrl/messages/$messageId'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200 || response.statusCode == 204) {
         if (_activeConversationId != null) {
@@ -1204,14 +1316,20 @@ class ConversationProvider extends ChangeNotifier {
       }
       // Rollback if delete fails
       if (removedMessage != null) {
-        _currentMessages.insert(index.clamp(0, _currentMessages.length), removedMessage);
+        _currentMessages.insert(
+          index.clamp(0, _currentMessages.length),
+          removedMessage,
+        );
         notifyListeners();
       }
       return false;
     } catch (e) {
       debugPrint("Failed to delete message: $e");
       if (removedMessage != null) {
-        _currentMessages.insert(index.clamp(0, _currentMessages.length), removedMessage);
+        _currentMessages.insert(
+          index.clamp(0, _currentMessages.length),
+          removedMessage,
+        );
         notifyListeners();
       }
       return false;
@@ -1247,20 +1365,26 @@ class ConversationProvider extends ChangeNotifier {
     }
 
     try {
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.put(
-          Uri.parse('$baseUrl/$conversationId'),
-          headers: _headers(token),
-          body: jsonEncode({
-            'name': name.trim(),
-            if (description != null) 'description': description.trim(),
-          }),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.put(
+              Uri.parse('$baseUrl/$conversationId'),
+              headers: _headers(token),
+              body: jsonEncode({
+                'name': name.trim(),
+                if (description != null) 'description': description.trim(),
+              }),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200) {
-        final updated = ConversationResponse.fromJson(jsonDecode(response.body));
-        final targetIndex = _conversations.indexWhere((c) => c.id == conversationId);
+        final updated = ConversationResponse.fromJson(
+          jsonDecode(response.body),
+        );
+        final targetIndex = _conversations.indexWhere(
+          (c) => c.id == conversationId,
+        );
         if (targetIndex != -1) {
           _conversations[targetIndex] = updated;
         } else {
@@ -1272,14 +1396,18 @@ class ConversationProvider extends ChangeNotifier {
       }
 
       // Rollback if server rejected
-      if (originalChat != null && index != -1 && index < _conversations.length) {
+      if (originalChat != null &&
+          index != -1 &&
+          index < _conversations.length) {
         _conversations[index] = originalChat;
         notifyListeners();
       }
       return false;
     } catch (e) {
       debugPrint("Failed to update conversation: $e");
-      if (originalChat != null && index != -1 && index < _conversations.length) {
+      if (originalChat != null &&
+          index != -1 &&
+          index < _conversations.length) {
         _conversations[index] = originalChat;
         notifyListeners();
       }
@@ -1288,14 +1416,18 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   Future<void> markAllMessagesAsRead(
-      AuthProvider authProvider, String conversationId) async {
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
     try {
-      await authProvider.authorizedRequest((token) async {
-        return await http.post(
-          Uri.parse('$baseUrl/$conversationId/read-all'),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      await authProvider
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse('$baseUrl/$conversationId/read-all'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
     } catch (e) {
       debugPrint("Failed to mark all as read: $e");
     }
@@ -1366,15 +1498,15 @@ class ConversationProvider extends ChangeNotifier {
   void Function()? onActiveCallOnAnotherDevice;
   void Function()? onCancelRinging;
 
-
   // ── Handle GROUP_CALL signals arriving via STOMP /user/queue/signal ─────────
   void handleGroupCallSignal(Map<String, dynamic> signal) {
-    final type         = signal['type']?.toString() ?? '';
-    final sessionId    = signal['callSessionId']?.toString().isNotEmpty == true
+    final type = signal['type']?.toString() ?? '';
+    final sessionId = signal['callSessionId']?.toString().isNotEmpty == true
         ? signal['callSessionId'].toString()
         : signal['conversationId']?.toString() ?? '';
-    final convId       = signal['conversationId']?.toString() ?? '';
-    final callerId     = (signal['fromUserId'] ?? signal['callerUserId'])?.toString() ?? '';
+    final convId = signal['conversationId']?.toString() ?? '';
+    final callerId =
+        (signal['fromUserId'] ?? signal['callerUserId'])?.toString() ?? '';
     final rawParticipants = signal['activeParticipants'];
     final int participantCount;
     if (rawParticipants is List) {
@@ -1389,9 +1521,9 @@ class ConversationProvider extends ChangeNotifier {
 
     if (type == 'GROUP_CALL_STARTED') {
       activeGroupCalls[sessionId] = ActiveGroupCallInfo(
-        callSessionId:    sessionId,
-        conversationId:   convId,
-        callerUserId:     callerId,
+        callSessionId: sessionId,
+        conversationId: convId,
+        callerUserId: callerId,
         participantCount: participantCount,
       );
       notifyListeners();
@@ -1402,9 +1534,9 @@ class ConversationProvider extends ChangeNotifier {
         final existing = activeGroupCalls[sessionId];
         if (existing != null) {
           activeGroupCalls[sessionId] = ActiveGroupCallInfo(
-            callSessionId:    sessionId,
-            conversationId:   existing.conversationId,
-            callerUserId:     existing.callerUserId,
+            callSessionId: sessionId,
+            conversationId: existing.conversationId,
+            callerUserId: existing.callerUserId,
             participantCount: participantCount,
           );
         }
@@ -1444,7 +1576,7 @@ class ConversationProvider extends ChangeNotifier {
     _callEndedSub?.cancel();
     _takeoverRequestSub?.cancel();
     _incomingCallSub = null;
-    _callInProgress  = false;
+    _callInProgress = false;
     activeGroupCalls.clear();
     _stompService.disconnect();
     _callSignaling?.dispose();
@@ -1452,7 +1584,10 @@ class ConversationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void handleIncomingPrivateMessage(AuthProvider authProvider, MessageResponse message) {
+  void handleIncomingPrivateMessage(
+    AuthProvider authProvider,
+    MessageResponse message,
+  ) {
     final known = _conversations.any((c) => c.id == message.conversationId);
     if (!known) {
       // Might be a new chat request — refresh both lists.
@@ -1477,19 +1612,27 @@ class ConversationProvider extends ChangeNotifier {
 
   /// Incoming chat requests directed at the current user.
   /// Sourced from the dedicated GET /api/conversations/requests endpoint.
-  List<ConversationResponse> pendingRequests(String currentUserId) => _pendingRequests;
+  List<ConversationResponse> pendingRequests(String currentUserId) =>
+      _pendingRequests;
 
-  Future<bool> acceptRequest(AuthProvider authProvider, String conversationId) async {
+  Future<bool> acceptRequest(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
     try {
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.post(
-          Uri.parse('$baseUrl/$conversationId/accept'),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse('$baseUrl/$conversationId/accept'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200) {
-        final updated = ConversationResponse.fromJson(json.decode(response.body));
+        final updated = ConversationResponse.fromJson(
+          json.decode(response.body),
+        );
         // Move from pending list into accepted conversations.
         _pendingRequests.removeWhere((c) => c.id == conversationId);
         _upsertConversationAtTop(updated);
@@ -1497,7 +1640,9 @@ class ConversationProvider extends ChangeNotifier {
         notifyListeners();
         return true;
       }
-      debugPrint('acceptRequest failed: ${response.statusCode} ${response.body}');
+      debugPrint(
+        'acceptRequest failed: ${response.statusCode} ${response.body}',
+      );
       return false;
     } catch (e) {
       debugPrint('acceptRequest error: $e');
@@ -1505,14 +1650,19 @@ class ConversationProvider extends ChangeNotifier {
     }
   }
 
-  Future<bool> rejectRequest(AuthProvider authProvider, String conversationId) async {
+  Future<bool> rejectRequest(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
     try {
-      final response = await authProvider.authorizedRequest((token) async {
-        return await http.post(
-          Uri.parse('$baseUrl/$conversationId/reject'),
-          headers: _headers(token),
-        );
-      }).timeout(_timeout);
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse('$baseUrl/$conversationId/reject'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200 || response.statusCode == 204) {
         _pendingRequests.removeWhere((c) => c.id == conversationId);
@@ -1521,7 +1671,9 @@ class ConversationProvider extends ChangeNotifier {
         notifyListeners();
         return true;
       }
-      debugPrint('rejectRequest failed: ${response.statusCode} ${response.body}');
+      debugPrint(
+        'rejectRequest failed: ${response.statusCode} ${response.body}',
+      );
       return false;
     } catch (e) {
       debugPrint('rejectRequest error: $e');

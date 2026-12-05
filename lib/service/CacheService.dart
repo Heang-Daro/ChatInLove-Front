@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import '../model/Response/ConversationResponse.dart';
 import '../model/Response/MessageResponse.dart';
 import '../model/emun/MessageType.dart';
+import '../util/DateTimeHelper.dart';
 
 /// One cached conversation as shown on the "Storage" screen.
 class CachedChatInfo {
@@ -196,9 +197,12 @@ class CacheService {
       final rawItems = (data['items'] as List?) ?? const [];
       final items = rawItems
           .whereType<Map>()
-          .map((e) => ConversationResponse.fromJson(Map<String, dynamic>.from(e)))
+          .map(
+            (e) => ConversationResponse.fromJson(Map<String, dynamic>.from(e)),
+          )
           .toList();
-      final savedAt = DateTime.tryParse(data['savedAt'] ?? '') ?? DateTime.now();
+      final savedAt =
+          DateTimeHelper.parseTimestamp(data['savedAt']) ?? DateTime.now();
       return CachedConversations(savedAt: savedAt, items: items);
     } catch (e) {
       debugPrint('CacheService: bad conversation cache: $e');
@@ -220,7 +224,7 @@ class CacheService {
         : items;
 
     await _writeJson(file, {
-      'savedAt': DateTime.now().toIso8601String(),
+      'savedAt': DateTimeHelper.toUtcIso8601(DateTime.now()),
       'items': trimmed.map((e) => e.toJson()).toList(),
     });
   }
@@ -247,7 +251,8 @@ class CacheService {
           .whereType<Map>()
           .map((e) => MessageResponse.fromJson(Map<String, dynamic>.from(e)))
           .toList();
-      final savedAt = DateTime.tryParse(data['savedAt'] ?? '') ?? DateTime.now();
+      final savedAt =
+          DateTimeHelper.parseTimestamp(data['savedAt']) ?? DateTime.now();
       return CachedMessages(savedAt: savedAt, items: items);
     } catch (e) {
       debugPrint('CacheService: bad message cache: $e');
@@ -270,7 +275,7 @@ class CacheService {
         : items;
 
     await _writeJson(file, {
-      'savedAt': DateTime.now().toIso8601String(),
+      'savedAt': DateTimeHelper.toUtcIso8601(DateTime.now()),
       'conversationId': conversationId,
       'userId': userId,
       'items': trimmed.map((e) => e.toJson()).toList(),
@@ -369,14 +374,19 @@ class CacheService {
           size = await entity.length();
         } catch (_) {}
 
-        files.add(_CachedMessageFile(
-          file: entity,
-          conversationId:
-              (data['conversationId'] as String?) ?? _conversationIdFromName(fileName),
-          savedAt: DateTime.tryParse(data['savedAt'] ?? '') ?? DateTime.now(),
-          sizeBytes: size,
-          messages: messages,
-        ));
+        files.add(
+          _CachedMessageFile(
+            file: entity,
+            conversationId:
+                (data['conversationId'] as String?) ??
+                _conversationIdFromName(fileName),
+            savedAt:
+                DateTimeHelper.parseTimestamp(data['savedAt']) ??
+                DateTime.now(),
+            sizeBytes: size,
+            messages: messages,
+          ),
+        );
       }
     } catch (e) {
       debugPrint('CacheService: could not list cache files: $e');
@@ -405,26 +415,30 @@ class CacheService {
 
     final result = <CachedChatInfo>[];
     for (final file in files) {
-      final media =
-          file.messages.where((m) => isMediaMessage(m)).length;
+      final media = file.messages.where((m) => isMediaMessage(m)).length;
       DateTime? lastActivity;
       for (final m in file.messages) {
         final t = m.createdAt;
         if (t == null) continue;
         if (lastActivity == null || t.isAfter(lastActivity)) lastActivity = t;
       }
-      result.add(CachedChatInfo(
-        conversationId: file.conversationId,
-        name: names[file.conversationId] ?? 'Chat',
-        messageCount: file.messages.length,
-        mediaCount: media,
-        sizeBytes: file.sizeBytes,
-        lastActivity: lastActivity ?? file.savedAt,
-      ));
+      result.add(
+        CachedChatInfo(
+          conversationId: file.conversationId,
+          name: names[file.conversationId] ?? 'Chat',
+          messageCount: file.messages.length,
+          mediaCount: media,
+          sizeBytes: file.sizeBytes,
+          lastActivity: lastActivity ?? file.savedAt,
+        ),
+      );
     }
 
-    result.sort((a, b) =>
-        (b.lastActivity ?? DateTime(0)).compareTo(a.lastActivity ?? DateTime(0)));
+    result.sort(
+      (a, b) => (b.lastActivity ?? DateTime(0)).compareTo(
+        a.lastActivity ?? DateTime(0),
+      ),
+    );
     return result;
   }
 
@@ -502,7 +516,7 @@ class CacheService {
 
       removed += count;
       await _writeJson(file.file, {
-        'savedAt': DateTime.now().toIso8601String(),
+        'savedAt': DateTimeHelper.toUtcIso8601(DateTime.now()),
         'conversationId': file.conversationId,
         'userId': userId,
         'items': kept.map((e) => e.toJson()).toList(),

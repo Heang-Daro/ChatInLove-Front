@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'package:love_in_chat/util/DateTimeHelper.dart';
 import '../../util/AnimatedComponents.dart';
 
 /// Bubble widget for displaying image messages with interactive fullscreen preview.
@@ -23,9 +24,7 @@ class ImageMessageBubble extends StatelessWidget {
         ? {'Authorization': 'Bearer $token'}
         : null;
 
-    final String timeString = message.createdAt != null
-        ? "${message.createdAt!.toLocal().hour.toString().padLeft(2, '0')}:${message.createdAt!.toLocal().minute.toString().padLeft(2, '0')}"
-        : "";
+    final timeString = DateTimeHelper.formatTime(message.createdAt);
 
     return Stack(
       children: [
@@ -45,14 +44,23 @@ class ImageMessageBubble extends StatelessWidget {
                         child: Image.network(
                           message.mediaUrl,
                           headers: headers,
-                          errorBuilder: (context, error, stackTrace) => const Padding(
-                            padding: EdgeInsets.all(20.0),
-                            child: Icon(Icons.broken_image, size: 64, color: Colors.white70),
-                          ),
+                          errorBuilder: (context, error, stackTrace) =>
+                              const Padding(
+                                padding: EdgeInsets.all(20.0),
+                                child: Icon(
+                                  Icons.broken_image,
+                                  size: 64,
+                                  color: Colors.white70,
+                                ),
+                              ),
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.close, color: Colors.white, size: 30),
+                        icon: const Icon(
+                          Icons.close,
+                          color: Colors.white,
+                          size: 30,
+                        ),
                         onPressed: () => Navigator.pop(context),
                       ),
                     ],
@@ -73,7 +81,10 @@ class ImageMessageBubble extends StatelessWidget {
                   height: 200,
                   color: isMe ? Colors.pink.shade300 : Colors.grey.shade300,
                   child: const Center(
-                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                    child: CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 2,
+                    ),
                   ),
                 );
               },
@@ -86,7 +97,10 @@ class ImageMessageBubble extends StatelessWidget {
                   children: [
                     Icon(Icons.broken_image, color: Colors.grey, size: 32),
                     SizedBox(height: 4),
-                    Text("Image unavailable", style: TextStyle(fontSize: 12, color: Colors.grey)),
+                    Text(
+                      "Image unavailable",
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
                   ],
                 ),
               ),

@@ -3,13 +3,16 @@
     "short_name": "In Love",
     "start_url": "/",
     "display": "standalone",
-    "background_color": "#FD4080",
-    "theme_color": "#FD4080",
+    "background_color": "#FFFFFF",
+    "theme_color": "#FFFFFF",
     "description": "In Love Cross-Platform Real-time Chat & Calling Application",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "scope": "/",
-    "categories": ["social", "communications"],
+    "categories": [
+        "social",
+        "communications"
+    ],
     "icons": [
         {
             "src": "icons/Icon-192.png",

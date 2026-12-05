@@ -1,3 +1,5 @@
+import '../../util/DateTimeHelper.dart';
+
 /// A device session (an active login) of the current account.
 ///
 /// Mirrors the backend record `DeviceSessionResponse`:
@@ -12,9 +14,9 @@
 ///         Double mapY,
 ///         String city,
 ///         String country,
-///         LocalDateTime locationUpdatedAt,
-///         LocalDateTime lastActiveAt,
-///         LocalDateTime expiresAt,
+///         Instant locationUpdatedAt,
+///         Instant lastActiveAt,
+///         Instant expiresAt,
 ///         boolean revoked,
 ///         boolean currentDevice   // <- is this the device of the request?
 /// ) {}
@@ -74,9 +76,11 @@ class DeviceSessionResponse {
       mapY: _parseDouble(json['mapY']),
       city: json['city'],
       country: json['country'],
-      locationUpdatedAt: _parseDate(json['locationUpdatedAt']),
-      lastActiveAt: _parseDate(json['lastActiveAt']),
-      expiresAt: _parseDate(json['expiresAt']),
+      locationUpdatedAt: DateTimeHelper.parseTimestamp(
+        json['locationUpdatedAt'],
+      ),
+      lastActiveAt: DateTimeHelper.parseTimestamp(json['lastActiveAt']),
+      expiresAt: DateTimeHelper.parseTimestamp(json['expiresAt']),
       revoked: json['revoked'] ?? false,
       currentDevice: json['currentDevice'] ?? false,
     );
@@ -106,22 +110,6 @@ class DeviceSessionResponse {
     return null;
   }
 
-  /// Accepts both ISO-8601 strings and Jackson's "timestamps" arrays
-  /// (`[2026, 11, 10, 8, 30, 0]`), so it works no matter how the backend
-  /// serializes `LocalDateTime`.
-  static DateTime? _parseDate(dynamic value) {
-    if (value == null) return null;
-    if (value is String) return DateTime.tryParse(value);
-    if (value is List && value.length >= 3) {
-      List<int> parts = value.map((e) => (e as num).toInt()).toList();
-      while (parts.length < 6) {
-        parts.add(0);
-      }
-      return DateTime(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
-    }
-    return null;
-  }
-
   Map<String, dynamic> toJson() {
     return {
       'id': id,
@@ -132,9 +120,15 @@ class DeviceSessionResponse {
       'mapY': mapY,
       'city': city,
       'country': country,
-      'locationUpdatedAt': locationUpdatedAt?.toIso8601String(),
-      'lastActiveAt': lastActiveAt?.toIso8601String(),
-      'expiresAt': expiresAt?.toIso8601String(),
+      'locationUpdatedAt': locationUpdatedAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(locationUpdatedAt!),
+      'lastActiveAt': lastActiveAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(lastActiveAt!),
+      'expiresAt': expiresAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(expiresAt!),
       'revoked': revoked,
       'currentDevice': currentDevice,
     };

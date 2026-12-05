@@ -11,6 +11,7 @@ import '../../model/Response/MessageResponse.dart';
 import '../../model/emun/MessageType.dart';
 import '../../provider/AuthProvider.dart';
 import '../../service/StompService.dart';
+import '../../util/DateTimeHelper.dart';
 import '../database/app_database.dart';
 import '../database/chat_dao.dart';
 import '../database/message_dao.dart';
@@ -34,8 +35,8 @@ class ChatRepository {
     required this.auth,
     String? baseUrl,
     Uuid? uuidGenerator,
-  })  : baseUrl = baseUrl ?? REST_URL,
-        _uuid = uuidGenerator ?? const Uuid();
+  }) : baseUrl = baseUrl ?? REST_URL,
+       _uuid = uuidGenerator ?? const Uuid();
 
   final AppDatabase db;
   final AuthProvider auth;
@@ -108,12 +109,9 @@ class ChatRepository {
     );
 
     // 2. Network dispatch (does not block the UI).
-    unawaited(_dispatch(
-      localId: localId,
-      chatId: chatId,
-      content: content,
-      type: type,
-    ));
+    unawaited(
+      _dispatch(localId: localId, chatId: chatId, content: content, type: type),
+    );
 
     return localId;
   }
@@ -141,26 +139,26 @@ class ChatRepository {
     required MessageType type,
   }) async {
     try {
-      final response = await auth.authorizedRequest((token) async {
-        return await http.post(
-          Uri.parse('$baseUrl/api/conversations/$chatId/messages'),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-          body: json.encode({
-            'content': content,
-            'messageType': type.name,
-          }),
-        );
-      }).timeout(_timeout);
+      final response = await auth
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse('$baseUrl/api/conversations/$chatId/messages'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+              body: json.encode({'content': content, 'messageType': type.name}),
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         final body = json.decode(response.body);
         if (body is Map<String, dynamic>) {
           final serverId = body['id'] as String? ?? '';
           final serverTimestamp =
-              DateTime.tryParse(body['createdAt'] ?? '') ?? DateTime.now();
+              DateTimeHelper.parseTimestamp(body['createdAt']) ??
+              DateTime.now();
 
           if (serverId.isNotEmpty) {
             await _messages.confirmMessageSent(
@@ -232,13 +230,16 @@ class ChatRepository {
   /// repeats the call until the server has nothing left to send, so a long
   /// offline period is synced in pages instead of one huge request.
   Future<int> syncMissedMessages(int lastSequenceId, {String? chatId}) async {
-    final chatIds =
-        chatId != null ? <String>[chatId] : await _chats.allChatIds();
+    final chatIds = chatId != null
+        ? <String>[chatId]
+        : await _chats.allChatIds();
 
     var synced = 0;
 
     for (final id in chatIds) {
-      var from = chatId != null ? lastSequenceId : await _chats.lastSequenceId(id);
+      var from = chatId != null
+          ? lastSequenceId
+          : await _chats.lastSequenceId(id);
 
       // Nothing known yet: fetch the newest page only, otherwise the whole
       // history of the chat would be downloaded on the first sync.
@@ -253,7 +254,8 @@ class ChatRepository {
         var maxSequence = from;
         for (final companion in batch) {
           final sequence = companion.sequenceId.value;
-          if (sequence != null && sequence > maxSequence) maxSequence = sequence;
+          if (sequence != null && sequence > maxSequence)
+            maxSequence = sequence;
         }
 
         await _messages.upsertIncomingBatch(batch);
@@ -276,7 +278,8 @@ class ChatRepository {
         var maxSequence = from;
         for (final companion in batch) {
           final sequence = companion.sequenceId.value;
-          if (sequence != null && sequence > maxSequence) maxSequence = sequence;
+          if (sequence != null && sequence > maxSequence)
+            maxSequence = sequence;
         }
 
         await _messages.upsertIncomingBatch(batch);
@@ -300,17 +303,19 @@ class ChatRepository {
     Map<String, String> query,
   ) async {
     try {
-      final response = await auth.authorizedRequest((token) async {
-        return await http.get(
-          Uri.parse('$baseUrl/api/conversations/$conversationId/messages').replace(
-            queryParameters: query,
-          ),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-        );
-      }).timeout(_timeout);
+      final response = await auth
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse(
+                '$baseUrl/api/conversations/$conversationId/messages',
+              ).replace(queryParameters: query),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode != 200) return const [];
 
@@ -350,17 +355,19 @@ class ChatRepository {
   /// chat list is available offline as well.
   Future<int> refreshChatList() async {
     try {
-      final response = await auth.authorizedRequest((token) async {
-        return await http.get(
-          Uri.parse('$baseUrl/api/conversations').replace(
-            queryParameters: {'page': '0', 'size': '100'},
-          ),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-        );
-      }).timeout(_timeout);
+      final response = await auth
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse(
+                '$baseUrl/api/conversations',
+              ).replace(queryParameters: {'page': '0', 'size': '100'}),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+            );
+          })
+          .timeout(_timeout);
 
       if (response.statusCode != 200) return 0;
 
@@ -386,8 +393,9 @@ class ChatRepository {
         final preview = lastMessage is Map
             ? (lastMessage['content'] as String? ?? '')
             : null;
-        final updatedAt = DateTime.tryParse(map['lastMessageAt'] ?? '') ??
-            DateTime.tryParse(map['createdAt'] ?? '') ??
+        final updatedAt =
+            DateTimeHelper.parseTimestamp(map['lastMessageAt']) ??
+            DateTimeHelper.parseTimestamp(map['createdAt']) ??
             DateTime.now();
 
         await _chats.upsertChat(
@@ -417,7 +425,9 @@ class ChatRepository {
       'senderUsername': message.senderUsername,
       'content': message.content,
       'type': message.type.name,
-      'createdAt': message.createdAt?.toIso8601String(),
+      'createdAt': message.createdAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(message.createdAt!),
       'isRead': message.isRead,
     });
   }
@@ -439,9 +449,11 @@ class ChatRepository {
       senderId: map['senderId'] as String? ?? '',
       content: content,
       mediaLocalPath: const Value(null),
-      mediaUrl:
-          Value(isMedia && content.isNotEmpty ? resolveFileUrl(content) : null),
-      timestamp: DateTime.tryParse(map['createdAt'] ?? '') ?? DateTime.now(),
+      mediaUrl: Value(
+        isMedia && content.isNotEmpty ? resolveFileUrl(content) : null,
+      ),
+      timestamp:
+          DateTimeHelper.parseTimestamp(map['createdAt']) ?? DateTime.now(),
       status: DeliveryStatus.delivered,
       messageType: type,
       sequenceId: Value(map['sequenceId'] as int?),

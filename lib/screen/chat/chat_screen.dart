@@ -8,6 +8,7 @@ import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/screen/message/VideoMessageBubble.dart';
 import 'package:love_in_chat/screen/message/VoiceMessageBubble.dart';
 import 'package:love_in_chat/util/AppBarStyle.dart';
+import 'package:love_in_chat/util/DateTimeHelper.dart';
 
 /// Chat screen that is driven **purely** by the local database.
 ///
@@ -19,11 +20,7 @@ class ChatScreen extends StatefulWidget {
   final String chatId;
   final String title;
 
-  const ChatScreen({
-    super.key,
-    required this.chatId,
-    this.title = 'Chat',
-  });
+  const ChatScreen({super.key, required this.chatId, this.title = 'Chat'});
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -58,10 +55,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _textController.clear();
 
     final repo = context.read<ChatRepository>();
-    await repo.sendMessage(
-      chatId: widget.chatId,
-      content: text,
-    );
+    await repo.sendMessage(chatId: widget.chatId, content: text);
 
     if (mounted) setState(() => _sending = false);
   }
@@ -69,13 +63,10 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final repo = context.watch<ChatRepository>();
-    final currentUserId =
-        context.read<AuthProvider>().currentUserId ?? '';
+    final currentUserId = context.read<AuthProvider>().currentUserId ?? '';
 
     return Scaffold(
-      appBar: AppBarStyle.build(
-        title: widget.title,
-      ),
+      appBar: AppBarStyle.build(title: widget.title),
       body: Column(
         children: [
           Expanded(
@@ -223,8 +214,9 @@ class _MessageBubble extends StatelessWidget {
           borderRadius: radius,
         ),
         child: Column(
-          crossAxisAlignment:
-              isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          crossAxisAlignment: isMine
+              ? CrossAxisAlignment.end
+              : CrossAxisAlignment.start,
           children: [
             _buildContent(context),
             const SizedBox(height: 2),
@@ -232,7 +224,7 @@ class _MessageBubble extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  _formatTime(message.timestamp),
+                  DateTimeHelper.formatTime(message.timestamp),
                   style: TextStyle(
                     fontSize: 10,
                     color: isMine ? Colors.white70 : Colors.grey.shade600,
@@ -310,12 +302,6 @@ class _MessageBubble extends StatelessWidget {
           ),
         );
     }
-  }
-
-  static String _formatTime(DateTime time) {
-    final h = time.hour.toString().padLeft(2, '0');
-    final m = time.minute.toString().padLeft(2, '0');
-    return '$h:$m';
   }
 }
 

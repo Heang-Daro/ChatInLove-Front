@@ -13,6 +13,7 @@ import 'package:love_in_chat/screen/message/MessageOptionsSheet.dart';
 import 'package:love_in_chat/screen/message/SystemMessageBubble.dart';
 import 'package:love_in_chat/screen/message/VideoMessageBubble.dart';
 import 'package:love_in_chat/screen/message/VoiceMessageBubble.dart';
+import 'package:love_in_chat/util/DateTimeHelper.dart';
 import 'package:love_in_chat/screen/message/message_shortcuts.dart';
 import '../../util/AnimatedComponents.dart';
 
@@ -62,34 +63,38 @@ class _ConversationBodyState extends State<ConversationBody> {
 
     _cancelEditing();
 
-    final success = await convoProvider.editMessage(authProvider, msgId, newContent);
+    final success = await convoProvider.editMessage(
+      authProvider,
+      msgId,
+      newContent,
+    );
     if (!mounted) return;
     if (!success) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text("Failed to edit message. Please check permissions and connection."),
+          content: Text(
+            "Failed to edit message. Please check permissions and connection.",
+          ),
           backgroundColor: Colors.redAccent,
         ),
       );
     }
   }
 
-  Widget _buildMessageContent(BuildContext context, MessageResponse message, bool isMe) {
+  Widget _buildMessageContent(
+    BuildContext context,
+    MessageResponse message,
+    bool isMe,
+  ) {
     switch (message.type) {
       case MessageType.IMAGE:
         return ImageMessageBubble(message: message, isMe: isMe);
 
       case MessageType.VOICE:
-        return VoiceMessageBubble(
-          audioUrl: message.mediaUrl,
-          isMe: isMe,
-        );
+        return VoiceMessageBubble(audioUrl: message.mediaUrl, isMe: isMe);
 
       case MessageType.VIDEO:
-        return VideoMessageBubble(
-          videoUrl: message.mediaUrl,
-          isMe: isMe,
-        );
+        return VideoMessageBubble(videoUrl: message.mediaUrl, isMe: isMe);
 
       case MessageType.FILE:
         return FileMessageBubble(message: message, isMe: isMe);
@@ -117,18 +122,27 @@ class _ConversationBodyState extends State<ConversationBody> {
                 autofocus: true,
                 maxLines: null,
                 style: TextStyle(
-                  color: isMe ? Colors.white : Theme.of(context).textTheme.bodyLarge?.color,
+                  color: isMe
+                      ? Colors.white
+                      : Theme.of(context).textTheme.bodyLarge?.color,
                   fontSize: 14.5,
                 ),
                 decoration: InputDecoration(
                   hintText: "Edit message...",
-                  hintStyle: TextStyle(color: isMe ? Colors.white60 : Colors.grey),
+                  hintStyle: TextStyle(
+                    color: isMe ? Colors.white60 : Colors.grey,
+                  ),
                   isDense: true,
                   border: UnderlineInputBorder(
-                    borderSide: BorderSide(color: isMe ? Colors.white70 : Colors.pinkAccent),
+                    borderSide: BorderSide(
+                      color: isMe ? Colors.white70 : Colors.pinkAccent,
+                    ),
                   ),
                   focusedBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(color: isMe ? Colors.white : Colors.pinkAccent, width: 1.5),
+                    borderSide: BorderSide(
+                      color: isMe ? Colors.white : Colors.pinkAccent,
+                      width: 1.5,
+                    ),
                   ),
                 ),
                 onSubmitted: (_) => _saveEditing(message),
@@ -141,7 +155,10 @@ class _ConversationBodyState extends State<ConversationBody> {
                   InkWell(
                     onTap: _cancelEditing,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
                       child: Text(
                         "Cancel",
                         style: TextStyle(
@@ -156,7 +173,10 @@ class _ConversationBodyState extends State<ConversationBody> {
                   InkWell(
                     onTap: () => _saveEditing(message),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
                       decoration: BoxDecoration(
                         color: isMe ? Colors.white : Colors.pinkAccent,
                         borderRadius: BorderRadius.circular(6),
@@ -181,7 +201,9 @@ class _ConversationBodyState extends State<ConversationBody> {
           message.content,
           isMe: isMe,
           style: TextStyle(
-            color: isMe ? Colors.white : Theme.of(context).textTheme.bodyLarge?.color,
+            color: isMe
+                ? Colors.white
+                : Theme.of(context).textTheme.bodyLarge?.color,
             fontSize: 14.5,
           ),
         );
@@ -205,13 +227,20 @@ class _ConversationBodyState extends State<ConversationBody> {
 
           if (messages.isEmpty && typingUser == null) {
             return const Center(
-              child: Text('No messages yet. Say hello!', style: TextStyle(color: Colors.grey)),
+              child: Text(
+                'No messages yet. Say hello!',
+                style: TextStyle(color: Colors.grey),
+              ),
             );
           }
 
-          final authProvider = Provider.of<AuthProvider>(context, listen: false);
+          final authProvider = Provider.of<AuthProvider>(
+            context,
+            listen: false,
+          );
           final currentUserId = authProvider.currentUserId ?? "";
-          final totalItemCount = messages.length +
+          final totalItemCount =
+              messages.length +
               (typingUser != null ? 1 : 0) +
               (convoProvider.isLoadingMoreMessages ? 1 : 0);
 
@@ -221,14 +250,18 @@ class _ConversationBodyState extends State<ConversationBody> {
             padding: const EdgeInsets.all(12),
             itemCount: totalItemCount,
             itemBuilder: (context, index) {
-              if (convoProvider.isLoadingMoreMessages && index == totalItemCount - 1) {
+              if (convoProvider.isLoadingMoreMessages &&
+                  index == totalItemCount - 1) {
                 return const Center(
                   child: Padding(
                     padding: EdgeInsets.all(8.0),
                     child: SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(color: Colors.pinkAccent, strokeWidth: 2),
+                      child: CircularProgressIndicator(
+                        color: Colors.pinkAccent,
+                        strokeWidth: 2,
+                      ),
                     ),
                   ),
                 );
@@ -246,7 +279,8 @@ class _ConversationBodyState extends State<ConversationBody> {
                 return _buildMessageContent(context, message, isMe);
               }
 
-              final bool isMedia = message.type == MessageType.IMAGE ||
+              final bool isMedia =
+                  message.type == MessageType.IMAGE ||
                   message.type == MessageType.VIDEO;
               final bool isEdited = message.editedAt != null;
 
@@ -265,7 +299,9 @@ class _ConversationBodyState extends State<ConversationBody> {
                   );
                 },
                 child: Align(
-                  alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                  alignment: isMe
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
                   child: GestureDetector(
                     onLongPress: () => MessageOptionsSheet.showOptions(
                       context: context,
@@ -277,14 +313,20 @@ class _ConversationBodyState extends State<ConversationBody> {
                       margin: const EdgeInsets.symmetric(vertical: 4),
                       padding: isMedia
                           ? EdgeInsets.zero
-                          : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          : const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
                       constraints: BoxConstraints(
                         maxWidth: MediaQuery.of(context).size.width * 0.78,
                       ),
                       decoration: BoxDecoration(
                         gradient: isMe && !isMedia
                             ? LinearGradient(
-                                colors: [Colors.pinkAccent.shade200, Colors.pinkAccent.shade400],
+                                colors: [
+                                  Colors.pinkAccent.shade200,
+                                  Colors.pinkAccent.shade400,
+                                ],
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
                               )
@@ -296,7 +338,11 @@ class _ConversationBodyState extends State<ConversationBody> {
                           bottomLeft: Radius.circular(isMe ? 18 : 4),
                           bottomRight: Radius.circular(isMe ? 4 : 18),
                         ),
-                        border: isMe ? null : Border.all(color: Colors.pink.withValues(alpha: 0.15)),
+                        border: isMe
+                            ? null
+                            : Border.all(
+                                color: Colors.pink.withValues(alpha: 0.15),
+                              ),
                         boxShadow: [
                           BoxShadow(
                             color: Colors.black.withValues(alpha: 0.04),
@@ -321,14 +367,14 @@ class _ConversationBodyState extends State<ConversationBody> {
                                     style: TextStyle(
                                       fontSize: 10,
                                       fontStyle: FontStyle.italic,
-                                      color: isMe ? Colors.white60 : Colors.grey,
+                                      color: isMe
+                                          ? Colors.white60
+                                          : Colors.grey,
                                     ),
                                   ),
                                 ],
                                 Text(
-                                  message.createdAt != null
-                                      ? "${message.createdAt!.toLocal().hour.toString().padLeft(2, '0')}:${message.createdAt!.toLocal().minute.toString().padLeft(2, '0')}"
-                                      : "",
+                                  DateTimeHelper.formatTime(message.createdAt),
                                   style: TextStyle(
                                     fontSize: 10,
                                     color: isMe ? Colors.white70 : Colors.grey,
@@ -337,7 +383,9 @@ class _ConversationBodyState extends State<ConversationBody> {
                                 if (isMe) ...[
                                   const SizedBox(width: 4),
                                   Icon(
-                                    message.isRead ? Icons.done_all : Icons.done,
+                                    message.isRead
+                                        ? Icons.done_all
+                                        : Icons.done,
                                     size: 13,
                                     color: Colors.white70,
                                   ),

@@ -201,6 +201,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
       video: widget.isVideo,
       memberUserIds: widget.memberUserIds,
       callSessionId: widget.callSessionId,
+      iceServersProvider: _convos?.iceServersProvider,
     );
 
     _changeSub = _sig.onParticipantsChanged.stream.listen((_) {

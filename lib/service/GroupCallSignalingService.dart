@@ -9,7 +9,7 @@ import 'CallDeviceIdentity.dart';
 import 'CallKitService.dart';
 import 'CallRegistry.dart';
 import 'StompService.dart';
-import 'WebRtcConfig.dart';
+import 'IceServersProvider.dart';
 
 const _offerConstraints = {
   'mandatory': {'OfferToReceiveAudio': true, 'OfferToReceiveVideo': true},
@@ -60,6 +60,7 @@ class GroupCallSignalingService {
 
   bool video;
   final List<String> memberUserIds;
+  final IceServersProvider iceServersProvider;
 
   GroupCallSignalingService({
     required this.stomp,
@@ -68,7 +69,8 @@ class GroupCallSignalingService {
     required this.video,
     this.memberUserIds = const [],
     this.callSessionId,
-  }) {
+    IceServersProvider? iceServersProvider,
+  })  : iceServersProvider = iceServersProvider ?? IceServersProvider() {
     // The backend creates a real group-call session id (different from the
     // conversation id). Use it when the caller/joiner already received it;
     // otherwise keep the conversation id until GROUP_CALL_STARTED arrives.
@@ -579,9 +581,11 @@ class GroupCallSignalingService {
   }
 
   Future<void> _createPeerConnection(GroupParticipant p) async {
-    WebRtcConfig.warnIfNoTurn();
-    final iceServers = await WebRtcConfig.resolveIceServers();
-    final pc = await createPeerConnection({'iceServers': iceServers});
+    final iceConfiguration = await iceServersProvider.load();
+    if (!iceConfiguration.relayAvailable) iceServersProvider.warnIfNoRelay();
+    final pc = await createPeerConnection({
+      'iceServers': iceConfiguration.iceServers,
+    });
     p.pc = pc;
 
     pc.onIceCandidate = (c) {

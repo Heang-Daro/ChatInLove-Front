@@ -1,5 +1,6 @@
 import '../emun/ConversationStatus.dart';
 import '../emun/ConversationType.dart';
+import '../../util/DateTimeHelper.dart';
 import 'ConversationMemberResponse.dart';
 import 'MessageResponse.dart';
 
@@ -33,18 +34,20 @@ class ConversationResponse {
       id: json['id'] ?? '',
       type: json['type'] is String
           ? ConversationType.values.firstWhere(
-              (e) => e.name.toUpperCase() == (json['type'] as String).toUpperCase(),
+              (e) =>
+                  e.name.toUpperCase() ==
+                  (json['type'] as String).toUpperCase(),
               orElse: () => ConversationType.PRIVATE,
             )
           : ConversationType.GROUP,
       name: json['name'],
       description: json['description'],
-      createdAt: json['createdAt'] != null ? DateTime.parse(json['createdAt']).toUtc() : null,
-      lastMessageAt: json['lastMessageAt'] != null ? DateTime.parse(json['lastMessageAt']).toUtc() : null,
+      createdAt: DateTimeHelper.parseTimestamp(json['createdAt']),
+      lastMessageAt: DateTimeHelper.parseTimestamp(json['lastMessageAt']),
       members: json['members'] != null
           ? (json['members'] as List)
-              .map((e) => ConversationMemberResponse.fromJson(e))
-              .toList()
+                .map((e) => ConversationMemberResponse.fromJson(e))
+                .toList()
           : [],
       lastMessage: json['lastMessage'] != null
           ? MessageResponse.fromJson(json['lastMessage'])
@@ -60,8 +63,12 @@ class ConversationResponse {
       'type': type.name,
       'name': name,
       'description': description,
-      'createdAt': createdAt?.toIso8601String(),
-      'lastMessageAt': lastMessageAt?.toIso8601String(),
+      'createdAt': createdAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(createdAt!),
+      'lastMessageAt': lastMessageAt == null
+          ? null
+          : DateTimeHelper.toUtcIso8601(lastMessageAt!),
       'members': members.map((e) => e.toJson()).toList(),
       'lastMessage': lastMessage?.toJson(),
       'status': status.name,

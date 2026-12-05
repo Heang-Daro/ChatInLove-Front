@@ -5,6 +5,7 @@ import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
+import '../../util/DateTimeHelper.dart';
 import '../ConversationPage.dart';
 import 'message_shortcuts.dart';
 
@@ -18,37 +19,27 @@ class ConversationTile extends StatelessWidget {
     required this.currentUserId,
   });
 
-  String _formatTime(DateTime local) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final msgDay = DateTime(local.year, local.month, local.day);
-    final diff = today.difference(msgDay).inDays;
-
-    if (diff == 0) {
-      return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
-    } else if (diff < 7) {
-      const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-      return days[local.weekday - 1];
-    } else {
-      return '${local.day}/${local.month}';
-    }
-  }
-
   String _callLabel(String content) {
     final parts = content.split(':');
     final kind = parts.isNotEmpty ? parts[0].toUpperCase() : 'AUDIO';
     final rest = parts.length > 1 ? parts.sublist(1).join(':') : '';
     final isVideo = kind == 'VIDEO';
     switch (rest) {
-      case 'MISSED':    return isVideo ? 'Missed video call' : 'Missed call';
-      case 'REJECTED':  return isVideo ? 'Declined video call' : 'Declined call';
-      case 'CANCELLED': return isVideo ? 'Cancelled video call' : 'Cancelled call';
-      default:          return isVideo ? 'Video call · $rest' : 'Voice call · $rest';
+      case 'MISSED':
+        return isVideo ? 'Missed video call' : 'Missed call';
+      case 'REJECTED':
+        return isVideo ? 'Declined video call' : 'Declined call';
+      case 'CANCELLED':
+        return isVideo ? 'Cancelled video call' : 'Cancelled call';
+      default:
+        return isVideo ? 'Video call · $rest' : 'Voice call · $rest';
     }
   }
 
   IconData _callIcon(String content) {
-    final rest = content.contains(':') ? content.split(':').sublist(1).join(':') : '';
+    final rest = content.contains(':')
+        ? content.split(':').sublist(1).join(':')
+        : '';
     final isVideo = content.toUpperCase().startsWith('VIDEO');
     if (rest == 'MISSED' || rest == 'REJECTED' || rest == 'CANCELLED') {
       return Icons.phone_missed_rounded;
@@ -56,7 +47,11 @@ class ConversationTile extends StatelessWidget {
     return isVideo ? Icons.videocam_rounded : Icons.call_rounded;
   }
 
-  Widget _buildAvatar(BuildContext context, bool isGroup, String currentUserId) {
+  Widget _buildAvatar(
+    BuildContext context,
+    bool isGroup,
+    String currentUserId,
+  ) {
     if (isGroup) {
       return const CircleAvatar(
         backgroundColor: Colors.pinkAccent,
@@ -65,7 +60,9 @@ class ConversationTile extends StatelessWidget {
     }
 
     final other = chat.members
-        .where((m) => m.userId.trim() != currentUserId.trim() && m.leftAt == null)
+        .where(
+          (m) => m.userId.trim() != currentUserId.trim() && m.leftAt == null,
+        )
         .firstOrNull;
     final avatarUrl = other?.profileImageUrl;
     final initials = (other?.username.isNotEmpty == true)
@@ -80,12 +77,18 @@ class ConversationTile extends StatelessWidget {
           )
         : CircleAvatar(
             backgroundColor: Colors.pinkAccent,
-            child: Text(initials,
-                style: const TextStyle(
-                    color: Colors.white, fontWeight: FontWeight.bold)),
+            child: Text(
+              initials,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
           );
 
-    final isOnline = other != null ? PresenceService().isOnline(other.userId) : false;
+    final isOnline = other != null
+        ? PresenceService().isOnline(other.userId)
+        : false;
 
     if (!isOnline) {
       return avatarWidget;
@@ -104,7 +107,10 @@ class ConversationTile extends StatelessWidget {
             decoration: BoxDecoration(
               color: Colors.greenAccent.shade400,
               shape: BoxShape.circle,
-              border: Border.all(color: Theme.of(context).scaffoldBackgroundColor, width: 2),
+              border: Border.all(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                width: 2,
+              ),
             ),
           ),
         ),
@@ -153,21 +159,22 @@ class ConversationTile extends StatelessWidget {
 
   String _cleanMarkdownAndShortcuts(String raw) {
     var out = MessageShortcuts.apply(raw);
-    out = out.replaceAll('***', '')
-             .replaceAll('**', '')
-             .replaceAll('*', '')
-             .replaceAll('~~', '')
-             .replaceAll('```', ' ')
-             .replaceAll('`', '');
+    out = out
+        .replaceAll('***', '')
+        .replaceAll('**', '')
+        .replaceAll('*', '')
+        .replaceAll('~~', '')
+        .replaceAll('```', ' ')
+        .replaceAll('`', '');
     return out.trim();
   }
 
   Widget _buildSubtitleContent(
-      BuildContext context,
-      MessageResponse? lastMsg,
-      bool isMyMessage,
-      bool hasUnreadMessage,
-      ) {
+    BuildContext context,
+    MessageResponse? lastMsg,
+    bool isMyMessage,
+    bool hasUnreadMessage,
+  ) {
     final Color textColor = hasUnreadMessage
         ? Colors.pinkAccent
         : Theme.of(context).colorScheme.onSurfaceVariant;
@@ -195,22 +202,12 @@ class ConversationTile extends StatelessWidget {
     return Row(
       children: [
         if (isMyMessage && lastMsg.isRead) ...[
-          const Icon(
-            Icons.done_all,
-            size: 16,
-            color: Colors.pinkAccent,
-          ),
+          const Icon(Icons.done_all, size: 16, color: Colors.pinkAccent),
           const SizedBox(width: 4),
         ],
-        if (isMyMessage) ...[
-          Text("You: ", style: textStyle),
-        ],
+        if (isMyMessage) ...[Text("You: ", style: textStyle)],
         if (iconData != null) ...[
-          Icon(
-            iconData,
-            size: 15,
-            color: textColor,
-          ),
+          Icon(iconData, size: 15, color: textColor),
           const SizedBox(width: 4),
         ],
         Expanded(
@@ -234,7 +231,7 @@ class ConversationTile extends StatelessWidget {
     if (chatName.isEmpty && !isGroup) {
       final trimmedId = currentUserId.trim();
       final otherMembers = chat.members.where(
-            (m) => m.userId.trim() != trimmedId && m.leftAt == null,
+        (m) => m.userId.trim() != trimmedId && m.leftAt == null,
       );
       if (otherMembers.isNotEmpty) {
         chatName = otherMembers.first.username;
@@ -256,11 +253,11 @@ class ConversationTile extends StatelessWidget {
     final avatarIcon = isGroup ? Icons.group : Icons.person;
 
     final lastMsg = chat.lastMessage;
-    final bool hasUnreadMessage = lastMsg != null &&
-        !lastMsg.isRead &&
-        lastMsg.senderId != currentUserId;
+    final bool hasUnreadMessage =
+        lastMsg != null && !lastMsg.isRead && lastMsg.senderId != currentUserId;
 
-    final bool isMyMessage = lastMsg != null && lastMsg.senderId == currentUserId;
+    final bool isMyMessage =
+        lastMsg != null && lastMsg.senderId == currentUserId;
 
     return ListenableBuilder(
       listenable: PresenceService(),
@@ -302,22 +299,30 @@ class ConversationTile extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 15,
-                                  fontWeight: hasUnreadMessage ? FontWeight.w900 : FontWeight.bold,
-                                  color: Theme.of(context).colorScheme.onSurface,
+                                  fontWeight: hasUnreadMessage
+                                      ? FontWeight.w900
+                                      : FontWeight.bold,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurface,
                                 ),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Text(
-                              chat.lastMessageAt != null
-                                  ? _formatTime(chat.lastMessageAt!.toLocal())
-                                  : "",
+                              DateTimeHelper.formatConversationPreview(
+                                chat.lastMessageAt,
+                              ),
                               style: TextStyle(
                                 fontSize: 11.5,
                                 color: hasUnreadMessage
                                     ? Colors.pinkAccent
-                                    : Theme.of(context).colorScheme.onSurfaceVariant,
-                                fontWeight: hasUnreadMessage ? FontWeight.bold : FontWeight.normal,
+                                    : Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                fontWeight: hasUnreadMessage
+                                    ? FontWeight.bold
+                                    : FontWeight.normal,
                               ),
                             ),
                           ],
@@ -326,7 +331,12 @@ class ConversationTile extends StatelessWidget {
                         Row(
                           children: [
                             Expanded(
-                              child: _buildSubtitleContent(context, lastMsg, isMyMessage, hasUnreadMessage),
+                              child: _buildSubtitleContent(
+                                context,
+                                lastMsg,
+                                isMyMessage,
+                                hasUnreadMessage,
+                              ),
                             ),
                             if (hasUnreadMessage) ...[
                               const SizedBox(width: 6),

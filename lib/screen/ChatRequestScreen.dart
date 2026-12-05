@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
+import 'package:love_in_chat/util/DateTimeHelper.dart';
 
 class ChatRequestScreen extends StatefulWidget {
   const ChatRequestScreen({super.key});
@@ -27,27 +28,41 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
   Future<void> _accept(ConversationResponse request) async {
     setState(() => _processing.add(request.id));
     final auth = context.read<AuthProvider>();
-    final ok = await context.read<ConversationProvider>().acceptRequest(auth, request.id);
+    final ok = await context.read<ConversationProvider>().acceptRequest(
+      auth,
+      request.id,
+    );
     if (!mounted) return;
     setState(() => _processing.remove(request.id));
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(ok ? 'Chat request accepted!' : 'Could not accept request.'),
-      backgroundColor: ok ? Colors.green : Colors.redAccent,
-      behavior: SnackBarBehavior.floating,
-    ));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok ? 'Chat request accepted!' : 'Could not accept request.',
+        ),
+        backgroundColor: ok ? Colors.green : Colors.redAccent,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   Future<void> _reject(ConversationResponse request) async {
     setState(() => _processing.add(request.id));
     final auth = context.read<AuthProvider>();
-    final ok = await context.read<ConversationProvider>().rejectRequest(auth, request.id);
+    final ok = await context.read<ConversationProvider>().rejectRequest(
+      auth,
+      request.id,
+    );
     if (!mounted) return;
     setState(() => _processing.remove(request.id));
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(ok ? 'Chat request declined.' : 'Could not decline request.'),
-      backgroundColor: ok ? Colors.grey : Colors.redAccent,
-      behavior: SnackBarBehavior.floating,
-    ));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok ? 'Chat request declined.' : 'Could not decline request.',
+        ),
+        backgroundColor: ok ? Colors.grey : Colors.redAccent,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   @override
@@ -57,7 +72,9 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
         final requests = convo.incomingRequests;
 
         if (convo.isLoading) {
-          return const Center(child: CircularProgressIndicator(color: Colors.pinkAccent));
+          return const Center(
+            child: CircularProgressIndicator(color: Colors.pinkAccent),
+          );
         }
 
         if (requests.isEmpty) {
@@ -65,7 +82,11 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.mark_chat_unread_outlined, size: 56, color: Colors.pinkAccent),
+                Icon(
+                  Icons.mark_chat_unread_outlined,
+                  size: 56,
+                  color: Colors.pinkAccent,
+                ),
                 SizedBox(height: 12),
                 Text(
                   'No pending chat requests',
@@ -87,18 +108,20 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
             final requesterMember = request.members
                 .where((m) => m.userId == request.requesterId)
                 .firstOrNull;
-            final displayName = requesterMember?.username ??
-                request.name ??
-                'Unknown';
+            final displayName =
+                requesterMember?.username ?? request.name ?? 'Unknown';
 
             // Last message preview or a default invite text.
             final preview = request.lastMessage?.content?.isNotEmpty == true
                 ? request.lastMessage!.content!
                 : 'Wants to start a conversation with you.';
 
-            final timeAgo = request.createdAt != null
-                ? _formatTimeAgo(request.createdAt!)
-                : '';
+            final timeAgo = request.createdAt == null
+                ? ''
+                : DateTimeHelper.formatTimeAgo(
+                    request.createdAt,
+                    datePattern: 'd/M/yyyy',
+                  );
 
             return Card(
               elevation: 2,
@@ -108,7 +131,10 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
                   backgroundColor: Colors.pinkAccent,
                   child: Text(
                     displayName.isNotEmpty ? displayName[0].toUpperCase() : '?',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
                 title: Text(
@@ -119,16 +145,15 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const SizedBox(height: 4),
-                    Text(
-                      preview,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    Text(preview, maxLines: 2, overflow: TextOverflow.ellipsis),
                     if (timeAgo.isNotEmpty) ...[
                       const SizedBox(height: 2),
                       Text(
                         timeAgo,
-                        style: const TextStyle(fontSize: 12, color: Colors.grey),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey,
+                        ),
                       ),
                     ],
                   ],
@@ -148,12 +173,18 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
                         children: [
                           IconButton(
                             tooltip: 'Accept',
-                            icon: const Icon(Icons.check_circle, color: Colors.green),
+                            icon: const Icon(
+                              Icons.check_circle,
+                              color: Colors.green,
+                            ),
                             onPressed: () => _accept(request),
                           ),
                           IconButton(
                             tooltip: 'Decline',
-                            icon: const Icon(Icons.cancel, color: Colors.redAccent),
+                            icon: const Icon(
+                              Icons.cancel,
+                              color: Colors.redAccent,
+                            ),
                             onPressed: () => _reject(request),
                           ),
                         ],
@@ -164,14 +195,5 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
         );
       },
     );
-  }
-
-  String _formatTimeAgo(DateTime dt) {
-    final diff = DateTime.now().difference(dt);
-    if (diff.inMinutes < 1) return 'just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    if (diff.inDays < 7) return '${diff.inDays}d ago';
-    return '${dt.day}/${dt.month}/${dt.year}';
   }
 }
