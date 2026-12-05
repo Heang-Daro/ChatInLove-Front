@@ -122,40 +122,47 @@ class CallSignalingService {
   async.Timer? _reconnectTimer;
   static const Duration _maxReconnectDuration = Duration(seconds: 15);
 
+  // Tells the server this side is still alive while a call is up (CALL_HEARTBEAT).
+  async.Timer? _heartbeatTimer;
+  static const Duration _heartbeatInterval = Duration(seconds: 10);
+
+  // True while we are creating a renegotiation offer (ICE restart / enable video).
+  bool _makingOffer = false;
+
   // ── Public streams ────────────────────────────────────────────────────────
   final async.StreamController<CallLifecycleState> onLifecycleChanged =
-      async.StreamController<CallLifecycleState>.broadcast();
+  async.StreamController<CallLifecycleState>.broadcast();
 
   final async.StreamController<MediaStream> onRemoteStream =
-      async.StreamController<MediaStream>.broadcast();
+  async.StreamController<MediaStream>.broadcast();
 
   final async.StreamController<MediaStream> onLocalStream =
-      async.StreamController<MediaStream>.broadcast();
+  async.StreamController<MediaStream>.broadcast();
 
   final async.StreamController<Map<String, dynamic>> onIncomingCall =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
 
   final async.StreamController<SignalType> onCallEnded =
-      async.StreamController<SignalType>.broadcast();
+  async.StreamController<SignalType>.broadcast();
 
   final async.StreamController<Map<String, dynamic>> onCallBusy =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
   final async.StreamController<Map<String, dynamic>> onCallStateSync =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
   final async.StreamController<Map<String, dynamic>> onCallCollision =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
   final async.StreamController<Map<String, dynamic>> onCancelRinging =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
   final async.StreamController<Map<String, dynamic>> onCallWaiting =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
   final async.StreamController<Map<String, dynamic>> onCallMergedActive =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
   final async.StreamController<Map<String, dynamic>> onTakeoverRequest =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
   final async.StreamController<Map<String, dynamic>> onTakeoverPending =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
   final async.StreamController<Map<String, dynamic>> onTakeoverResult =
-      async.StreamController<Map<String, dynamic>>.broadcast();
+  async.StreamController<Map<String, dynamic>>.broadcast();
 
   bool _isBusyOrCalling = false;
   bool get isBusyOrCalling => _isBusyOrCalling;
@@ -164,7 +171,91 @@ class CallSignalingService {
     if (_lifecycleState == newState) return;
     _lifecycleState = newState;
     debugPrint('[CallLifecycle] State changed to: ${newState.name}');
+    if (newState == CallLifecycleState.connected) {
+      _startHeartbeat();
+    } else if (newState == CallLifecycleState.idle ||
+        newState == CallLifecycleState.ended) {
+      _stopHeartbeat();
+    }
     if (!onLifecycleChanged.isClosed) onLifecycleChanged.add(newState);
+  }
+
+  void _startHeartbeat() {
+    _heartbeatTimer ??= async.Timer.periodic(_heartbeatInterval, (_) {
+      final peer = _remoteUserId;
+      final sid = _callSessionId;
+      if (peer == null || peer.isEmpty || sid == null || sid.isEmpty) return;
+      // Caller on an older server still uses the conversationId here: not a real session id.
+      if (_isOffer && sid == _conversationId) return;
+      _send(peer, {
+        'type': 'CALL_HEARTBEAT',
+        'fromUserId': localUserId,
+        'callSessionId': sid,
+        'callId': sid,
+      });
+    });
+  }
+
+  void _stopHeartbeat() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+  }
+
+  /// The server creates the real call session; the CALLER used to keep the conversationId as
+  /// its "callSessionId" for the whole call, so hang-up / heartbeat referred to a session that
+  /// does not exist. Adopt the real id when the server tells us (CALL_SESSION_CREATED, or the
+  /// id carried by CALL_ANSWER).
+  void _adoptServerSessionId(Map<String, dynamic> msg) {
+    final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+    if (sid.isEmpty || !_isOffer || _callSessionId == null) return;
+    if (_callSessionId == sid) return;
+    // Only for the call we are placing and have not learned the real id of yet.
+    if (_callSessionId != _conversationId) return;
+    final conv = msg['conversationId']?.toString();
+    if (conv != null && conv.isNotEmpty && conv != _conversationId) return;
+    debugPrint('[Signaling] Adopted server call session id $sid');
+    _callSessionId = sid;
+  }
+
+  /// A signal about another call (e.g. a late NO_ANSWER of an older call) must not tear down
+  /// the call we are in now.
+  bool _isStaleForCurrentCall(String sid) {
+    if (sid.isEmpty || _callSessionId == null) return false;
+    if (sid == _callSessionId) return false;
+    if (_isOffer && _callSessionId == _conversationId) return false; // real id not known yet
+    return true;
+  }
+
+  /// Tells the peer AND the server that the call is over. Without this, a call that ended
+  /// locally (ICE failed, reconnect timeout) stayed ACTIVE on the server and both users kept
+  /// being "busy".
+  void _sendEndSignalToPeer() {
+    final peer = _remoteUserId;
+    final sid = _callSessionId;
+    if (peer != null && peer.isNotEmpty) {
+      _send(peer, {
+        'type': (_isOffer && _lifecycleState == CallLifecycleState.outgoingRinging)
+            ? SignalType.callCancel.wire
+            : SignalType.callHangup.wire,
+        'fromUserId': localUserId,
+        'conversationId': _conversationId,
+        'callSessionId': sid,
+        'callId': sid,
+      });
+    }
+    // Belt and braces: STOMP may be down (that is often why the call dropped).
+    if (sid != null && sid.isNotEmpty && sid != _conversationId) {
+      async.unawaited(CallKitService.postCallAction('hangup', sid));
+    }
+  }
+
+  Future<void> _endCallBecauseNetworkFailed() async {
+    _sendEndSignalToPeer();
+    final sid = _callSessionId;
+    if (sid != null) CallRegistry().remove(sid);
+    _isBusyOrCalling = false; // was never reset here: the user could not place a new call
+    _emitCallEnded(SignalType.callHangup);
+    await _teardown();
   }
 
   void _addDeviceId(Map<String, dynamic> payload) {
@@ -231,11 +322,30 @@ class CallSignalingService {
       return;
     }
     if (rawType == 'CALL_TAKEOVER_RESULT') {
-      if (msg['status'] == 'denied') {
+      final isRequester = msg['isRequester'] == true ||
+          (msg['requestingDeviceId']?.toString() == CallDeviceIdentity.cachedId);
+      final status = msg['status']?.toString();
+
+      if (isRequester && status == 'denied') {
+        _isBusyOrCalling = false;
+        await _teardown();
+      } else if (!isRequester && status == 'approved') {
         _isBusyOrCalling = false;
         await _teardown();
       }
       if (!onTakeoverResult.isClosed) onTakeoverResult.add(msg);
+      return;
+    }
+
+    if (rawType == 'CALL_SESSION_CREATED') {
+      final dev = msg['deviceId']?.toString() ?? '';
+      if (dev.isEmpty || dev == CallDeviceIdentity.cachedId) {
+        _adoptServerSessionId(msg);
+      }
+      return;
+    }
+    if (rawType == 'CALL_RENEGOTIATE') {
+      await _handleRenegotiate(msg);
       return;
     }
 
@@ -267,14 +377,28 @@ class CallSignalingService {
       }
       return;
     }
-    if (rawType == 'PONG' || rawType == 'CALL_STILL_ACTIVE') {
+    if (rawType == 'PONG') {
       debugPrint('[Signaling] Received call pulse/pong');
+      return;
+    }
+    if (rawType == 'CALL_STILL_ACTIVE') {
+      // Sent by the server to a (re)connecting socket whose account has an ACTIVE call.
+      // It also reaches a SECOND device of the same account, so only act when it is OUR call.
+      final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+      if (_pc != null && sid.isNotEmpty && sid == _callSessionId &&
+          _lifecycleState == CallLifecycleState.reconnecting) {
+        await _attemptIceRestart();
+      }
       return;
     }
     if (rawType == 'CALL-ENDED' || rawType == 'CALL_ENDED') {
       final reason = msg['reason']?.toString() ?? 'NORMAL';
       final sid = msg['callSessionId']?.toString() ?? _callSessionId ?? '';
       CallRegistry().remove(sid);
+      if (_isStaleForCurrentCall(sid)) {
+        debugPrint('[Signaling] Ignoring CALL_ENDED($reason) for other session $sid');
+        return;
+      }
       debugPrint('[Signaling] Call ended by server: $reason');
       await _teardown();
       _isBusyOrCalling = false;
@@ -282,9 +406,23 @@ class CallSignalingService {
       async.unawaited(CallKitService.endAllCalls());
       return;
     }
+    if (rawType == 'CALL_ANSWER_REJECTED') {
+      // We lost the race (another device answered) or the call is gone. answerCall() has
+      // already opened the microphone and a PeerConnection for it: release them.
+      final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+      CallRegistry().remove(sid);
+      if (sid.isNotEmpty && sid == _callSessionId && !_isOffer) {
+        await _teardown();
+      }
+      _isBusyOrCalling = false;
+      _setLifecycleState(CallLifecycleState.ended);
+      async.unawaited(CallRingtoneService.stop());
+      async.unawaited(CallKitService.endAllCalls());
+      if (!onCallBusy.isClosed) onCallBusy.add(msg);
+      return;
+    }
     if (rawType == 'CALL_REJECTED_BUSY' ||
-        rawType == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE' ||
-        rawType == 'CALL_ANSWER_REJECTED') {
+        rawType == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE') {
       _isBusyOrCalling = false;
       _setLifecycleState(CallLifecycleState.ended);
       if (!onCallBusy.isClosed) onCallBusy.add(msg);
@@ -555,16 +693,9 @@ class CallSignalingService {
     _emitLocalStream(_localStream!);
 
     if (_remoteUserId != null && _remoteUserId!.isNotEmpty) {
-      final offer = await _pc!.createOffer(_offerSdpConstraints);
-      await _pc!.setLocalDescription(offer);
-      _send(_remoteUserId!, {
-        'type': SignalType.callOffer.wire,
-        'fromUserId': localUserId,
-        'conversationId': _conversationId,
-        'callSessionId': _callSessionId,
-        'callType': 'VIDEO',
-        'sdp': offer.toMap(),
-      });
+      // CALL_RENEGOTIATE, not CALL_OFFER: a CALL_OFFER makes the server create a brand-new call
+      // (and ring the peer again) instead of renegotiating the one in progress.
+      await _sendRenegotiationOffer(callType: 'VIDEO');
     }
   }
 
@@ -592,12 +723,9 @@ class CallSignalingService {
         offerMsg['callId']?.toString() ?? '';
     CallRegistry().markRejected(sessionId);
 
-    async.unawaited(_stomp.sendCallAction('reject', sessionId,
-        payload: <String, dynamic>{
-          'fromUserId': localUserId,
-          'conversationId': offerMsg['conversationId'],
-          'deviceId': CallDeviceIdentity.cachedId,
-        }));
+    // The backend has no STOMP handler for /app/call.reject (the frame was silently dropped),
+    // so use the REST endpoint that actually exists: POST /api/calls/reject/{id}.
+    async.unawaited(CallKitService.postCallAction('reject', sessionId));
   }
 
   Future<void> endCallSession(Map<String, dynamic> call) async {
@@ -605,28 +733,15 @@ class CallSignalingService {
         call['callId']?.toString() ?? '';
     CallRegistry().remove(sessionId);
 
-    await _stomp.sendCallAction('end', sessionId,
-        payload: <String, dynamic>{
-          'fromUserId': localUserId,
-          'conversationId': call['conversationId'],
-          'deviceId': CallDeviceIdentity.cachedId,
-        });
+    // No STOMP handler for /app/call.end exists on the backend: use POST /api/calls/hangup/{id}.
+    await CallKitService.postCallAction('hangup', sessionId);
     _setLifecycleState(CallLifecycleState.ended);
   }
 
   // ── Hang up ───────────────────────────────────────────────────────────────
 
   Future<void> hangup() async {
-    if (_remoteUserId != null) {
-      _send(_remoteUserId!, {
-        'type': _isOffer
-            ? SignalType.callCancel.wire
-            : SignalType.callHangup.wire,
-        'fromUserId': localUserId,
-        'conversationId': _conversationId,
-        'callSessionId': _callSessionId,
-      });
-    }
+    _sendEndSignalToPeer();
     if (_callSessionId != null) {
       CallRegistry().remove(_callSessionId!);
     }
@@ -676,8 +791,7 @@ class CallSignalingService {
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
         _reconnectTimer?.cancel();
         _reconnectTimer = null;
-        _emitCallEnded(SignalType.callHangup);
-        _teardown();
+        _endCallBecauseNetworkFailed();
       }
     };
   }
@@ -693,29 +807,100 @@ class CallSignalingService {
     _reconnectTimer = async.Timer(_maxReconnectDuration, () {
       if (_lifecycleState == CallLifecycleState.reconnecting) {
         debugPrint('[WebRTC] Reconnection timeout reached (15s). Terminating call.');
-        _emitCallEnded(SignalType.callHangup);
-        _teardown();
+        _endCallBecauseNetworkFailed();
       }
     });
   }
 
   Future<void> _attemptIceRestart() async {
     if (_pc == null || _remoteUserId == null) return;
-    try {
-      debugPrint('[WebRTC] Attempting ICE restart...');
-      final offer = await _pc!.createOffer({'iceRestart': true, ..._offerSdpConstraints});
-      await _pc!.setLocalDescription(offer);
+    debugPrint('[WebRTC] Attempting ICE restart...');
+    await _sendRenegotiationOffer(iceRestart: true);
+  }
 
-      _send(_remoteUserId!, {
-        'type': SignalType.callOffer.wire,
+  /// Sends an offer for the call that is ALREADY running (ICE restart / adding video) as
+  /// CALL_RENEGOTIATE. It is relayed to the peer untouched and never creates a new call.
+  Future<void> _sendRenegotiationOffer({
+    bool iceRestart = false,
+    String? callType,
+  }) async {
+    final pc = _pc;
+    final peer = _remoteUserId;
+    if (pc == null || peer == null || peer.isEmpty || _makingOffer) return;
+    _makingOffer = true;
+    try {
+      final offer = await pc.createOffer({
+        if (iceRestart) 'iceRestart': true,
+        ..._offerSdpConstraints,
+      });
+      await pc.setLocalDescription(offer);
+      _send(peer, {
+        'type': 'CALL_RENEGOTIATE',
         'fromUserId': localUserId,
         'conversationId': _conversationId,
         'callSessionId': _callSessionId,
+        'callId': _callSessionId,
+        if (callType != null) 'callType': callType,
+        'isIceRestart': iceRestart,
         'sdp': offer.toMap(),
-        'isIceRestart': true,
       });
     } catch (e) {
-      debugPrint('[WebRTC] ICE restart offer failed: $e');
+      debugPrint('[WebRTC] Renegotiation offer failed: $e');
+    } finally {
+      _makingOffer = false;
+    }
+  }
+
+  /// Handles CALL_RENEGOTIATE from the peer: an offer (ICE restart / video added) or the
+  /// answer to our own renegotiation offer. Uses the "perfect negotiation" rule when both
+  /// sides offer at once: the CALLER is impolite (ignores the incoming offer), the CALLEE is
+  /// polite (rolls back its own offer and accepts the incoming one).
+  Future<void> _handleRenegotiate(Map<String, dynamic> msg) async {
+    final pc = _pc;
+    final peer = _remoteUserId;
+    if (pc == null || peer == null || peer.isEmpty) return;
+
+    final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+    if (_isStaleForCurrentCall(sid)) return;
+
+    final raw = msg['sdp'];
+    if (raw is! Map) return;
+    final sdpMap = raw.map((k, v) => MapEntry(k.toString(), v));
+    final sdp = sdpMap['sdp']?.toString();
+    if (sdp == null || sdp.isEmpty) return;
+    final type = sdpMap['type']?.toString() ?? 'offer';
+
+    try {
+      if (type == 'answer') {
+        if (pc.signalingState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+          await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+        }
+        return;
+      }
+
+      final collision = _makingOffer ||
+          pc.signalingState != RTCSignalingState.RTCSignalingStateStable;
+      if (collision && _isOffer) {
+        debugPrint('[WebRTC] Renegotiation glare: ignoring incoming offer (impolite peer)');
+        return;
+      }
+      if (collision) {
+        await pc.setLocalDescription(RTCSessionDescription(null, 'rollback'));
+      }
+
+      await pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
+      final answer = await pc.createAnswer(_offerSdpConstraints);
+      await pc.setLocalDescription(answer);
+      _send(peer, {
+        'type': 'CALL_RENEGOTIATE',
+        'fromUserId': localUserId,
+        'conversationId': _conversationId,
+        'callSessionId': _callSessionId,
+        'callId': _callSessionId,
+        'sdp': answer.toMap(),
+      });
+    } catch (e) {
+      debugPrint('[WebRTC] Renegotiation handling failed: $e');
     }
   }
 
@@ -723,11 +908,25 @@ class CallSignalingService {
     await CallRingtoneService.stop();
     await CallKitService.endAllCalls();
 
+    _adoptServerSessionId(msg);
+
     final sdpMap = msg['sdp'] as Map<String, dynamic>?;
     if (sdpMap == null || _pc == null) return;
+
+    // The server can deliver the same answer twice (STOMP CALL_ANSWER + the REST accept).
+    // The second one arrives in state "stable" and setRemoteDescription would throw.
+    if (_pc!.signalingState != RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+      debugPrint('[Signaling] Ignoring duplicate CALL_ANSWER (state ${_pc!.signalingState})');
+      return;
+    }
     final answer = RTCSessionDescription(
         sdpMap['sdp']?.toString(), sdpMap['type']?.toString());
-    await _pc!.setRemoteDescription(answer);
+    try {
+      await _pc!.setRemoteDescription(answer);
+    } catch (e) {
+      debugPrint('[Signaling] setRemoteDescription(answer) failed: $e');
+      return;
+    }
 
     _setLifecycleState(CallLifecycleState.connecting);
 
@@ -766,10 +965,10 @@ class CallSignalingService {
       'audio': true,
       'video': video
           ? {
-              'facingMode': 'user',
-              'width': {'ideal': 1280},
-              'height': {'ideal': 720},
-            }
+        'facingMode': 'user',
+        'width': {'ideal': 1280},
+        'height': {'ideal': 720},
+      }
           : false,
     };
     return await navigator.mediaDevices.getUserMedia(constraints);
@@ -778,6 +977,8 @@ class CallSignalingService {
   Future<void> _teardown() async {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _stopHeartbeat();
+    _makingOffer = false;
     _pendingCandidates.clear();
     _localStream?.getTracks().forEach((t) => t.stop());
     _localStream?.dispose();

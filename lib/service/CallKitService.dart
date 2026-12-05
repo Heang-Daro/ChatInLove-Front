@@ -172,6 +172,7 @@ class CallKitService {
   }
 
   static Future<void> showIncomingCall(Map<String, dynamic> data) async {
+    if (kIsWeb) return;
     final normalizedData = _normalizeOfferPayload(data);
 
     final resolvedId = _firstNonEmpty([
@@ -255,14 +256,18 @@ class CallKitService {
     _handledCallIds.clear();
     _acceptedSessions.clear();
     onCallDismissed?.call();
-    await FlutterCallkitIncoming.endAllCalls();
+    if (!kIsWeb) {
+      await FlutterCallkitIncoming.endAllCalls();
+    }
   }
 
   static Future<void> _endCallKitUiSilently() async {
     _suppressEnded = true;
     _handledCallIds.clear();
     try {
-      await FlutterCallkitIncoming.endAllCalls();
+      if (!kIsWeb) {
+        await FlutterCallkitIncoming.endAllCalls();
+      }
     } finally {
       Future.delayed(const Duration(seconds: 1), () => _suppressEnded = false);
     }
@@ -281,6 +286,8 @@ class CallKitService {
         unawaited(handleRemoteMessageData(msg.data));
       }
     });
+
+    if (kIsWeb) return;
 
     _eventSub?.cancel();
     _eventSub = FlutterCallkitIncoming.onEvent.listen((CallEvent? event) async {
@@ -551,6 +558,7 @@ class CallKitService {
   static Future<void> checkActiveCallsOnLaunch(
       CallSignalingService signalingService) async {
     _signalingService = signalingService;
+    if (kIsWeb) return;
 
     final dynamic activeCalls = await FlutterCallkitIncoming.activeCalls();
     if (activeCalls is List && activeCalls.isNotEmpty) {
@@ -568,6 +576,7 @@ class CallKitService {
   }
 
   static Future<void> requestPermissions() async {
+    if (kIsWeb) return;
     try {
       await FlutterCallkitIncoming.requestNotificationPermission({
         "title": "Notification permission",
@@ -586,6 +595,7 @@ class CallKitService {
   }
 
   static Future<String?> getVoipToken() async {
+    if (kIsWeb) return null;
     try {
       return await FlutterCallkitIncoming.getDevicePushTokenVoIP();
     } catch (e) {

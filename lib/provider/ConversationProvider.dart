@@ -16,6 +16,7 @@ import '../model/Response/ChatEventType.dart';
 import '../model/Response/UserResponse.dart';
 import '../service/AccountManager.dart';
 import '../service/CacheService.dart';
+import '../service/CallOverlayController.dart';
 import '../service/CallSignalingService.dart';
 import '../service/StompService.dart';
 import '../service/ResumableUploadManager.dart';
@@ -33,6 +34,7 @@ class ConversationProvider extends ChangeNotifier {
   StreamSubscription? _callCollisionSub;
   StreamSubscription? _cancelRingingSub;
   StreamSubscription? _callEndedSub;
+  StreamSubscription? _takeoverRequestSub;
   bool _callInProgress = false;         // guard: prevent duplicate popups
   bool _activeCallOnAnotherDevice = false;
 
@@ -305,6 +307,7 @@ class ConversationProvider extends ChangeNotifier {
     _callCollisionSub?.cancel();
     _cancelRingingSub?.cancel();
     _callEndedSub?.cancel();
+    _takeoverRequestSub?.cancel();
     callSignaling.listenForIncoming();
 
     _incomingCallSub = callSignaling.onIncomingCall.stream.listen((offer) {
@@ -358,6 +361,10 @@ class ConversationProvider extends ChangeNotifier {
     _cancelRingingSub = callSignaling.onCancelRinging.stream.listen((_) {
       onCancelRinging?.call();
       markCallEnded();
+    });
+    _takeoverRequestSub =
+        callSignaling.onTakeoverRequest.stream.listen((msg) {
+      CallOverlayController.showTakeoverRequestDialog(msg);
     });
   }
 
@@ -1435,6 +1442,7 @@ class ConversationProvider extends ChangeNotifier {
     _callCollisionSub?.cancel();
     _cancelRingingSub?.cancel();
     _callEndedSub?.cancel();
+    _takeoverRequestSub?.cancel();
     _incomingCallSub = null;
     _callInProgress  = false;
     activeGroupCalls.clear();

@@ -122,4 +122,59 @@ class CallOverlayController {
     _callEntry = null;
     unawaited(SystemPipService.endCallPip(exitPip: true));
   }
+
+  static void showTakeoverRequestDialog(Map<String, dynamic> msg) {
+    final nav = navigatorKey.currentState;
+    final context = nav?.context ?? navigatorKey.currentContext;
+    if (context == null) return;
+
+    final requestId =
+        msg['requestId']?.toString() ?? msg['id']?.toString() ?? '';
+    if (requestId.isEmpty) return;
+
+    final deviceName = msg['deviceName']?.toString() ??
+        msg['requestingDeviceId']?.toString() ??
+        'ឧបករណ៍ផ្សេងទៀត (Another Device)';
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        Timer? autoDenyTimer;
+        autoDenyTimer = Timer(const Duration(seconds: 15), () {
+          if (Navigator.canPop(ctx)) {
+            Navigator.pop(ctx);
+            CallKitService.denyTakeover(requestId);
+          }
+        });
+
+        return AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('ស្នើសុំផ្ទេរការហៅ (Call Takeover Request)'),
+          content: Text(
+              '$deviceName កំពុងស្នើសុំបន្តការហៅទូរស័ព្ទនេះ។ តើអ្នកយល់ព្រមផ្ទេរការហៅទៅកាន់ឧបករណ៍នោះទេ?'),
+          actions: [
+            TextButton(
+              onPressed: () {
+                autoDenyTimer?.cancel();
+                if (Navigator.canPop(ctx)) Navigator.pop(ctx);
+                CallKitService.denyTakeover(requestId);
+              },
+              child: const Text('បដិសេធ (Deny)',
+                  style: TextStyle(color: Colors.red)),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                autoDenyTimer?.cancel();
+                if (Navigator.canPop(ctx)) Navigator.pop(ctx);
+                await CallKitService.approveTakeover(requestId);
+              },
+              child: const Text('យល់ព្រម (Approve)'),
+            ),
+          ],
+        );
+      },
+    );
+  }
 }
