@@ -12,6 +12,11 @@ fi
 # Vercel environment variables; without TURN, cross-network calls connect but
 # carry no audio/video.
 EXTRA_DEFINES=""
+# Preferred for the free Metered Open Relay plan: an endpoint that returns an
+# iceServers array with short-lived TURN credentials.
+if [ -n "${TURN_CREDENTIALS_URL:-}" ]; then
+  EXTRA_DEFINES="$EXTRA_DEFINES --dart-define=TURN_CREDENTIALS_URL=${TURN_CREDENTIALS_URL}"
+fi
 if [ -n "${TURN_URL:-}" ]; then
   EXTRA_DEFINES="$EXTRA_DEFINES --dart-define=TURN_URL=${TURN_URL}"
 fi

@@ -580,7 +580,8 @@ class GroupCallSignalingService {
 
   Future<void> _createPeerConnection(GroupParticipant p) async {
     WebRtcConfig.warnIfNoTurn();
-    final pc = await createPeerConnection(WebRtcConfig.peerConnectionConfig);
+    final iceServers = await WebRtcConfig.resolveIceServers();
+    final pc = await createPeerConnection({'iceServers': iceServers});
     p.pc = pc;
 
     pc.onIceCandidate = (c) {

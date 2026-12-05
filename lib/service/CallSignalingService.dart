@@ -67,13 +67,12 @@ SignalType? _parseSignalType(String? raw) {
 }
 
 // ── STUN/TURN configuration ───────────────────────────────────────────────────
-Map<String, dynamic> _getIceServersConfig({List<Map<String, String>>? customServers}) {
-  if (customServers != null && customServers.isNotEmpty) {
-    return {'iceServers': customServers};
-  }
-  // Shared with group calls. Includes TURN when the app was built with
-  // --dart-define=TURN_URL / TURN_USERNAME / TURN_CREDENTIAL.
-  return WebRtcConfig.peerConnectionConfig;
+Future<List<Map<String, dynamic>>> _resolveIceServers(
+    List<Map<String, String>>? customServers) async {
+  if (customServers != null && customServers.isNotEmpty) return customServers;
+  // Shared with group calls. Fetches TURN credentials when the app was built
+  // with --dart-define=TURN_CREDENTIALS_URL, or uses static TURN_URL values.
+  return WebRtcConfig.resolveIceServers();
 }
 
 const _offerSdpConstraints = {
@@ -759,7 +758,8 @@ class CallSignalingService {
 
   Future<void> _createPeerConnection() async {
     WebRtcConfig.warnIfNoTurn();
-    _pc = await createPeerConnection(_getIceServersConfig(customServers: customIceServers));
+    final iceServers = await _resolveIceServers(customIceServers);
+    _pc = await createPeerConnection({'iceServers': iceServers});
 
     _pc!.onIceCandidate = (candidate) {
       if (_remoteUserId == null) return;

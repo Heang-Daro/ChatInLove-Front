@@ -62,8 +62,17 @@ STUN alone only works when both devices can reach each other directly (same
 Wi-Fi or friendly NATs). On mobile data or strict/carrier NAT the call may show
 as connected while no audio or video arrives. A TURN relay is required.
 
-Set these Vercel environment variables before deploying (or pass the same
-`--dart-define` flags when building the mobile app):
+Set **one** of these Vercel environment variables before deploying (or pass the
+same `--dart-define` flags when building the mobile app).
+
+Free Metered Open Relay plan (20 GB/month) — an endpoint that returns
+short-lived TURN credentials:
+
+```bash
+TURN_CREDENTIALS_URL="https://your-app.metered.live/api/v1/turn/credentials?apiKey=YOUR_API_KEY"
+```
+
+A TURN server with static long-term credentials (hosted or self-hosted coturn):
 
 ```bash
 TURN_URL="turn:turn.example.com:3478,turns:turn.example.com:5349?transport=tcp"
@@ -71,8 +80,11 @@ TURN_USERNAME="your-turn-username"
 TURN_CREDENTIAL="your-turn-password"
 ```
 
-`TURN_URL` accepts a comma-separated list. `vercel-build.sh` forwards them to
-`flutter build web`. `WebRtcConfig` adds them to both 1-to-1 and group calls.
+`TURN_URL` accepts a comma-separated list. `vercel-build.sh` forwards these to
+`flutter build web`. `WebRtcConfig` resolves them (fetching and caching the
+credential endpoint) and applies them to both 1-to-1 and group calls. When no
+TURN source is configured it falls back to STUN, which only works on the same
+network.
 
 ## Architecture
 
