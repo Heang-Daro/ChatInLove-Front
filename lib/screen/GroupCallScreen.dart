@@ -519,6 +519,17 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
 
   @override
   void dispose() {
+    _timer?.cancel();
+    _ringTimer?.cancel();
+    _hideTimer?.cancel();
+    if (!_leaving) {
+      _leaving = true;
+      unawaited(_sig.leave());
+      try {
+        _convos?.markCallEnded();
+      } catch (_) {}
+      unawaited(CallKitService.endAllCalls());
+    }
     _changeSub.cancel();
     _localSub.cancel();
     _declinedSub.cancel();

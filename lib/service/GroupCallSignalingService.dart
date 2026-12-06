@@ -88,11 +88,19 @@ class GroupCallSignalingService {
   /// Only participants who have JOINED the call.
   final Map<String, GroupParticipant> _activeParticipants = {};
 
+  /// Guards against concurrent _getOrCreateParticipant calls for the same peer.
+  final Map<String, Future<GroupParticipant>> _creatingParticipants = {};
+
   final Map<String, List<RTCIceCandidate>> _pendingCandidates = {};
+  final Map<String, Timer> _disconnectTimers = {};
+  Timer? _heartbeatTimer;
+  static const Duration _heartbeatInterval = Duration(seconds: 10);
+  static const Duration _disconnectGrace = Duration(seconds: 8);
 
   String? _callerId; // who started the call
   late String _callSessionId;
   bool _isBusyOrCalling = false;
+  bool _disposed = false;
   bool get isBusyOrCalling => _isBusyOrCalling;
 
   // ── Public streams ─────────────────────────────────────────────────────────
@@ -228,9 +236,58 @@ class GroupCallSignalingService {
     onLocalStream.add(_localStream!);
   }
 
+  void _startHeartbeat() {
+    _heartbeatTimer ??= Timer.periodic(_heartbeatInterval, (_) {
+      if (_disposed || _callSessionId.isEmpty) return;
+      if (_callerId == localUserId && _callSessionId == conversationId) return;
+      final target = _callerId ?? localUserId;
+      stomp.sendSignal(target, {
+        'type': 'CALL_HEARTBEAT',
+        'fromUserId': localUserId,
+        'conversationId': conversationId,
+        'callSessionId': _callSessionId,
+        'callId': _callSessionId,
+        'isGroup': true,
+      });
+    });
+  }
+
+  void _stopHeartbeat() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+  }
+
+  void _adoptSessionId(Map<String, dynamic> msg) {
+    final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+    if (sid.isEmpty || sid == _callSessionId) return;
+    final conv = msg['conversationId']?.toString() ?? '';
+    if (conv.isNotEmpty && conv != conversationId) return;
+    debugPrint('[GroupCall] Adopted server call session id $sid');
+    _callSessionId = sid;
+  }
+
+  Map<String, dynamic>? _parseSdpMap(dynamic rawSdp, [String? fallbackType]) {
+    if (rawSdp is Map<String, dynamic>) return rawSdp;
+    if (rawSdp is Map) {
+      return rawSdp.map((k, v) => MapEntry(k.toString(), v));
+    }
+    if (rawSdp is String && rawSdp.isNotEmpty) {
+      if (rawSdp.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(rawSdp);
+          if (decoded is Map) {
+            return decoded.map((k, v) => MapEntry(k.toString(), v));
+          }
+        } catch (_) {}
+      }
+      return {'type': fallbackType ?? 'offer', 'sdp': rawSdp};
+    }
+    return null;
+  }
+
   Future<void> _renegotiate(GroupParticipant p) async {
     final pc = p.pc;
-    if (pc == null) return;
+    if (pc == null || _disposed) return;
     final offer = await pc.createOffer(_offerConstraints);
     await pc.setLocalDescription(offer);
     // Use CALL_RENEGOTIATE (not CALL_OFFER) so the server relays the peer SDP
@@ -241,6 +298,7 @@ class GroupCallSignalingService {
       'fromUserId': localUserId,
       'conversationId': conversationId,
       'callSessionId': _callSessionId,
+      'callId': _callSessionId,
       'callType': video ? 'VIDEO' : 'AUDIO',
       'videoOn': _cameraOn,
       'sdp': offer.toMap(),
@@ -262,12 +320,17 @@ class GroupCallSignalingService {
 
   // ── Leave ──────────────────────────────────────────────────────────────────
   Future<void> leave() async {
+    if (_disposed) return;
+    _disposed = true;
+    _stopHeartbeat();
+
     for (final p in _activeParticipants.values) {
       stomp.sendSignal(p.userId, {
         'type': 'LEAVE_CALL',
         'fromUserId': localUserId,
         'conversationId': conversationId,
         'callSessionId': _callSessionId,
+        'callId': _callSessionId,
         'isGroup': true,
       });
     }
@@ -279,6 +342,7 @@ class GroupCallSignalingService {
             'fromUserId': localUserId,
             'conversationId': conversationId,
             'callSessionId': _callSessionId,
+            'callId': _callSessionId,
             'isGroup': true,
           });
         }
@@ -289,29 +353,31 @@ class GroupCallSignalingService {
       'fromUserId': localUserId,
       'conversationId': conversationId,
       'callSessionId': _callSessionId,
-      'callerUserId': localUserId,
+      'callId': _callSessionId,
+      'callerUserId': _callerId ?? localUserId,
       'isGroup': true,
     });
 
     // End any server-side call session created for this group call so the
     // account is not left marked as active/busy on the next call attempt.
     final sidToEnd = _callSessionId;
-    if (sidToEnd.isNotEmpty) {
-      unawaited(CallKitService.postCallAction('hangup', sidToEnd));
-    }
-    if (conversationId.isNotEmpty && conversationId != sidToEnd) {
-      unawaited(CallKitService.postCallAction('hangup', conversationId));
-    }
     CallRegistry().remove(sidToEnd);
     CallRegistry().remove(conversationId);
 
     _isBusyOrCalling = false;
     await _teardown();
+
+    if (sidToEnd.isNotEmpty) {
+      await CallKitService.postCallAction('hangup', sidToEnd);
+    }
+    if (conversationId.isNotEmpty && conversationId != sidToEnd) {
+      await CallKitService.postCallAction('hangup', conversationId);
+    }
   }
 
   // ── Signal frame routing ───────────────────────────────────────────────────
   void _onPrivateFrame(StompFrame frame) {
-    if (frame.body == null) return;
+    if (_disposed || frame.body == null) return;
     Map<String, dynamic> msg;
     try {
       msg = json.decode(frame.body!) as Map<String, dynamic>;
@@ -319,28 +385,40 @@ class GroupCallSignalingService {
       return;
     }
 
-    if (msg['conversationId'] != conversationId) return;
-    final type = msg['type']?.toString();
-    final from = msg['fromUserId']?.toString() ?? '';
-    final isGroup = msg['isGroup'] == true || msg['isGroup']?.toString() == 'true';
+    final type = msg['type']?.toString().toUpperCase();
+    final from = (msg['fromUserId'] ?? msg['callerUserId'])?.toString() ?? '';
+    final conv = msg['conversationId']?.toString() ?? '';
 
     if (type == 'CALL_SESSION_CREATED') {
       final dev = msg['deviceId']?.toString() ?? '';
       if (dev.isEmpty || dev == CallDeviceIdentity.cachedId) {
-        final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
-        if (sid.isNotEmpty) _callSessionId = sid;
+        _adoptSessionId(msg);
       }
       return;
     }
+
+    if (type == 'CALL_REJECTED_BUSY' ||
+        type == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE') {
+      if (conv.isNotEmpty && conv != conversationId) return;
+      _isBusyOrCalling = false;
+      if (!onCallBusy.isClosed) onCallBusy.add(msg);
+      return;
+    }
+
+    if (conv.isNotEmpty && conv != conversationId) return;
 
     if (type == 'CANCEL_RINGING') {
       if (!onCancelRinging.isClosed) onCancelRinging.add(msg);
       return;
     }
-    if (type == 'CALL_REJECTED_BUSY' ||
-        type == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE') {
-      _isBusyOrCalling = false;
-      if (!onCallBusy.isClosed) onCallBusy.add(msg);
+    if (type == 'CALL_ENDED' || type == 'CALL-ENDED') {
+      final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+      if (sid.isNotEmpty &&
+          _callSessionId != conversationId &&
+          sid != _callSessionId) {
+        return;
+      }
+      if (!onCancelRinging.isClosed) onCancelRinging.add(msg);
       return;
     }
     if (type == 'INCOMING_CALL' || type == 'CALL_OFFER') {
@@ -350,36 +428,47 @@ class GroupCallSignalingService {
         return;
       }
     }
+
+    if (msg['isGroup'] == false || msg['isGroup']?.toString() == 'false') {
+      return;
+    }
+
+    _adoptSessionId(msg);
+
     switch (type) {
+      case 'JOIN_CALL':
+        if (from.isNotEmpty && from != localUserId) {
+          _handleJoin(from, msg);
+        }
+        break;
       case 'CALL_RENEGOTIATE':
-        if (isGroup) {
-          final sdpMap = msg['sdp'] as Map<String, dynamic>?;
-          final sdpType = sdpMap?['type']?.toString();
-          if (sdpType == 'answer') {
-            _handleAnswer(from, msg);
-          } else {
-            _handleOffer(from, msg);
-          }
+        if (from.isEmpty || from == localUserId) break;
+        final sdpMap = _parseSdpMap(msg['sdp']);
+        final sdpType = sdpMap?['type']?.toString();
+        if (sdpType == 'answer') {
+          _handleAnswer(from, msg);
+        } else {
+          _handleOffer(from, msg);
         }
         break;
       case 'CALL_OFFER':
-        if (isGroup) _handleOffer(from, msg);
+        if (from.isNotEmpty && from != localUserId) _handleOffer(from, msg);
         break;
       case 'CALL_ANSWER':
-        if (isGroup) _handleAnswer(from, msg);
+        if (from.isNotEmpty && from != localUserId) _handleAnswer(from, msg);
         break;
       case 'ICE_CANDIDATE':
-        if (isGroup) _handleIce(from, msg);
+        if (from.isNotEmpty && from != localUserId) _handleIce(from, msg);
         break;
       case 'VIDEO_STATE':
-        _handleVideoState(from, msg);
+        if (from.isNotEmpty && from != localUserId) _handleVideoState(from, msg);
         break;
       case 'CALL_HANGUP':
       case 'LEAVE_CALL':
-        _removeParticipant(from);
+        if (from.isNotEmpty && from != localUserId) _removeParticipant(from);
         break;
       case 'DECLINE_CALL':
-        _handleDecline(from, msg);
+        if (from.isNotEmpty && from != localUserId) _handleDecline(from, msg);
         break;
     }
   }
@@ -478,7 +567,10 @@ class GroupCallSignalingService {
       p.tracksAdded = true;
     }
 
-    final sdpMap = msg['sdp'] as Map<String, dynamic>?;
+    final sdpMap = _parseSdpMap(
+      msg['sdp'],
+      msg['sdpType']?.toString() ?? 'offer',
+    );
     if (sdpMap != null) {
       await pc.setRemoteDescription(RTCSessionDescription(
         sdpMap['sdp']?.toString(),
@@ -505,6 +597,7 @@ class GroupCallSignalingService {
       'fromUserId': localUserId,
       'conversationId': conversationId,
       'callSessionId': _callSessionId,
+      'callId': _callSessionId,
       'sdp': answer.toMap(),
       'isGroup': true,
     });
@@ -514,7 +607,10 @@ class GroupCallSignalingService {
   void _handleAnswer(String from, Map<String, dynamic> msg) async {
     final p = _activeParticipants[from];
     if (p == null || p.pc == null) return; // Null-safety check added
-    final sdpMap = msg['sdp'] as Map<String, dynamic>?;
+    final sdpMap = _parseSdpMap(
+      msg['sdp'],
+      msg['sdpType']?.toString() ?? 'answer',
+    );
     if (sdpMap == null) return;
 
     // The same answer can arrive twice (topic + user queue); applying it when
@@ -569,15 +665,33 @@ class GroupCallSignalingService {
 
   Future<GroupParticipant> _getOrCreateParticipant(
       String userId, String username) async {
-    var p = _activeParticipants[userId];
-    if (p == null) {
-      p = GroupParticipant(userId: userId, username: username);
-      await p.init();
-      _activeParticipants[userId] = p;
-      _pendingCandidates[userId] = [];
+    final existing = _activeParticipants[userId];
+    if (existing != null && existing.pc != null) {
+      return existing;
     }
-    if (p.pc == null) await _createPeerConnection(p);
-    return p;
+    final inFlight = _creatingParticipants[userId];
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final future = () async {
+      var p = _activeParticipants[userId];
+      if (p == null) {
+        p = GroupParticipant(userId: userId, username: username);
+        await p.init();
+        _activeParticipants[userId] = p;
+        _pendingCandidates.putIfAbsent(userId, () => []);
+      }
+      if (p.pc == null) await _createPeerConnection(p);
+      return p;
+    }();
+
+    _creatingParticipants[userId] = future;
+    try {
+      return await future;
+    } finally {
+      _creatingParticipants.remove(userId);
+    }
   }
 
   Future<void> _createPeerConnection(GroupParticipant p) async {
@@ -589,17 +703,20 @@ class GroupCallSignalingService {
     p.pc = pc;
 
     pc.onIceCandidate = (c) {
-      if (c.candidate == null || c.candidate!.isEmpty) return; // Candidate check added
+      if (_disposed || c.candidate == null || c.candidate!.isEmpty) return;
       stomp.sendSignal(p.userId, {
         'type': 'ICE_CANDIDATE',
         'fromUserId': localUserId,
         'conversationId': conversationId,
+        'callSessionId': _callSessionId,
+        'callId': _callSessionId,
         'isGroup': true,
         'candidate': c.toMap(),
       });
     };
 
     pc.onTrack = (event) async {
+      if (_disposed) return;
       MediaStream stream;
       if (event.streams.isNotEmpty) {
         stream = event.streams.first;
@@ -615,23 +732,39 @@ class GroupCallSignalingService {
       }
       p.renderer.srcObject = stream;
       p.connected = true;
-      onParticipantsChanged.add(null);
+      _startHeartbeat();
+      if (!onParticipantsChanged.isClosed) onParticipantsChanged.add(null);
     };
 
     pc.onConnectionState = (state) {
       debugPrint('[GroupCall] ${p.userId} connection state: $state');
-      if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected ||
-          state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _disconnectTimers.remove(p.userId)?.cancel();
+        p.connected = true;
+        _startHeartbeat();
+        if (!onParticipantsChanged.isClosed) onParticipantsChanged.add(null);
+      } else if (state ==
+          RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        _disconnectTimers[p.userId]?.cancel();
+        _disconnectTimers[p.userId] = Timer(_disconnectGrace, () {
+          _disconnectTimers.remove(p.userId);
+          if (!_disposed && _activeParticipants.containsKey(p.userId)) {
+            _removeParticipant(p.userId);
+          }
+        });
+      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        _disconnectTimers.remove(p.userId)?.cancel();
         _removeParticipant(p.userId);
       }
     };
   }
 
   void _removeParticipant(String userId) {
+    _disconnectTimers.remove(userId)?.cancel();
     final p = _activeParticipants.remove(userId);
     _pendingCandidates.remove(userId);
     p?.dispose();
-    onParticipantsChanged.add(null);
+    if (!onParticipantsChanged.isClosed) onParticipantsChanged.add(null);
     debugPrint('[GroupCall] $userId left/disconnected');
   }
 
@@ -675,6 +808,12 @@ class GroupCallSignalingService {
   }
 
   Future<void> _teardown() async {
+    _stopHeartbeat();
+    for (final t in _disconnectTimers.values) {
+      t.cancel();
+    }
+    _disconnectTimers.clear();
+    _creatingParticipants.clear();
     stomp.unsubscribeFromSignaling(_onPrivateFrame);
     stomp.unsubscribeFromGroupCallTopic(_onGroupFrame);
     for (final p in _activeParticipants.values) {

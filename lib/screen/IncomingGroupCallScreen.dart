@@ -111,6 +111,10 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
     _handled = true;
     _joined = true;
     HapticFeedback.mediumImpact();
+    final sid = widget.callSessionId;
+    if (sid != null && sid.isNotEmpty) {
+      CallRegistry().markAccepted(sid);
+    }
     CallRegistry().markAccepted(widget.conversationId);
     CallRingtoneService.stop();
     CallKitService.dismissIncomingUiSilently();
@@ -132,15 +136,21 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
     if (_handled) return;
     _handled = true;
     HapticFeedback.mediumImpact();
+    final sid = (widget.callSessionId != null && widget.callSessionId!.isNotEmpty)
+        ? widget.callSessionId!
+        : widget.conversationId;
+    CallRegistry().markRejected(sid);
     CallRegistry().markRejected(widget.conversationId);
     CallRingtoneService.stop();
     CallKitService.endAllCalls();
+    unawaited(CallKitService.postCallAction('reject', sid));
     try {
       StompService().sendSignal(widget.callerUserId, {
         'type': 'DECLINE_CALL',
         'fromUserId': widget.localUserId,
         'conversationId': widget.conversationId,
-        'callSessionId': widget.conversationId,
+        'callSessionId': sid,
+        'callId': sid,
         'isGroup': true,
         'declinedUsername': widget.localUsername.isNotEmpty
             ? widget.localUsername
