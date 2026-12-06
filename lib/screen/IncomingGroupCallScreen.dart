@@ -33,6 +33,7 @@ class IncomingGroupCallScreen extends StatefulWidget {
   final String localUserId;
   final String callerUserId;
   final String callerUsername;
+  final String? callerAvatarUrl;
   final String localUsername;
 
   /// Real backend group-call session id from the incoming GROUP_CALL_STARTED.
@@ -46,6 +47,7 @@ class IncomingGroupCallScreen extends StatefulWidget {
     required this.localUserId,
     required this.callerUserId,
     required this.callerUsername,
+    this.callerAvatarUrl,
     this.localUsername = '',
     this.callSessionId,
   });
@@ -65,6 +67,7 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
 
   late final ConversationProvider _convos;
   StreamSubscription<Map<String, dynamic>>? _cancelSub;
+  StreamSubscription<String>? _kitDismissSub;
 
   @override
   void initState() {
@@ -79,6 +82,16 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
       _handled = true;
       CallRingtoneService.stop();
       Navigator.of(context).pop();
+    });
+    _kitDismissSub = CallKitService.onCallDismissedStream.stream.listen((sid) {
+      if (_handled || !mounted) return;
+      if (sid.isEmpty ||
+          sid == widget.callSessionId ||
+          sid == widget.conversationId) {
+        _handled = true;
+        CallRingtoneService.stop();
+        Navigator.of(context).pop();
+      }
     });
   }
 
@@ -96,6 +109,7 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
   @override
   void dispose() {
     _cancelSub?.cancel();
+    _kitDismissSub?.cancel();
     CallOverlayController.showingNotifier
         .removeListener(_onOverlayShowingChanged);
     if (!_joined) {
@@ -229,7 +243,10 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const _RippleAvatar(size: 128),
+                          _RippleAvatar(
+                            size: 128,
+                            avatarUrl: widget.callerAvatarUrl,
+                          ),
                           const SizedBox(height: 28),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -247,7 +264,10 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
                             ),
                           ),
                           const SizedBox(height: 14),
-                          _CallerChip(name: widget.callerUsername),
+                          _CallerChip(
+                            name: widget.callerUsername,
+                            avatarUrl: widget.callerAvatarUrl,
+                          ),
                           const SizedBox(height: 8),
                           const Text(
                             'started a call…',
@@ -300,12 +320,22 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
 
 class _CallerChip extends StatelessWidget {
   final String name;
-  const _CallerChip({required this.name});
+  final String? avatarUrl;
+  const _CallerChip({required this.name, this.avatarUrl});
 
   @override
   Widget build(BuildContext context) {
     final initial =
     name.trim().isNotEmpty ? name.trim()[0].toUpperCase() : '?';
+    final url = avatarUrl?.trim() ?? '';
+    final fallback = Text(
+      initial,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 13,
+        fontWeight: FontWeight.bold,
+      ),
+    );
 
     return Container(
       padding: const EdgeInsets.fromLTRB(5, 5, 14, 5),
@@ -319,14 +349,17 @@ class _CallerChip extends StatelessWidget {
           CircleAvatar(
             radius: 14,
             backgroundColor: _C.brand,
-            child: Text(
-              initial,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            child: url.isNotEmpty
+                ? ClipOval(
+                    child: Image.network(
+                      url,
+                      width: 28,
+                      height: 28,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => fallback,
+                    ),
+                  )
+                : fallback,
           ),
           const SizedBox(width: 8),
           ConstrainedBox(
@@ -354,7 +387,8 @@ class _CallerChip extends StatelessWidget {
 
 class _RippleAvatar extends StatefulWidget {
   final double size;
-  const _RippleAvatar({required this.size});
+  final String? avatarUrl;
+  const _RippleAvatar({required this.size, this.avatarUrl});
 
   @override
   State<_RippleAvatar> createState() => _RippleAvatarState();
@@ -402,8 +436,23 @@ class _RippleAvatarState extends State<_RippleAvatar>
               CircleAvatar(
                 radius: size / 2,
                 backgroundColor: _C.brand,
-                child: Icon(Icons.groups_rounded,
-                    size: size * 0.48, color: Colors.white),
+                child: (widget.avatarUrl != null &&
+                        widget.avatarUrl!.trim().isNotEmpty)
+                    ? ClipOval(
+                        child: Image.network(
+                          widget.avatarUrl!.trim(),
+                          width: size,
+                          height: size,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Icon(
+                            Icons.groups_rounded,
+                            size: size * 0.48,
+                            color: Colors.white,
+                          ),
+                        ),
+                      )
+                    : Icon(Icons.groups_rounded,
+                        size: size * 0.48, color: Colors.white),
               ),
             ],
           );

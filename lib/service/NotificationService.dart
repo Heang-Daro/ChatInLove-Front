@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'web_notification.dart' as web_notif;
 
 class NotificationService {
@@ -10,6 +11,57 @@ class NotificationService {
   static const String _channelId = 'chat_messages_channel';
   static const String _channelName = 'Chat Messages';
   static const String _channelDescription = 'Notifications for incoming chat messages';
+
+  static const String _kMessagesEnabled = 'notif_messages_enabled';
+  static const String _kSoundEnabled = 'notif_sound_enabled';
+  static const String _kVibrateEnabled = 'notif_vibrate_enabled';
+  static const String _kCallSoundEnabled = 'notif_call_sound_enabled';
+
+  static Future<bool> isMessagesEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_kMessagesEnabled) ?? true;
+  }
+
+  static Future<void> setMessagesEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kMessagesEnabled, value);
+  }
+
+  static Future<bool> isSoundEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_kSoundEnabled) ?? true;
+  }
+
+  static Future<void> setSoundEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kSoundEnabled, value);
+  }
+
+  static Future<bool> isVibrateEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_kVibrateEnabled) ?? true;
+  }
+
+  static Future<void> setVibrateEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kVibrateEnabled, value);
+  }
+
+  static Future<bool> isCallSoundEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_kCallSoundEnabled) ?? true;
+  }
+
+  static Future<void> setCallSoundEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kCallSoundEnabled, value);
+  }
+
+  static Future<bool> isPermissionGranted() async {
+    if (kIsWeb) return await requestPermission();
+    final status = await Permission.notification.status;
+    return status.isGranted || status.isLimited;
+  }
 
   static Future<void> initialize() async {
     if (kIsWeb) {
@@ -72,6 +124,8 @@ class NotificationService {
     required String body,
     String? payload,
   }) async {
+    if (!await isMessagesEnabled()) return;
+
     if (kIsWeb) {
       final granted = await requestPermission();
       if (granted) {
@@ -80,18 +134,21 @@ class NotificationService {
       return;
     }
 
-    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+    final playSound = await isSoundEnabled();
+    final enableVibration = await isVibrateEnabled();
+
+    final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
       _channelId,
       _channelName,
       channelDescription: _channelDescription,
       importance: Importance.max,
       priority: Priority.high,
-      playSound: true,
-      enableVibration: true,
-      styleInformation: BigTextStyleInformation(''),
+      playSound: playSound,
+      enableVibration: enableVibration,
+      styleInformation: const BigTextStyleInformation(''),
     );
 
-    const NotificationDetails notificationDetails = NotificationDetails(
+    final NotificationDetails notificationDetails = NotificationDetails(
       android: androidDetails,
     );
 

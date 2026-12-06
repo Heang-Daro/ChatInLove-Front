@@ -115,6 +115,7 @@ class CallSignalingService {
   String? _conversationId;
   String? _callSessionId;
   bool _isOffer = false;
+  bool _isVideoCall = false;
 
   CallLifecycleState _lifecycleState = CallLifecycleState.idle;
   CallLifecycleState get lifecycleState => _lifecycleState;
@@ -170,6 +171,10 @@ class CallSignalingService {
   async.StreamController<Map<String, dynamic>>.broadcast();
   final async.StreamController<Map<String, dynamic>> onTakeoverResult =
   async.StreamController<Map<String, dynamic>>.broadcast();
+  final async.StreamController<void> onCalleeRinging =
+  async.StreamController<void>.broadcast();
+  final async.StreamController<String> onCalleeOffline =
+  async.StreamController<String>.broadcast();
 
   bool _isBusyOrCalling = false;
   bool get isBusyOrCalling => _isBusyOrCalling;
@@ -357,6 +362,29 @@ class CallSignalingService {
       if (dev.isEmpty || dev == CallDeviceIdentity.cachedId) {
         _adoptServerSessionId(msg);
       }
+      if (msg['calleeOnline'] == true || msg['ringing'] == true) {
+        if (!onCalleeRinging.isClosed) onCalleeRinging.add(null);
+      }
+      return;
+    }
+    if (rawType == 'CALL_RINGING' ||
+        rawType == 'CALLEE_RINGING' ||
+        rawType == 'CALL_DELIVERED') {
+      if (!onCalleeRinging.isClosed) onCalleeRinging.add(null);
+      return;
+    }
+    if (rawType == 'USER_OFFLINE' ||
+        rawType == 'CALLEE_OFFLINE' ||
+        rawType == 'CALL_USER_OFFLINE' ||
+        rawType == 'CALL_UNAVAILABLE') {
+      final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+      if (_isStaleForCurrentCall(sid)) return;
+      await _teardown();
+      _isBusyOrCalling = false;
+      _setLifecycleState(CallLifecycleState.ended);
+      if (!onCalleeOffline.isClosed) {
+        onCalleeOffline.add(msg['message']?.toString() ?? 'User is offline');
+      }
       return;
     }
     if (rawType == 'CALL_RENEGOTIATE') {
@@ -417,7 +445,16 @@ class CallSignalingService {
       debugPrint('[Signaling] Call ended by server: $reason');
       await _teardown();
       _isBusyOrCalling = false;
-      _emitCallEnded(SignalType.callHangup);
+      if (reason.toUpperCase() == 'OFFLINE' ||
+          reason.toUpperCase() == 'USER_OFFLINE' ||
+          reason.toUpperCase() == 'UNAVAILABLE') {
+        _setLifecycleState(CallLifecycleState.ended);
+        if (!onCalleeOffline.isClosed) {
+          onCalleeOffline.add('User is offline');
+        }
+      } else {
+        _emitCallEnded(SignalType.callHangup);
+      }
       async.unawaited(CallKitService.endAllCalls());
       return;
     }
@@ -548,6 +585,7 @@ class CallSignalingService {
     _conversationId = conversationId;
     _callSessionId = conversationId;
     _isOffer = true;
+    _isVideoCall = video;
     _setLifecycleState(CallLifecycleState.outgoingRinging);
 
     final stream = await _getUserMedia(video: video);
@@ -875,13 +913,41 @@ class CallSignalingService {
   /// answer to our own renegotiation offer. Uses the "perfect negotiation" rule when both
   /// sides offer at once: the CALLER is impolite (ignores the incoming offer), the CALLEE is
   /// polite (rolls back its own offer and accepts the incoming one).
+  /// Re-sends the pending SDP offer via CALL_RENEGOTIATE (with isRingRetry=true)
+  /// when an offline callee comes online while we are still ringing.
+  Future<void> resendOfferForOnlineCallee() async {
+    final pc = _pc;
+    final peer = _remoteUserId;
+    if (!_isOffer ||
+        _lifecycleState != CallLifecycleState.outgoingRinging ||
+        pc == null ||
+        peer == null ||
+        peer.isEmpty) {
+      return;
+    }
+    try {
+      final localDesc = await pc.getLocalDescription();
+      if (localDesc == null || localDesc.sdp == null || localDesc.sdp!.isEmpty) {
+        return;
+      }
+      _send(peer, {
+        'type': 'CALL_RENEGOTIATE',
+        'isRingRetry': true,
+        'fromUserId': localUserId,
+        'conversationId': _conversationId,
+        'callSessionId': _callSessionId,
+        'callId': _callSessionId,
+        'callType': _isVideoCall ? 'VIDEO' : 'AUDIO',
+        'sdp': localDesc.toMap(),
+      });
+    } catch (e) {
+      debugPrint('[Signaling] resendOfferForOnlineCallee failed: $e');
+    }
+  }
+
   Future<void> _handleRenegotiate(Map<String, dynamic> msg) async {
     final pc = _pc;
     final peer = _remoteUserId;
-    if (pc == null || peer == null || peer.isEmpty) return;
-
-    final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
-    if (_isStaleForCurrentCall(sid)) return;
 
     final raw = msg['sdp'];
     if (raw is! Map) return;
@@ -889,6 +955,24 @@ class CallSignalingService {
     final sdp = sdpMap['sdp']?.toString();
     if (sdp == null || sdp.isEmpty) return;
     final type = sdpMap['type']?.toString() ?? 'offer';
+
+    // Callee was offline when CALL_OFFER was first sent and just came online:
+    // treat the retried offer as an incoming call so IncomingCallScreen appears.
+    if (pc == null &&
+        !_isBusyOrCalling &&
+        msg['isRingRetry'] == true &&
+        type == 'offer') {
+      final fromId = (msg['fromUserId'] ?? msg['callerUserId'])?.toString();
+      if (fromId != null && fromId.isNotEmpty && fromId != localUserId) {
+        _emitIncomingCall(msg);
+      }
+      return;
+    }
+
+    if (pc == null || peer == null || peer.isEmpty) return;
+
+    final sid = (msg['callSessionId'] ?? msg['callId'])?.toString() ?? '';
+    if (_isStaleForCurrentCall(sid)) return;
 
     try {
       if (type == 'answer') {
@@ -1052,5 +1136,7 @@ class CallSignalingService {
     if (!onTakeoverRequest.isClosed) onTakeoverRequest.close();
     if (!onTakeoverPending.isClosed) onTakeoverPending.close();
     if (!onTakeoverResult.isClosed) onTakeoverResult.close();
+    if (!onCalleeRinging.isClosed) onCalleeRinging.close();
+    if (!onCalleeOffline.isClosed) onCalleeOffline.close();
   }
 }

@@ -10,6 +10,7 @@ import 'account_settings_screen.dart';
 import 'chat_settings_screen.dart';
 import 'data_storage_screen.dart';
 import 'device.dart';
+import 'notification_settings_screen.dart';
 import 'privacy_security_screen.dart';
 
 class SettingScreen extends StatelessWidget {
@@ -49,6 +50,14 @@ class SettingScreen extends StatelessWidget {
                 subtitle: const Text('Choose a background for your conversations'),
                 trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatSettingsScreen())),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.notifications_none_outlined, color: Colors.pinkAccent),
+                title: const Text('Notifications'),
+                subtitle: const Text('Message alerts, sounds, vibration and call ringtone'),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationSettingsScreen())),
               ),
               const Divider(height: 1),
               ListTile(

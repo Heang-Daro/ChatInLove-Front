@@ -6,6 +6,8 @@ import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import '../../service/CallOverlayController.dart';
+import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
 
 class ConversationDetailPage extends StatefulWidget {
@@ -228,8 +230,73 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
     );
   }
 
+  void _startCall(
+    BuildContext context,
+    ConversationResponse conversation, {
+    required bool video,
+  }) {
+    final auth = context.read<AuthProvider>();
+    final convos = context.read<ConversationProvider>();
+    final currentUserId = auth.currentUserId ?? '';
+    final displayTitle = conversation.name?.isNotEmpty == true
+        ? conversation.name!
+        : widget.chatName;
+
+    if (widget.isGroup) {
+      final activeCall = convos.activeGroupCalls.values
+          .where((c) => c.conversationId == widget.conversationId)
+          .firstOrNull;
+      if (activeCall != null) {
+        final callerMember = conversation.members
+            .where((m) => m.userId == activeCall.callerUserId)
+            .firstOrNull;
+        CallOverlayController.showGroupCall(
+          context: context,
+          conversationId: widget.conversationId,
+          groupName: displayTitle,
+          isVideo: activeCall.isVideo,
+          localUserId: currentUserId,
+          callerUserId: activeCall.callerUserId,
+          callerUsername: callerMember?.username ?? activeCall.callerUserId,
+          callSessionId: activeCall.callSessionId,
+        );
+        return;
+      }
+
+      final memberUserIds = conversation.members
+          .where((m) => m.userId != currentUserId && m.leftAt == null)
+          .map((m) => m.userId)
+          .toList();
+
+      CallOverlayController.showGroupCall(
+        context: context,
+        conversationId: widget.conversationId,
+        groupName: displayTitle,
+        isVideo: video,
+        localUserId: currentUserId,
+        memberUserIds: memberUserIds,
+      );
+    } else {
+      final other = conversation.members
+          .where((m) => m.userId != currentUserId && m.leftAt == null)
+          .firstOrNull;
+      if (other == null) return;
+
+      CallOverlayController.showCall(
+        context: context,
+        remoteUserId: other.userId,
+        remoteName: other.username,
+        conversationId: widget.conversationId,
+        isVideo: video,
+        signalingService: convos.callSignaling,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final currentUserId = context.read<AuthProvider>().currentUserId?.trim() ?? '';
+
     return Consumer<ConversationProvider>(
       builder: (context, convoProvider, child) {
         final conversation = convoProvider.conversations.firstWhere(
@@ -243,20 +310,44 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
         );
 
         final members = conversation.members;
+        final displayTitle = conversation.name?.isNotEmpty == true
+            ? conversation.name!
+            : widget.chatName;
+        final otherMember = !widget.isGroup
+            ? members
+                .where((m) => m.userId.trim() != currentUserId && m.leftAt == null)
+                .firstOrNull
+            : null;
+        final profileUrl = otherMember?.profileImageUrl?.trim();
+        final hasProfileImage = profileUrl != null && profileUrl.isNotEmpty;
+        final isOtherOnline =
+            otherMember != null && PresenceService().isOnline(otherMember.userId);
+        final lastSeen = otherMember != null
+            ? PresenceService().lastSeenLabel(otherMember.userId)
+            : '';
+        final statusText = widget.isGroup
+            ? '${members.length} members'
+            : (isOtherOnline
+                ? 'Online'
+                : (lastSeen.isNotEmpty ? lastSeen : 'Offline'));
 
         return Scaffold(
+          backgroundColor: Theme.of(context).colorScheme.surface,
           body: CustomScrollView(
             slivers: [
               // Telegram/Messenger style SliverAppBar
               SliverAppBar(
-                expandedHeight: 240.0,
+                expandedHeight: 256.0,
                 pinned: true,
                 backgroundColor: Colors.pinkAccent,
                 iconTheme: const IconThemeData(color: Colors.white),
                 flexibleSpace: FlexibleSpaceBar(
                   centerTitle: true,
+                  titlePadding: const EdgeInsets.only(bottom: 14, left: 48, right: 48),
                   title: Text(
-                    widget.chatName,
+                    displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.bold,
@@ -267,42 +358,86 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                     alignment: Alignment.center,
                     children: [
                       Container(
-                        decoration: BoxDecoration(
+                        decoration: const BoxDecoration(
                           gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
                             colors: [
-                              Colors.pink.shade400,
-                              Colors.pinkAccent,
+                              Color(0xFFFF5E99),
+                              Color(0xFFEC1B78),
                             ],
                           ),
                         ),
                       ),
                       Positioned(
-                        top: 50,
+                        top: 56,
                         child: Column(
                           children: [
-                            CircleAvatar(
-                              radius: 46,
-                              backgroundColor: Colors.white,
+                            Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: Colors.white,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.18),
+                                    blurRadius: 16,
+                                    offset: const Offset(0, 6),
+                                  ),
+                                ],
+                              ),
                               child: CircleAvatar(
-                                radius: 43,
+                                radius: 46,
                                 backgroundColor: Colors.pink.shade100,
-                                child: Icon(
-                                  widget.avatar,
-                                  size: 48,
-                                  color: Colors.pinkAccent,
-                                ),
+                                child: hasProfileImage
+                                    ? ClipOval(
+                                        child: Image.network(
+                                          profileUrl,
+                                          width: 92,
+                                          height: 92,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => Icon(
+                                            widget.avatar,
+                                            size: 46,
+                                            color: Colors.pinkAccent,
+                                          ),
+                                        ),
+                                      )
+                                    : Icon(
+                                        widget.avatar,
+                                        size: 46,
+                                        color: Colors.pinkAccent,
+                                      ),
                               ),
                             ),
-                            const SizedBox(height: 8),
-                            Text(
-                              widget.isGroup
-                                  ? "${members.length} members"
-                                  : "Online",
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 13,
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (!widget.isGroup && isOtherOnline) ...[
+                                    const Icon(
+                                      Icons.circle,
+                                      color: Colors.greenAccent,
+                                      size: 8,
+                                    ),
+                                    const SizedBox(width: 6),
+                                  ],
+                                  Text(
+                                    statusText,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
@@ -315,7 +450,7 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
 
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+                  padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 16.0),
                   child: Column(
                     children: [
                       // Quick Action Buttons
@@ -325,20 +460,12 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                           _buildQuickActionButton(
                             icon: Icons.call_outlined,
                             label: "Audio",
-                            onTap: () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text("Starting audio call...")),
-                              );
-                            },
+                            onTap: () => _startCall(context, conversation, video: false),
                           ),
                           _buildQuickActionButton(
                             icon: Icons.videocam_outlined,
                             label: "Video",
-                            onTap: () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text("Starting video call...")),
-                              );
-                            },
+                            onTap: () => _startCall(context, conversation, video: true),
                           ),
                           _buildQuickActionButton(
                             icon: _isMuted
@@ -403,7 +530,9 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                             ListTile(
                               leading: const Icon(Icons.alternate_email, color: Colors.pinkAccent),
                               title: const Text("Username"),
-                              subtitle: Text("@${widget.chatName.replaceAll(' ', '').toLowerCase()}"),
+                              subtitle: Text(
+                                "@${(otherMember?.username ?? widget.chatName).replaceAll(' ', '').toLowerCase()}",
+                              ),
                             ),
                             const Divider(height: 1, indent: 56),
                           ],
@@ -464,19 +593,58 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                                 itemBuilder: (context, index) {
                                   final member = members[index];
                                   final isAdmin = member.role.toUpperCase() == "ADMIN";
+                                  final memberAvatar = member.profileImageUrl?.trim();
+                                  final hasMemberAvatar =
+                                      memberAvatar != null && memberAvatar.isNotEmpty;
+                                  final memberOnline =
+                                      PresenceService().isOnline(member.userId);
+                                  final memberInitial = Text(
+                                    member.username.isNotEmpty
+                                        ? member.username[0].toUpperCase()
+                                        : "?",
+                                    style: const TextStyle(
+                                      color: Colors.pinkAccent,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  );
 
                                   return ListTile(
-                                    leading: CircleAvatar(
-                                      backgroundColor: Colors.pink.shade100,
-                                      child: Text(
-                                        member.username.isNotEmpty
-                                            ? member.username[0].toUpperCase()
-                                            : "?",
-                                        style: const TextStyle(
-                                          color: Colors.pinkAccent,
-                                          fontWeight: FontWeight.bold,
+                                    leading: Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        CircleAvatar(
+                                          backgroundColor: Colors.pink.shade100,
+                                          child: hasMemberAvatar
+                                              ? ClipOval(
+                                                  child: Image.network(
+                                                    memberAvatar,
+                                                    width: 40,
+                                                    height: 40,
+                                                    fit: BoxFit.cover,
+                                                    errorBuilder: (_, __, ___) =>
+                                                        memberInitial,
+                                                  ),
+                                                )
+                                              : memberInitial,
                                         ),
-                                      ),
+                                        if (memberOnline)
+                                          Positioned(
+                                            right: 0,
+                                            bottom: 0,
+                                            child: Container(
+                                              width: 11,
+                                              height: 11,
+                                              decoration: BoxDecoration(
+                                                color: Colors.greenAccent.shade700,
+                                                shape: BoxShape.circle,
+                                                border: Border.all(
+                                                  color: Colors.white,
+                                                  width: 2,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                     title: Text(
                                       member.username,

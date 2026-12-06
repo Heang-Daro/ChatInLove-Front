@@ -197,6 +197,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     _sig = GroupCallSignalingService(
       stomp: StompService(),
       localUserId: widget.localUserId,
+      localUsername: _auth?.currentUser?.username ?? '',
       conversationId: widget.conversationId,
       video: widget.isVideo,
       memberUserIds: widget.memberUserIds,
@@ -243,6 +244,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     // Caller side: a member that taps "Decline" on the incoming-call overlay.
     _declinedSub = _sig.onParticipantDeclined.stream.listen((name) {
       if (!mounted) return;
+      final displayName = _resolveMemberName(name);
       if (!_joined && _sig.participants.isEmpty) {
         CallRingtoneService.playBusy();
       }
@@ -262,7 +264,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    '$name declined the call',
+                    '$displayName declined the call',
                     style: const TextStyle(color: Colors.white),
                   ),
                 ),
@@ -429,6 +431,61 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
 
   /// A remote tile only shows video when that person really has a video track.
   bool _hasVideo(GroupParticipant p) => p.connected && p.videoOn;
+
+  String _resolveMemberName(String userIdOrName) {
+    final convos = _convos?.conversations;
+    if (convos != null) {
+      final currentConv =
+          convos.where((c) => c.id == widget.conversationId).firstOrNull;
+      final member = currentConv?.members
+          .where((m) => m.userId == userIdOrName)
+          .firstOrNull;
+      if (member != null && member.username.isNotEmpty) {
+        return member.username;
+      }
+      for (final c in convos) {
+        final m = c.members.where((m) => m.userId == userIdOrName).firstOrNull;
+        if (m != null && m.username.isNotEmpty) {
+          return m.username;
+        }
+      }
+    }
+    if (userIdOrName == widget.callerUserId &&
+        widget.callerUsername != null &&
+        widget.callerUsername!.isNotEmpty &&
+        widget.callerUsername != userIdOrName) {
+      return widget.callerUsername!;
+    }
+    return userIdOrName;
+  }
+
+  String _displayNameFor(GroupParticipant p) {
+    final resolved = _resolveMemberName(p.userId);
+    if (resolved != p.userId) return resolved;
+    if (p.username.isNotEmpty && p.username != p.userId) return p.username;
+    return p.userId;
+  }
+
+  String? _avatarUrlFor(String userId) {
+    final convos = _convos?.conversations;
+    if (convos == null) return null;
+    final currentConv =
+        convos.where((c) => c.id == widget.conversationId).firstOrNull;
+    final member = currentConv?.members
+        .where((m) => m.userId == userId)
+        .firstOrNull;
+    if (member?.profileImageUrl != null &&
+        member!.profileImageUrl!.isNotEmpty) {
+      return member.profileImageUrl;
+    }
+    for (final c in convos) {
+      final m = c.members.where((m) => m.userId == userId).firstOrNull;
+      if (m?.profileImageUrl != null && m!.profileImageUrl!.isNotEmpty) {
+        return m.profileImageUrl;
+      }
+    }
+    return null;
+  }
 
   // ── Leaving ────────────────────────────────────────────────────────────────
 
@@ -692,13 +749,20 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     if (!_videoMode) {
       return Padding(
         padding: EdgeInsets.only(top: topInset, bottom: bottomInset),
-        child: _AudioStage(localMuted: _muted, participants: remotes),
+        child: _AudioStage(
+          localMuted: _muted,
+          localAvatarUrl: _auth?.currentUser?.profileImageUrl,
+          participants: remotes,
+          nameOf: _displayNameFor,
+          avatarOf: (p) => _avatarUrlFor(p.userId),
+        ),
       );
     }
 
     _ParticipantTile local({required bool compact}) => _ParticipantTile(
       renderer: _localRenderer,
       name: 'You',
+      avatarUrl: _auth?.currentUser?.profileImageUrl,
       isLocal: true,
       showVideo: !_camOff,
       connected: true,
@@ -719,7 +783,8 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
         remote: ({required bool compact}) => _ParticipantTile(
           key: ObjectKey(p),
           renderer: p.renderer,
-          name: p.username,
+          name: _displayNameFor(p),
+          avatarUrl: _avatarUrlFor(p.userId),
           isLocal: false,
           showVideo: _hasVideo(p),
           connected: p.connected,
@@ -740,7 +805,8 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
             _ParticipantTile(
               key: ObjectKey(p),
               renderer: p.renderer,
-              name: p.username,
+              name: _displayNameFor(p),
+              avatarUrl: _avatarUrlFor(p.userId),
               isLocal: false,
               showVideo: _hasVideo(p),
               connected: p.connected,
@@ -1018,18 +1084,27 @@ class _GroupSmallCallCard extends StatelessWidget {
             // 1. Background: remote group video (or grid) OR centered group avatar
             if (hasRemoteVideo)
               videoParticipants.length == 1
-                  ? RTCVideoView(
-                      videoParticipants.first.renderer,
-                      objectFit:
-                          RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                  ? Container(
+                      color: _C.bg,
+                      child: RTCVideoView(
+                        videoParticipants.first.renderer,
+                        objectFit: MediaQuery.sizeOf(context).shortestSide >= 600 ||
+                                MediaQuery.sizeOf(context).width >
+                                    MediaQuery.sizeOf(context).height
+                            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+                            : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                      ),
                     )
                   : _VideoGrid(
                       tiles: [
                         for (final p in videoParticipants.take(4))
-                          RTCVideoView(
-                            p.renderer,
-                            objectFit: RTCVideoViewObjectFit
-                                .RTCVideoViewObjectFitCover,
+                          Container(
+                            color: _C.bg,
+                            child: RTCVideoView(
+                              p.renderer,
+                              objectFit:
+                                  RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                            ),
                           ),
                       ],
                     )
@@ -1400,6 +1475,7 @@ class _PipStageState extends State<_PipStage> {
 class _ParticipantTile extends StatelessWidget {
   final RTCVideoRenderer renderer;
   final String name;
+  final String? avatarUrl;
   final bool isLocal;
   final bool showVideo; // render the stream (otherwise an avatar is shown)
   final bool connected;
@@ -1411,6 +1487,7 @@ class _ParticipantTile extends StatelessWidget {
     super.key,
     required this.renderer,
     required this.name,
+    this.avatarUrl,
     required this.isLocal,
     required this.showVideo,
     required this.connected,
@@ -1423,6 +1500,7 @@ class _ParticipantTile extends StatelessWidget {
     key: key,
     renderer: renderer,
     name: name,
+    avatarUrl: avatarUrl,
     isLocal: isLocal,
     showVideo: showVideo,
     connected: connected,
@@ -1430,6 +1508,23 @@ class _ParticipantTile extends StatelessWidget {
     compact: compact,
     radius: radius ?? this.radius,
   );
+
+  RTCVideoViewObjectFit _tileObjectFit(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    if (!compact && (size.shortestSide >= 600 || size.width > size.height)) {
+      return RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
+    }
+    final vw = renderer.value.width;
+    final vh = renderer.value.height;
+    if (vw > 0 && vh > 0) {
+      final isVideoLandscape = vw > vh;
+      final isScreenLandscape = size.width > size.height;
+      if (isVideoLandscape != isScreenLandscape) {
+        return RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
+      }
+    }
+    return RTCVideoViewObjectFit.RTCVideoViewObjectFitCover;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1453,15 +1548,19 @@ class _ParticipantTile extends StatelessWidget {
           children: [
             if (showVideo && connected)
               RepaintBoundary(
-                child: RTCVideoView(
-                  renderer,
-                  mirror: isLocal,
-                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                child: Container(
+                  color: _C.bg,
+                  child: RTCVideoView(
+                    renderer,
+                    mirror: isLocal,
+                    objectFit: _tileObjectFit(context),
+                  ),
                 ),
               )
             else
               _AvatarPlaceholder(
                 name: name,
+                avatarUrl: avatarUrl,
                 connected: connected,
                 compact: compact,
               ),
@@ -1485,11 +1584,13 @@ class _ParticipantTile extends StatelessWidget {
 
 class _AvatarPlaceholder extends StatelessWidget {
   final String name;
+  final String? avatarUrl;
   final bool connected;
   final bool compact;
 
   const _AvatarPlaceholder({
     required this.name,
+    this.avatarUrl,
     required this.connected,
     required this.compact,
   });
@@ -1518,17 +1619,11 @@ class _AvatarPlaceholder extends StatelessWidget {
               Stack(
                 alignment: Alignment.center,
                 children: [
-                  CircleAvatar(
+                  _GroupCircleAvatar(
+                    name: name,
+                    avatarUrl: avatarUrl,
                     radius: radius,
-                    backgroundColor: color,
-                    child: Text(
-                      _initial(name),
-                      style: TextStyle(
-                        fontSize: radius * 0.9,
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+                    color: color,
                   ),
                   if (!connected)
                     SizedBox(
@@ -1608,11 +1703,62 @@ class _NameChip extends StatelessWidget {
 // Audio call stage
 // ─────────────────────────────────────────────────────────────────────────────
 
+class _GroupCircleAvatar extends StatelessWidget {
+  final String name;
+  final String? avatarUrl;
+  final double radius;
+  final Color color;
+
+  const _GroupCircleAvatar({
+    required this.name,
+    required this.avatarUrl,
+    required this.radius,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final fallback = Text(
+      _initial(name),
+      style: TextStyle(
+        fontSize: radius * 0.85,
+        color: Colors.white,
+        fontWeight: FontWeight.bold,
+      ),
+    );
+    final url = avatarUrl?.trim() ?? '';
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: color,
+      child: url.isNotEmpty
+          ? ClipOval(
+              child: Image.network(
+                url,
+                width: radius * 2,
+                height: radius * 2,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => fallback,
+              ),
+            )
+          : fallback,
+    );
+  }
+}
+
 class _AudioStage extends StatelessWidget {
   final bool localMuted;
+  final String? localAvatarUrl;
   final List<GroupParticipant> participants;
+  final String Function(GroupParticipant) nameOf;
+  final String? Function(GroupParticipant) avatarOf;
 
-  const _AudioStage({required this.localMuted, required this.participants});
+  const _AudioStage({
+    required this.localMuted,
+    this.localAvatarUrl,
+    required this.participants,
+    required this.nameOf,
+    required this.avatarOf,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1632,6 +1778,7 @@ class _AudioStage extends StatelessWidget {
               children: [
                 _AudioCard(
                   name: 'You',
+                  avatarUrl: localAvatarUrl,
                   connected: true,
                   muted: localMuted,
                   size: size,
@@ -1639,7 +1786,8 @@ class _AudioStage extends StatelessWidget {
                 for (final p in participants)
                   _AudioCard(
                     key: ObjectKey(p),
-                    name: p.username,
+                    name: nameOf(p),
+                    avatarUrl: avatarOf(p),
                     connected: p.connected,
                     muted: false,
                     size: size,
@@ -1655,6 +1803,7 @@ class _AudioStage extends StatelessWidget {
 
 class _AudioCard extends StatelessWidget {
   final String name;
+  final String? avatarUrl;
   final bool connected;
   final bool muted;
   final double size;
@@ -1662,6 +1811,7 @@ class _AudioCard extends StatelessWidget {
   const _AudioCard({
     super.key,
     required this.name,
+    this.avatarUrl,
     required this.connected,
     required this.muted,
     required this.size,
@@ -1701,17 +1851,11 @@ class _AudioCard extends StatelessWidget {
                       color: Colors.white54,
                     ),
                   ),
-                CircleAvatar(
+                _GroupCircleAvatar(
+                  name: name,
+                  avatarUrl: avatarUrl,
                   radius: size / 2,
-                  backgroundColor: color,
-                  child: Text(
-                    _initial(name),
-                    style: TextStyle(
-                      fontSize: size * 0.4,
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
+                  color: color,
                 ),
                 if (muted)
                   Positioned(

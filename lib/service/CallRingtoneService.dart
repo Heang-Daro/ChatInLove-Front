@@ -1,5 +1,6 @@
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
+import 'NotificationService.dart';
 
 /// Plays ringtone, outgoing ringback, and short call-state cues.
 ///
@@ -22,13 +23,21 @@ class CallRingtoneService {
 
   /// Play an outgoing ringback tone (caller hears this while ringing).
   static Future<void> playRingback() async {
+    if (!await NotificationService.isCallSoundEnabled()) return;
     await _playLoop('sounds/ringback.wav');
+  }
+
+  /// Play a short "tuut.. tuut.." tone while calling an offline/connecting user.
+  static Future<void> playCalling() async {
+    if (!await NotificationService.isCallSoundEnabled()) return;
+    await _playLoop('sounds/call_calling.wav');
   }
 
   // ── Callee ringtone (looping while incoming call rings) ───────────────────
 
   /// Play an incoming ringtone (callee hears this when a call arrives).
   static Future<void> playRingtone() async {
+    if (!await NotificationService.isCallSoundEnabled()) return;
     await _playLoop('sounds/ringtone.mp3');
   }
 

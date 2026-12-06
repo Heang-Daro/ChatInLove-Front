@@ -26,7 +26,7 @@ const _videoConstraints = {
 /// Only members who have explicitly joined are tracked here.
 class GroupParticipant {
   final String userId;
-  final String username;
+  String username;
   RTCPeerConnection? pc;
   MediaStream? remoteStream;
   final RTCVideoRenderer renderer;
@@ -56,6 +56,7 @@ class GroupParticipant {
 class GroupCallSignalingService {
   final StompService stomp;
   final String localUserId;
+  final String localUsername;
   final String conversationId;
 
   bool video;
@@ -65,12 +66,13 @@ class GroupCallSignalingService {
   GroupCallSignalingService({
     required this.stomp,
     required this.localUserId,
+    this.localUsername = '',
     required this.conversationId,
     required this.video,
     this.memberUserIds = const [],
     this.callSessionId,
     IceServersProvider? iceServersProvider,
-  })  : iceServersProvider = iceServersProvider ?? IceServersProvider() {
+  }) : iceServersProvider = iceServersProvider ?? IceServersProvider() {
     // The backend creates a real group-call session id (different from the
     // conversation id). Use it when the caller/joiner already received it;
     // otherwise keep the conversation id until GROUP_CALL_STARTED arrives.
@@ -296,6 +298,7 @@ class GroupCallSignalingService {
     stomp.sendSignal(p.userId, {
       'type': 'CALL_RENEGOTIATE',
       'fromUserId': localUserId,
+      'senderUsername': _usernameOf(localUserId),
       'conversationId': conversationId,
       'callSessionId': _callSessionId,
       'callId': _callSessionId,
@@ -537,7 +540,7 @@ class GroupCallSignalingService {
 
   void _handleOffer(String from, Map<String, dynamic> msg) async {
     debugPrint('[GroupCall] received CALL_OFFER from $from');
-    final username = msg['senderUsername']?.toString() ?? from;
+    final username = (msg['senderUsername'] ?? msg['joinerUsername'])?.toString() ?? from;
     final p = await _getOrCreateParticipant(from, username);
     final pc = p.pc!;
     if (msg['videoOn'] is bool) p.videoOn = msg['videoOn'] as bool;
@@ -595,6 +598,7 @@ class GroupCallSignalingService {
     stomp.sendSignal(from, {
       'type': replyType,
       'fromUserId': localUserId,
+      'senderUsername': _usernameOf(localUserId),
       'conversationId': conversationId,
       'callSessionId': _callSessionId,
       'callId': _callSessionId,
@@ -666,8 +670,15 @@ class GroupCallSignalingService {
   Future<GroupParticipant> _getOrCreateParticipant(
       String userId, String username) async {
     final existing = _activeParticipants[userId];
-    if (existing != null && existing.pc != null) {
-      return existing;
+    if (existing != null) {
+      if (username.isNotEmpty &&
+          username != userId &&
+          (existing.username.isEmpty || existing.username == userId)) {
+        existing.username = username;
+      }
+      if (existing.pc != null) {
+        return existing;
+      }
     }
     final inFlight = _creatingParticipants[userId];
     if (inFlight != null) {
@@ -787,7 +798,10 @@ class GroupCallSignalingService {
     });
   }
 
-  String _usernameOf(String userId) => userId;
+  String _usernameOf(String userId) =>
+      userId == localUserId && localUsername.isNotEmpty
+          ? localUsername
+          : userId;
 
   void toggleMute(bool muted) =>
       _localStream?.getAudioTracks().forEach((t) => t.enabled = !muted);

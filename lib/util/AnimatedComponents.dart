@@ -279,8 +279,15 @@ class ConversationListSkeleton extends StatelessWidget {
 /// ----------------------------------------------------------------------------
 class TypingIndicator extends StatefulWidget {
   final String? username;
+  final String? avatarUrl;
+  final bool isGroup;
 
-  const TypingIndicator({super.key, this.username});
+  const TypingIndicator({
+    super.key,
+    this.username,
+    this.avatarUrl,
+    this.isGroup = false,
+  });
 
   @override
   State<TypingIndicator> createState() => _TypingIndicatorState();
@@ -307,38 +314,57 @@ class _TypingIndicatorState extends State<TypingIndicator>
 
   @override
   Widget build(BuildContext context) {
-    final displayText = widget.username != null && widget.username!.isNotEmpty
-        ? "${widget.username} is typing"
-        : "Someone is typing";
+    final name = widget.username?.trim() ?? '';
+    final initial = name.isNotEmpty ? name[0].toUpperCase() : '?';
+    final url = widget.avatarUrl?.trim() ?? '';
+
+    final fallbackAvatar = Text(
+      initial,
+      style: const TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.bold,
+        color: Colors.white,
+      ),
+    );
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       child: Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
+          if (widget.isGroup) ...[
+            CircleAvatar(
+              radius: 13,
+              backgroundColor: Colors.pinkAccent.shade200,
+              child: url.isNotEmpty
+                  ? ClipOval(
+                      child: Image.network(
+                        url,
+                        width: 26,
+                        height: 26,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => fallbackAvatar,
+                      ),
+                    )
+                  : fallbackAvatar,
+            ),
+            const SizedBox(width: 8),
+          ],
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
               color: Colors.pink.shade50,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.pinkAccent.withValues(alpha: 0.3)),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Colors.pinkAccent.withValues(alpha: 0.25)),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  displayText,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: Colors.pinkAccent,
-                  ),
-                ),
-                const SizedBox(width: 8),
                 _buildDot(0),
-                const SizedBox(width: 4),
+                const SizedBox(width: 5),
                 _buildDot(0.2),
-                const SizedBox(width: 4),
+                const SizedBox(width: 5),
                 _buildDot(0.4),
               ],
             ),

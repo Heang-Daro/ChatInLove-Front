@@ -118,6 +118,8 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
     if (isGroup) {
       return const Text(
         "Tap for group info & members",
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: TextStyle(fontSize: 11, color: Colors.white70),
       );
     }
@@ -168,6 +170,26 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
             ? currentConvo!.name!
             : chatName;
 
+        final activeGroupCall = isGroup
+            ? convoProvider.activeGroupCalls.values
+                .where((c) => c.conversationId == conversationId)
+                .firstOrNull
+            : null;
+
+        String? profileImageUrl;
+        if (!isGroup &&
+            currentConvo != null &&
+            authProvider.currentUserId != null) {
+          final currentUserId = authProvider.currentUserId!.trim();
+          final other = currentConvo.members
+              .where((m) => m.userId.trim() != currentUserId && m.leftAt == null)
+              .firstOrNull;
+          final url = other?.profileImageUrl?.trim();
+          if (url != null && url.isNotEmpty) {
+            profileImageUrl = url;
+          }
+        }
+
         return ListenableBuilder(
           listenable: PresenceService(),
           builder: (context, _) {
@@ -183,7 +205,21 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
                       CircleAvatar(
                         backgroundColor: Colors.white,
                         radius: 18,
-                        child: Icon(avatar, color: Colors.pinkAccent, size: 20),
+                        child: profileImageUrl != null
+                            ? ClipOval(
+                                child: Image.network(
+                                  profileImageUrl,
+                                  width: 36,
+                                  height: 36,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Icon(
+                                    avatar,
+                                    color: Colors.pinkAccent,
+                                    size: 20,
+                                  ),
+                                ),
+                              )
+                            : Icon(avatar, color: Colors.pinkAccent, size: 20),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
@@ -205,21 +241,54 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
                 ),
               ),
               actions: [
-                IconButton(
-                  tooltip: 'Edit Title',
-                  icon: const Icon(Icons.edit_note_rounded, color: Colors.white),
-                  onPressed: () => _showRenameDialog(context, displayTitle),
-                ),
-                IconButton(
-                  tooltip: isGroup ? 'Group voice call' : 'Voice call',
-                  icon: const Icon(Icons.call, color: Colors.white),
-                  onPressed: () => _startCall(context, video: false),
-                ),
-                IconButton(
-                  tooltip: isGroup ? 'Group video call' : 'Video call',
-                  icon: const Icon(Icons.videocam_outlined, color: Colors.white),
-                  onPressed: () => _startCall(context, video: true),
-                ),
+                if (activeGroupCall != null)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Center(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF15803D),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                        ),
+                        onPressed: () => _startCall(
+                          context,
+                          video: activeGroupCall.isVideo,
+                        ),
+                        icon: Icon(
+                          activeGroupCall.isVideo
+                              ? Icons.videocam_rounded
+                              : Icons.call_rounded,
+                          size: 16,
+                        ),
+                        label: const Text(
+                          'Join',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                else ...[
+                  IconButton(
+                    tooltip: isGroup ? 'Group voice call' : 'Voice call',
+                    icon: const Icon(Icons.call, color: Colors.white),
+                    onPressed: () => _startCall(context, video: false),
+                  ),
+                  IconButton(
+                    tooltip: isGroup ? 'Group video call' : 'Video call',
+                    icon: const Icon(Icons.videocam_outlined, color: Colors.white),
+                    onPressed: () => _startCall(context, video: true),
+                  ),
+                ],
                 const SizedBox(width: 4),
               ],
             );
@@ -240,6 +309,28 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
     if (conv == null) return;
 
     if (isGroup) {
+      final activeCall = convos.activeGroupCalls.values
+          .where((c) => c.conversationId == conversationId)
+          .firstOrNull;
+
+      if (activeCall != null) {
+        final callerMember = conv.members
+            .where((m) => m.userId == activeCall.callerUserId)
+            .firstOrNull;
+
+        CallOverlayController.showGroupCall(
+          context: context,
+          conversationId: conversationId,
+          groupName: conv.name?.isNotEmpty == true ? conv.name! : chatName,
+          isVideo: video,
+          localUserId: currentUserId,
+          callerUserId: activeCall.callerUserId,
+          callerUsername: callerMember?.username ?? activeCall.callerUserId,
+          callSessionId: activeCall.callSessionId,
+        );
+        return;
+      }
+
       final memberUserIds = conv.members
           .where((m) => m.userId != currentUserId && m.leftAt == null)
           .map((m) => m.userId)
@@ -248,7 +339,7 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
       CallOverlayController.showGroupCall(
         context: context,
         conversationId: conversationId,
-        groupName: chatName,
+        groupName: conv.name?.isNotEmpty == true ? conv.name! : chatName,
         isVideo: video,
         localUserId: currentUserId,
         memberUserIds: memberUserIds,

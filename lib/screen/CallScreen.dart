@@ -16,6 +16,7 @@ import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/CallSignalingService.dart';
+import 'package:love_in_chat/service/PresenceService.dart';
 import 'package:love_in_chat/service/SystemPipService.dart';
 import 'HomeScreen.dart';
 
@@ -73,6 +74,9 @@ class _CallScreenState extends State<CallScreen> {
   StreamSubscription? _endedSub;
   StreamSubscription? _busySub;
   StreamSubscription? _lifecycleSub;
+  StreamSubscription? _calleeRingingSub;
+  StreamSubscription? _calleeOfflineSub;
+  bool _calleeRingingConfirmed = false;
 
   AuthProvider? _auth;
   ConversationProvider? _convos;
@@ -104,7 +108,11 @@ class _CallScreenState extends State<CallScreen> {
   bool get _hasRemoteVideo {
     if (!_connected) return false;
     final remoteTracks = _remoteRenderer.srcObject?.getVideoTracks() ?? [];
-    return remoteTracks.isNotEmpty && remoteTracks.any((t) => t.enabled);
+    if (remoteTracks.isEmpty) return false;
+    final hasActiveTrack =
+        remoteTracks.any((t) => t.enabled && !(t.muted ?? false));
+    if (!hasActiveTrack) return false;
+    return _remoteRenderer.value.width > 0 && _remoteRenderer.value.height > 0;
   }
 
   bool get _hasLocalVideo =>
@@ -136,7 +144,12 @@ class _CallScreenState extends State<CallScreen> {
       return 'Reconnecting…';
     }
     if (_connected) return _durationLabel;
-    return _isCaller && _ringing ? 'Ringing…' : 'Connecting…';
+    if (_isCaller && _ringing) {
+      final isOnline =
+          _calleeRingingConfirmed || PresenceService().isOnline(widget.remoteUserId);
+      return isOnline ? 'Ringing…' : 'Calling…';
+    }
+    return 'Connecting…';
   }
 
   Future<void> _sendCallMessage(String outcome) async {
@@ -240,6 +253,7 @@ class _CallScreenState extends State<CallScreen> {
 
     await _localRenderer.initialize();
     await _remoteRenderer.initialize();
+    _remoteRenderer.addListener(_onRemoteRendererChanged);
     if (!mounted) return;
 
     final sig = widget.signalingService;
@@ -264,7 +278,6 @@ class _CallScreenState extends State<CallScreen> {
         await _sendCallMessage(_durationLabel);
         _leave();
       } else {
-        await CallRingtoneService.playBusy();
         if (mounted) {
           setState(() {
             _ringing = false;
@@ -274,6 +287,11 @@ class _CallScreenState extends State<CallScreen> {
                     ? 'Line busy'
                     : 'No answer';
           });
+        }
+        if (type == SignalType.callReject || type == SignalType.callBusy) {
+          await CallRingtoneService.playBusy();
+        } else {
+          await CallRingtoneService.playCallEnded();
         }
         await _sendCallMessage(
           type == SignalType.callReject ? 'REJECTED' : 'MISSED',
@@ -298,6 +316,32 @@ class _CallScreenState extends State<CallScreen> {
       _leave();
     });
 
+    _calleeRingingConfirmed = PresenceService().isOnline(widget.remoteUserId);
+    PresenceService().addListener(_onPresenceChanged);
+
+    _calleeRingingSub = sig.onCalleeRinging.stream.listen((_) {
+      if (!mounted || _calleeRingingConfirmed) return;
+      setState(() => _calleeRingingConfirmed = true);
+      if (_isCaller && _ringing && !_connected && !_leaving) {
+        unawaited(CallRingtoneService.playRingback());
+      }
+    });
+
+    _calleeOfflineSub = sig.onCalleeOffline.stream.listen((reason) async {
+      if (_leaving) return;
+      _ringTimer?.cancel();
+      await CallRingtoneService.playCallEnded();
+      if (mounted) {
+        setState(() {
+          _ringing = false;
+          _statusOverride = reason.isNotEmpty ? reason : 'User is offline';
+        });
+      }
+      await _sendCallMessage('MISSED');
+      await Future.delayed(const Duration(milliseconds: 1400));
+      _leave();
+    });
+
     if (sig.latestLocalStream != null) {
       _localRenderer.srcObject = sig.latestLocalStream;
     }
@@ -314,7 +358,11 @@ class _CallScreenState extends State<CallScreen> {
 
     try {
       if (_isCaller) {
-        await CallRingtoneService.playRingback();
+        if (_calleeRingingConfirmed) {
+          await CallRingtoneService.playRingback();
+        } else {
+          await CallRingtoneService.playCalling();
+        }
         _ringTimer = Timer(_ringTimeout, _onRingTimeout);
 
         await sig.startCall(
@@ -519,8 +567,28 @@ class _CallScreenState extends State<CallScreen> {
     widget.signalingService.switchCamera();
   }
 
+  void _onPresenceChanged() {
+    if (!mounted) return;
+    if (PresenceService().isOnline(widget.remoteUserId) &&
+        !_calleeRingingConfirmed) {
+      setState(() => _calleeRingingConfirmed = true);
+      if (_isCaller && _ringing && !_connected && !_leaving) {
+        unawaited(CallRingtoneService.playRingback());
+        unawaited(widget.signalingService.resendOfferForOnlineCallee());
+      }
+    }
+  }
+
+  void _onRemoteRendererChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    _remoteRenderer.removeListener(_onRemoteRendererChanged);
+    PresenceService().removeListener(_onPresenceChanged);
+    _calleeRingingSub?.cancel();
+    _calleeOfflineSub?.cancel();
     _timer?.cancel();
     _ringTimer?.cancel();
     _hideTimer?.cancel();
@@ -543,6 +611,33 @@ class _CallScreenState extends State<CallScreen> {
 
   // ── Build ────────────────────────────────────────────────────────────────
 
+  String? get _remoteAvatarUrl {
+    final offerAvatar = widget.incomingOffer?['avatar']?.toString();
+    if (offerAvatar != null && offerAvatar.trim().isNotEmpty) {
+      return offerAvatar.trim();
+    }
+    final convos = _convos?.conversations;
+    if (convos != null) {
+      final currentConv =
+          convos.where((c) => c.id == widget.conversationId).firstOrNull;
+      final member = currentConv?.members
+          .where((m) => m.userId == widget.remoteUserId)
+          .firstOrNull;
+      if (member?.profileImageUrl != null &&
+          member!.profileImageUrl!.isNotEmpty) {
+        return member.profileImageUrl;
+      }
+      for (final c in convos) {
+        final m =
+            c.members.where((m) => m.userId == widget.remoteUserId).firstOrNull;
+        if (m?.profileImageUrl != null && m!.profileImageUrl!.isNotEmpty) {
+          return m.profileImageUrl;
+        }
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     // Handles native Android System PiP (when app goes to Home Screen)
@@ -550,6 +645,7 @@ class _CallScreenState extends State<CallScreen> {
       floating: _floating,
       childWhenEnabled: _SmallCallCard(
         remoteName: widget.remoteName,
+        remoteAvatarUrl: _remoteAvatarUrl,
         muted: _muted,
         hasRemoteVideo: _hasRemoteVideo && _remoteRenderer.srcObject != null,
         remoteRenderer: _remoteRenderer,
@@ -566,6 +662,7 @@ class _CallScreenState extends State<CallScreen> {
     if (_minimized) {
       return _DraggableSmallCallBubble(
         remoteName: widget.remoteName,
+        remoteAvatarUrl: _remoteAvatarUrl,
         muted: _muted,
         hasRemoteVideo: _hasRemoteVideo && _remoteRenderer.srcObject != null,
         remoteRenderer: _remoteRenderer,
@@ -682,22 +779,53 @@ class _CallScreenState extends State<CallScreen> {
     );
   }
 
+  RTCVideoViewObjectFit _smartVideoFit(
+    BuildContext context,
+    RTCVideoRenderer renderer,
+  ) {
+    final size = MediaQuery.sizeOf(context);
+    if (size.shortestSide >= 600 || size.width > size.height) {
+      return RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
+    }
+    final vw = renderer.value.width;
+    final vh = renderer.value.height;
+    if (vw > 0 && vh > 0) {
+      final isVideoLandscape = vw > vh;
+      final isScreenLandscape = size.width > size.height;
+      if (isVideoLandscape != isScreenLandscape) {
+        return RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
+      }
+    }
+    return RTCVideoViewObjectFit.RTCVideoViewObjectFitCover;
+  }
+
   Widget _buildStage(double topInset, double bottomInset) {
     if (_hasActiveVideo) {
       return _PipStage(
         topInset: topInset,
         bottomInset: bottomInset,
-        remote: RTCVideoView(
-          _remoteRenderer,
-          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-        ),
+        remote: _hasRemoteVideo
+            ? Container(
+                color: _C.bg,
+                child: RTCVideoView(
+                  _remoteRenderer,
+                  objectFit: _smartVideoFit(context, _remoteRenderer),
+                ),
+              )
+            : _RemoteCameraOffPlaceholder(
+                name: widget.remoteName,
+                avatarUrl: _remoteAvatarUrl,
+              ),
         local: _cameraOff
             ? const _CameraOffPlaceholder()
-            : RTCVideoView(
-          _localRenderer,
-          mirror: true,
-          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-        ),
+            : Container(
+                color: _C.bg,
+                child: RTCVideoView(
+                  _localRenderer,
+                  mirror: true,
+                  objectFit: _smartVideoFit(context, _localRenderer),
+                ),
+              ),
       );
     }
 
@@ -707,10 +835,13 @@ class _CallScreenState extends State<CallScreen> {
       fit: StackFit.expand,
       children: [
         if (showPreview) ...[
-          RTCVideoView(
-            _localRenderer,
-            mirror: true,
-            objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+          Container(
+            color: _C.bg,
+            child: RTCVideoView(
+              _localRenderer,
+              mirror: true,
+              objectFit: _smartVideoFit(context, _localRenderer),
+            ),
           ),
           Container(color: Colors.black.withValues(alpha: 0.55)),
         ],
@@ -719,6 +850,7 @@ class _CallScreenState extends State<CallScreen> {
             padding: const EdgeInsets.only(bottom: 110),
             child: _CallerInfo(
               name: widget.remoteName,
+              avatarUrl: _remoteAvatarUrl,
               status: _statusLabel,
               connected: _connected,
               waiting: !_connected,
@@ -737,6 +869,7 @@ class _CallScreenState extends State<CallScreen> {
 
 class _SmallCallCard extends StatelessWidget {
   final String remoteName;
+  final String? remoteAvatarUrl;
   final bool muted;
   final bool hasRemoteVideo;
   final RTCVideoRenderer remoteRenderer;
@@ -748,6 +881,7 @@ class _SmallCallCard extends StatelessWidget {
 
   const _SmallCallCard({
     required this.remoteName,
+    this.remoteAvatarUrl,
     required this.muted,
     required this.hasRemoteVideo,
     required this.remoteRenderer,
@@ -786,9 +920,14 @@ class _SmallCallCard extends StatelessWidget {
           children: [
             // 1. Background: Remote Video OR Centered Avatar + Name
             if (hasRemoteVideo)
-              RTCVideoView(
-                remoteRenderer,
-                objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+              Container(
+                color: _C.bg,
+                child: RTCVideoView(
+                  remoteRenderer,
+                  objectFit: MediaQuery.sizeOf(context).shortestSide >= 600
+                      ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+                      : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                ),
               )
             else
               Column(
@@ -798,14 +937,32 @@ class _SmallCallCard extends StatelessWidget {
                   CircleAvatar(
                     radius: 30,
                     backgroundColor: const Color(0xFF569CD6),
-                    child: Text(
-                      initials,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                    child: (remoteAvatarUrl != null &&
+                            remoteAvatarUrl!.trim().isNotEmpty)
+                        ? ClipOval(
+                            child: Image.network(
+                              remoteAvatarUrl!.trim(),
+                              width: 60,
+                              height: 60,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Text(
+                                initials,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          )
+                        : Text(
+                            initials,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                   ),
                   const SizedBox(height: 12),
                   Padding(
@@ -907,6 +1064,7 @@ class _SmallCallCard extends StatelessWidget {
 
 class _DraggableSmallCallBubble extends StatefulWidget {
   final String remoteName;
+  final String? remoteAvatarUrl;
   final bool muted;
   final bool hasRemoteVideo;
   final RTCVideoRenderer remoteRenderer;
@@ -918,6 +1076,7 @@ class _DraggableSmallCallBubble extends StatefulWidget {
 
   const _DraggableSmallCallBubble({
     required this.remoteName,
+    this.remoteAvatarUrl,
     required this.muted,
     required this.hasRemoteVideo,
     required this.remoteRenderer,
@@ -971,6 +1130,7 @@ class _DraggableSmallCallBubbleState extends State<_DraggableSmallCallBubble> {
                 height: h,
                 child: _SmallCallCard(
                   remoteName: widget.remoteName,
+                  remoteAvatarUrl: widget.remoteAvatarUrl,
                   muted: widget.muted,
                   hasRemoteVideo: widget.hasRemoteVideo,
                   remoteRenderer: widget.remoteRenderer,
@@ -1079,6 +1239,7 @@ class _PulseDotState extends State<_PulseDot>
 
 class _CallerInfo extends StatelessWidget {
   final String name;
+  final String? avatarUrl;
   final String status;
   final bool connected;
   final bool waiting;
@@ -1086,6 +1247,7 @@ class _CallerInfo extends StatelessWidget {
 
   const _CallerInfo({
     required this.name,
+    this.avatarUrl,
     required this.status,
     required this.connected,
     required this.waiting,
@@ -1098,7 +1260,12 @@ class _CallerInfo extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _RippleAvatar(name: name, rippling: waiting, size: 132),
+          _RippleAvatar(
+            name: name,
+            avatarUrl: avatarUrl,
+            rippling: waiting,
+            size: 132,
+          ),
           const SizedBox(height: 24),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -1172,11 +1339,13 @@ class _CallerInfo extends StatelessWidget {
 
 class _RippleAvatar extends StatefulWidget {
   final String name;
+  final String? avatarUrl;
   final bool rippling;
   final double size;
 
   const _RippleAvatar({
     required this.name,
+    this.avatarUrl,
     required this.rippling,
     required this.size,
   });
@@ -1241,14 +1410,32 @@ class _RippleAvatarState extends State<_RippleAvatar>
               CircleAvatar(
                 radius: size / 2,
                 backgroundColor: _C.brand,
-                child: Text(
-                  _initials(widget.name),
-                  style: TextStyle(
-                    fontSize: size * 0.36,
-                    color: Colors.white,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                child: (widget.avatarUrl != null &&
+                        widget.avatarUrl!.trim().isNotEmpty)
+                    ? ClipOval(
+                        child: Image.network(
+                          widget.avatarUrl!.trim(),
+                          width: size,
+                          height: size,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Text(
+                            _initials(widget.name),
+                            style: TextStyle(
+                              fontSize: size * 0.36,
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      )
+                    : Text(
+                        _initials(widget.name),
+                        style: TextStyle(
+                          fontSize: size * 0.36,
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
               ),
             ],
           );
@@ -1396,6 +1583,81 @@ class _CameraOffPlaceholder extends StatelessWidget {
       alignment: Alignment.center,
       child: const Icon(Icons.videocam_off_rounded,
           color: Colors.white54, size: 28),
+    );
+  }
+}
+
+class _RemoteCameraOffPlaceholder extends StatelessWidget {
+  final String name;
+  final String? avatarUrl;
+
+  const _RemoteCameraOffPlaceholder({
+    required this.name,
+    this.avatarUrl,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final url = avatarUrl?.trim() ?? '';
+    final initial = _initials(name);
+
+    return LayoutBuilder(
+      builder: (context, c) {
+        final compact = c.maxWidth < 180;
+        final radius = compact ? 24.0 : 48.0;
+        final fallback = Text(
+          initial,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: radius * 0.72,
+            fontWeight: FontWeight.w600,
+          ),
+        );
+
+        return Container(
+          color: _C.surface,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircleAvatar(
+                radius: radius,
+                backgroundColor: _C.brand,
+                child: url.isNotEmpty
+                    ? ClipOval(
+                        child: Image.network(
+                          url,
+                          width: radius * 2,
+                          height: radius * 2,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => fallback,
+                        ),
+                      )
+                    : fallback,
+              ),
+              if (!compact) ...[
+                const SizedBox(height: 12),
+                Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Camera off',
+                  style: TextStyle(color: Colors.white60, fontSize: 13),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -1564,10 +1826,18 @@ class _ControlBar extends StatelessWidget {
     ];
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: buttons,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: LayoutBuilder(
+        builder: (context, constraints) => FittedBox(
+          fit: BoxFit.scaleDown,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: constraints.maxWidth),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: buttons,
+            ),
+          ),
+        ),
       ),
     );
   }

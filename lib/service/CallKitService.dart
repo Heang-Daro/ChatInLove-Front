@@ -50,6 +50,11 @@ class CallKitService {
   /// declined, timed out, or ended so providers can clear in-progress state.
   static VoidCallback? onCallDismissed;
 
+  /// Broadcasts the dismissed/declined session or conversation id so any open
+  /// in-app IncomingCallScreen / IncomingGroupCallScreen closes immediately.
+  static final StreamController<String> onCallDismissedStream =
+      StreamController<String>.broadcast();
+
   /// True while WE are ending the CallKit UI (after accept/decline), so the
   /// resulting actionCallEnded event doesn't tear down the real call.
   static bool _suppressEnded = false;
@@ -315,6 +320,9 @@ class CallKitService {
           _acceptedSessions.clear();
           await CallRingtoneService.stop();
           onCallDismissed?.call();
+          if (!onCallDismissedStream.isClosed) {
+            onCallDismissedStream.add(_sessionIdOf(extra));
+          }
           break;
         case Event.actionCallEnded:
           _handledCallIds.clear();
@@ -325,6 +333,9 @@ class CallKitService {
           _acceptedSessions.clear();
           await CallRingtoneService.stop();
           onCallDismissed?.call();
+          if (!onCallDismissedStream.isClosed) {
+            onCallDismissedStream.add(_sessionIdOf(extra));
+          }
           break;
         default:
           break;
@@ -527,6 +538,9 @@ class CallKitService {
     await CallRingtoneService.stop();
     await _endCallKitUiSilently();
     onCallDismissed?.call();
+    if (!onCallDismissedStream.isClosed) {
+      onCallDismissedStream.add(sessionId);
+    }
 
     if (_isGroupCall(normalizedExtra)) {
       try {

@@ -92,8 +92,12 @@ class CallRegistry {
       return (entry: fallbackEntry, isNewScreenNeeded: true);
     }
 
-    final existing = _entries[sessionId];
+    final existing = _entries[sessionId] ?? _findDuplicateEntry(payload);
     if (existing != null) {
+      // The same call may arrive under a different id (conversationId vs the
+      // real server session id, or a ring-retry): alias it so later signals
+      // for either id map to this single entry instead of opening a 2nd screen.
+      _entries.putIfAbsent(sessionId, () => existing);
       // Merge payload fields
       payload.forEach((key, value) {
         if (value != null && value.toString().isNotEmpty) {
@@ -145,6 +149,24 @@ class CallRegistry {
 
   CallRegistryEntry? get(String sessionId) => _entries[sessionId];
 
+  /// Finds an already-registered ringing call from the same caller in the same
+  /// conversation (1-to-1 or group), regardless of which session id it carries.
+  CallRegistryEntry? _findDuplicateEntry(Map<String, dynamic> payload) {
+    final convId = payload['conversationId']?.toString() ?? '';
+    final fromId =
+        (payload['fromUserId'] ?? payload['callerUserId'])?.toString() ?? '';
+    if (convId.isEmpty || fromId.isEmpty) return null;
+    for (final e in _entries.values) {
+      if (e.conversationId == convId &&
+          e.fromUserId == fromId &&
+          !e.isAccepted &&
+          !e.isRejected) {
+        return e;
+      }
+    }
+    return null;
+  }
+
   bool markAccepted(String sessionId) {
     final entry = _entries[sessionId];
     if (entry != null) {
@@ -165,8 +187,11 @@ class CallRegistry {
   }
 
   void remove(String sessionId) {
-    if (sessionId.isNotEmpty) {
-      _entries.remove(sessionId);
+    if (sessionId.isEmpty) return;
+    final entry = _entries.remove(sessionId);
+    if (entry != null) {
+      // Drop every alias that points to the same call.
+      _entries.removeWhere((_, v) => identical(v, entry));
     }
   }
 

@@ -171,11 +171,13 @@ class ActiveGroupCallInfo {
   final String conversationId;
   final String callerUserId;
   final int participantCount;
+  final bool isVideo;
 
   const ActiveGroupCallInfo({
     required this.callSessionId,
     required this.conversationId,
     required this.callerUserId,
     required this.participantCount,
+    this.isVideo = false,
   });
 }

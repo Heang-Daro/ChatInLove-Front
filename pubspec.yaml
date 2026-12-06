@@ -97,6 +97,7 @@ flutter:
   assets:
     - assets/sounds/ringtone.mp3
     - assets/sounds/ringback.wav
+    - assets/sounds/call_calling.wav
     - assets/sounds/call_connected.wav
     - assets/sounds/call_busy.wav
     - assets/sounds/call_ended.wav
@@ -133,19 +134,19 @@ flutter:
   # see https://flutter.dev/to/font-from-package
 
 flutter_launcher_icons:
-  image_path: android/app/src/main/res/drawable/app_icon.png
+  image_path: assets/icon/app_icon.png
   ios: true
   remove_alpha_ios: true
   android: false
   web:
     generate: true
-    image_path: android/app/src/main/res/drawable/app_icon.png
+    image_path: assets/icon/app_icon.png
     background_color: "#FFFFFF"
     theme_color: "#FFFFFF"
   macos:
     generate: true
-    image_path: android/app/src/main/res/drawable/app_icon.png
+    image_path: assets/icon/app_icon.png
   windows:
     generate: true
-    image_path: android/app/src/main/res/drawable/app_icon.png
+    image_path: assets/icon/app_icon.png
     icon_size: 256

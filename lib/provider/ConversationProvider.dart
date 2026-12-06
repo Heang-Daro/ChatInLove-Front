@@ -97,8 +97,11 @@ class ConversationProvider extends ChangeNotifier {
 
   // ---- Typing state ----
   String? _activeTypingUser;
+  String? _activeTypingUserId;
   Timer? _typingTimer;
+  String? get activeConversationId => _activeConversationId;
   String? get activeTypingUser => _activeTypingUser;
+  String? get activeTypingUserId => _activeTypingUserId;
 
   // ---- User Search state ----
   List<UserResponse> _searchResults = [];
@@ -424,6 +427,7 @@ class ConversationProvider extends ChangeNotifier {
     });
 
     _stompService.subscribeToTyping(conversationId, (typingData) {
+      if (_activeConversationId != conversationId) return;
       final username = typingData['username'];
       final isTyping = typingData['isTyping'] ?? false;
       final userId = typingData['userId'];
@@ -439,12 +443,15 @@ class ConversationProvider extends ChangeNotifier {
           username != null &&
           username.toString().isNotEmpty) {
         _activeTypingUser = username.toString();
+        _activeTypingUserId = userId?.toString();
         _typingTimer = Timer(const Duration(seconds: 4), () {
           _activeTypingUser = null;
+          _activeTypingUserId = null;
           notifyListeners();
         });
       } else {
         _activeTypingUser = null;
+        _activeTypingUserId = null;
       }
       notifyListeners();
     });
@@ -771,6 +778,11 @@ class ConversationProvider extends ChangeNotifier {
     AuthProvider authProvider,
     String conversationId,
   ) async {
+    if (_activeConversationId != conversationId) {
+      _typingTimer?.cancel();
+      _activeTypingUser = null;
+      _activeTypingUserId = null;
+    }
     _activeConversationId = conversationId;
     _messagePage = 0;
     _hasMoreMessages = true;
@@ -1517,6 +1529,8 @@ class ConversationProvider extends ChangeNotifier {
       participantCount = 1;
     }
     final callEnded = signal['callEnded'] == true;
+    final isVideo = signal['callType']?.toString().toUpperCase() == 'VIDEO' ||
+        signal['isVideo'] == true;
     if (sessionId.isEmpty) return;
 
     if (type == 'GROUP_CALL_STARTED') {
@@ -1525,8 +1539,26 @@ class ConversationProvider extends ChangeNotifier {
         conversationId: convId,
         callerUserId: callerId,
         participantCount: participantCount,
+        isVideo: isVideo,
       );
       notifyListeners();
+    } else if (type == 'CALL_ENDED' ||
+        type == 'CALL-ENDED' ||
+        type == 'CANCEL_RINGING') {
+      if (activeGroupCalls.remove(sessionId) != null) {
+        notifyListeners();
+      } else if (convId.isNotEmpty) {
+        final keys = activeGroupCalls.entries
+            .where((e) => e.value.conversationId == convId)
+            .map((e) => e.key)
+            .toList();
+        if (keys.isNotEmpty) {
+          for (final k in keys) {
+            activeGroupCalls.remove(k);
+          }
+          notifyListeners();
+        }
+      }
     } else if (type == 'JOIN_CALL' || type == 'LEAVE_CALL') {
       if (callEnded) {
         activeGroupCalls.remove(sessionId);
@@ -1538,6 +1570,15 @@ class ConversationProvider extends ChangeNotifier {
             conversationId: existing.conversationId,
             callerUserId: existing.callerUserId,
             participantCount: participantCount,
+            isVideo: isVideo || existing.isVideo,
+          );
+        } else if (type == 'JOIN_CALL' && convId.isNotEmpty) {
+          activeGroupCalls[sessionId] = ActiveGroupCallInfo(
+            callSessionId: sessionId,
+            conversationId: convId,
+            callerUserId: callerId,
+            participantCount: participantCount,
+            isVideo: isVideo,
           );
         }
       }

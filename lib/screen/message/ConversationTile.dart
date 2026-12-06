@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
+import 'package:love_in_chat/provider/ConversationProvider.dart';
+import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
+import 'GroupCallMessageCard.dart';
 import '../../util/AnimatedComponents.dart';
 import '../../util/DateTimeHelper.dart';
 import '../ConversationPage.dart';
@@ -19,9 +23,27 @@ class ConversationTile extends StatelessWidget {
     required this.currentUserId,
   });
 
-  String _callLabel(String content) {
+  String _callLabel(BuildContext context, String content) {
     final parts = content.split(':');
     final kind = parts.isNotEmpty ? parts[0].toUpperCase() : 'AUDIO';
+    if (kind == 'GROUP_CALL') {
+      final sessionId = parts.length > 1 ? parts[1] : '';
+      final callType = parts.length > 2 ? parts[2].toUpperCase() : 'AUDIO';
+      final isVideo = callType == 'VIDEO';
+      bool isActive = false;
+      try {
+        isActive = context
+            .select<ConversationProvider, bool>(
+              (p) =>
+                  p.activeGroupCalls.containsKey(sessionId) ||
+                  p.activeGroupCalls.values
+                      .any((c) => c.conversationId == chat.id),
+            );
+      } catch (_) {}
+      final base = isVideo ? 'Group video call' : 'Group voice call';
+      return isActive ? '$base · Ongoing' : base;
+    }
+
     final rest = parts.length > 1 ? parts.sublist(1).join(':') : '';
     final isVideo = kind == 'VIDEO';
     switch (rest) {
@@ -37,6 +59,11 @@ class ConversationTile extends StatelessWidget {
   }
 
   IconData _callIcon(String content) {
+    final parts = content.split(':');
+    if (parts.isNotEmpty && parts[0].toUpperCase() == 'GROUP_CALL') {
+      final isVideo = parts.length > 2 && parts[2].toUpperCase() == 'VIDEO';
+      return isVideo ? Icons.videocam_rounded : Icons.call_rounded;
+    }
     final rest = content.contains(':')
         ? content.split(':').sublist(1).join(':')
         : '';
@@ -50,12 +77,43 @@ class ConversationTile extends StatelessWidget {
   Widget _buildAvatar(
     BuildContext context,
     bool isGroup,
-    String currentUserId,
-  ) {
+    String currentUserId, {
+    ActiveGroupCallInfo? activeGroupCall,
+  }) {
     if (isGroup) {
-      return const CircleAvatar(
+      const groupAvatar = CircleAvatar(
         backgroundColor: Colors.pinkAccent,
         child: Icon(Icons.group, color: Colors.white),
+      );
+      if (activeGroupCall == null) return groupAvatar;
+      return Stack(
+        clipBehavior: Clip.none,
+        children: [
+          groupAvatar,
+          Positioned(
+            right: -2,
+            bottom: -2,
+            child: Container(
+              width: 18,
+              height: 18,
+              decoration: BoxDecoration(
+                color: const Color(0xFF16A34A),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  width: 2,
+                ),
+              ),
+              child: Icon(
+                activeGroupCall.isVideo
+                    ? Icons.videocam_rounded
+                    : Icons.call_rounded,
+                color: Colors.white,
+                size: 10,
+              ),
+            ),
+          ),
+        ],
       );
     }
 
@@ -138,7 +196,7 @@ class ConversationTile extends StatelessWidget {
     }
   }
 
-  String _getMessageLabel(MessageResponse lastMsg) {
+  String _getMessageLabel(BuildContext context, MessageResponse lastMsg) {
     switch (lastMsg.type) {
       case MessageType.IMAGE:
         return "Image";
@@ -149,7 +207,7 @@ class ConversationTile extends StatelessWidget {
       case MessageType.FILE:
         return "Document";
       case MessageType.CALL:
-        return _callLabel(lastMsg.content);
+        return _callLabel(context, lastMsg.content);
       case MessageType.SYSTEM:
         return lastMsg.content;
       case MessageType.TEXT:
@@ -197,7 +255,7 @@ class ConversationTile extends StatelessWidget {
     final IconData? iconData = lastMsg.type == MessageType.CALL
         ? _callIcon(lastMsg.content)
         : _getMessageIcon(lastMsg.type);
-    final String label = _getMessageLabel(lastMsg);
+    final String label = _getMessageLabel(context, lastMsg);
 
     return Row(
       children: [
@@ -259,6 +317,18 @@ class ConversationTile extends StatelessWidget {
     final bool isMyMessage =
         lastMsg != null && lastMsg.senderId == currentUserId;
 
+    ActiveGroupCallInfo? activeGroupCall;
+    if (isGroup) {
+      try {
+        activeGroupCall =
+            context.select<ConversationProvider, ActiveGroupCallInfo?>(
+          (p) => p.activeGroupCalls.values
+              .where((c) => c.conversationId == chat.id)
+              .firstOrNull,
+        );
+      } catch (_) {}
+    }
+
     return ListenableBuilder(
       listenable: PresenceService(),
       builder: (context, child) {
@@ -283,7 +353,12 @@ class ConversationTile extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               child: Row(
                 children: [
-                  _buildAvatar(context, isGroup, currentUserId),
+                  _buildAvatar(
+                    context,
+                    isGroup,
+                    currentUserId,
+                    activeGroupCall: activeGroupCall,
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -338,6 +413,64 @@ class ConversationTile extends StatelessWidget {
                                 hasUnreadMessage,
                               ),
                             ),
+                            if (activeGroupCall != null) ...[
+                              const SizedBox(width: 8),
+                              Material(
+                                color: const Color(0xFF16A34A),
+                                borderRadius: BorderRadius.circular(14),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(14),
+                                  onTap: () {
+                                    final callerMember = chat.members
+                                        .where((m) =>
+                                            m.userId ==
+                                            activeGroupCall!.callerUserId)
+                                        .firstOrNull;
+                                    CallOverlayController.showGroupCall(
+                                      context: context,
+                                      conversationId: chat.id,
+                                      groupName: chatName,
+                                      isVideo: activeGroupCall!.isVideo,
+                                      localUserId: currentUserId,
+                                      callerUserId:
+                                          activeGroupCall.callerUserId,
+                                      callerUsername:
+                                          callerMember?.username ??
+                                              activeGroupCall.callerUserId,
+                                      callSessionId:
+                                          activeGroupCall.callSessionId,
+                                    );
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 3,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          activeGroupCall.isVideo
+                                              ? Icons.videocam_rounded
+                                              : Icons.call_rounded,
+                                          color: Colors.white,
+                                          size: 12,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        const Text(
+                                          'Join',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                             if (hasUnreadMessage) ...[
                               const SizedBox(width: 6),
                               Container(

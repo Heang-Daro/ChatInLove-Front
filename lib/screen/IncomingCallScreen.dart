@@ -18,6 +18,7 @@ class _C {
 class IncomingCallScreen extends StatefulWidget {
   final Map<String, dynamic> offer;
   final String callerName;
+  final String? callerAvatarUrl;
   final CallSignalingService signalingService;
   final Stream<void>? cancelStream;
 
@@ -25,6 +26,7 @@ class IncomingCallScreen extends StatefulWidget {
     super.key,
     required this.offer,
     required this.callerName,
+    this.callerAvatarUrl,
     required this.signalingService,
     this.cancelStream,
   });
@@ -36,6 +38,7 @@ class IncomingCallScreen extends StatefulWidget {
 class _IncomingCallScreenState extends State<IncomingCallScreen> {
   bool _handled = false;
   StreamSubscription<void>? _cancelSub;
+  StreamSubscription<String>? _kitDismissSub;
 
   bool get _isVideo =>
       widget.offer['callType']?.toString().toUpperCase() == 'VIDEO';
@@ -59,18 +62,40 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
   void initState() {
     super.initState();
     CallRingtoneService.playRingtone();
+    CallOverlayController.showingNotifier.addListener(_onOverlayShowingChanged);
 
     _cancelSub = widget.cancelStream?.listen((_) {
-      if (_handled || !mounted) return;
-      _handled = true;
-      CallRingtoneService.stop();
-      Navigator.of(context).pop();
+      _dismissFromExternal();
     });
+
+    _kitDismissSub = CallKitService.onCallDismissedStream.stream.listen((sid) {
+      final myConvId = widget.offer['conversationId']?.toString() ?? '';
+      if (sid.isEmpty || sid == _sessionId || (myConvId.isNotEmpty && sid == myConvId)) {
+        _dismissFromExternal();
+      }
+    });
+  }
+
+  void _onOverlayShowingChanged() {
+    if (!mounted || _handled) return;
+    if (CallOverlayController.isShowing) {
+      _dismissFromExternal();
+    }
+  }
+
+  void _dismissFromExternal() {
+    if (_handled || !mounted) return;
+    _handled = true;
+    CallRingtoneService.stop();
+    Navigator.of(context).pop();
   }
 
   @override
   void dispose() {
     _cancelSub?.cancel();
+    _kitDismissSub?.cancel();
+    CallOverlayController.showingNotifier
+        .removeListener(_onOverlayShowingChanged);
     CallRingtoneService.stop();
     super.dispose();
   }
@@ -188,7 +213,12 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          _RippleAvatar(name: name, size: 128),
+                          _RippleAvatar(
+                            name: name,
+                            size: 128,
+                            avatarUrl: widget.callerAvatarUrl ??
+                                widget.offer['avatar']?.toString(),
+                          ),
                           const SizedBox(height: 28),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -252,8 +282,13 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
 class _RippleAvatar extends StatefulWidget {
   final String name;
   final double size;
+  final String? avatarUrl;
 
-  const _RippleAvatar({required this.name, required this.size});
+  const _RippleAvatar({
+    required this.name,
+    required this.size,
+    this.avatarUrl,
+  });
 
   @override
   State<_RippleAvatar> createState() => _RippleAvatarState();
@@ -304,14 +339,32 @@ class _RippleAvatarState extends State<_RippleAvatar>
               CircleAvatar(
                 radius: size / 2,
                 backgroundColor: _C.brand,
-                child: Text(
-                  initial,
-                  style: TextStyle(
-                    fontSize: size * 0.4,
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+                child: (widget.avatarUrl != null &&
+                        widget.avatarUrl!.trim().isNotEmpty)
+                    ? ClipOval(
+                        child: Image.network(
+                          widget.avatarUrl!.trim(),
+                          width: size,
+                          height: size,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Text(
+                            initial,
+                            style: TextStyle(
+                              fontSize: size * 0.4,
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      )
+                    : Text(
+                        initial,
+                        style: TextStyle(
+                          fontSize: size * 0.4,
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
               ),
             ],
           );

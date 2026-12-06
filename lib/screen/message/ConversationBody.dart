@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
+import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
@@ -268,7 +269,27 @@ class _ConversationBodyState extends State<ConversationBody> {
               }
 
               if (typingUser != null && index == 0) {
-                return TypingIndicator(username: typingUser);
+                final activeConvo = convoProvider.conversations
+                    .where((c) => c.id == convoProvider.activeConversationId)
+                    .firstOrNull;
+                final isGroup = activeConvo?.type == ConversationType.GROUP;
+                String? typingAvatarUrl;
+                if (isGroup && activeConvo != null) {
+                  final typingUserId = convoProvider.activeTypingUserId;
+                  final member = activeConvo.members
+                      .where((m) =>
+                          (typingUserId != null &&
+                              typingUserId.isNotEmpty &&
+                              m.userId == typingUserId) ||
+                          m.username == typingUser)
+                      .firstOrNull;
+                  typingAvatarUrl = member?.profileImageUrl;
+                }
+                return TypingIndicator(
+                  username: typingUser,
+                  avatarUrl: typingAvatarUrl,
+                  isGroup: isGroup,
+                );
               }
 
               final messageIndex = typingUser != null ? index - 1 : index;

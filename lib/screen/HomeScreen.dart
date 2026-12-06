@@ -120,12 +120,47 @@ class _HomeScreenState extends State<HomeScreen> {
       };
       conversationProvider.onCallWaiting = (offer) {
         if (!mounted) return;
+        // If there is no active call on this device, treat it as a normal
+        // incoming call instead of showing a stale "Call waiting" popup.
+        if (!CallOverlayController.isShowing &&
+            !conversationProvider.callSignaling.isBusyOrCalling) {
+          conversationProvider.onIncomingCall?.call(offer);
+          return;
+        }
+
+        final previewMap = _deepNormalizeMap(offer);
+        final previewFromId =
+            (previewMap['fromUserId'] ?? previewMap['callerUserId'])
+                    ?.toString() ??
+                '';
+        String previewCallerName = previewFromId;
+        for (final c in conversationProvider.conversations) {
+          final m =
+              c.members.where((m) => m.userId == previewFromId).firstOrNull;
+          if (m != null && m.username.isNotEmpty) {
+            previewCallerName = m.username;
+            break;
+          }
+        }
+        final previewIsGroup = previewMap['isGroup'] == true ||
+            previewMap['type']?.toString() == 'GROUP_CALL_STARTED';
+        final previewIsVideo =
+            previewMap['callType']?.toString().toUpperCase() == 'VIDEO' ||
+                previewMap['isVideo'] == true;
+        final kindLabel = previewIsGroup
+            ? (previewIsVideo ? 'group video call' : 'group voice call')
+            : (previewIsVideo ? 'video call' : 'voice call');
+
         showDialog<void>(
           context: context,
           barrierDismissible: false,
           builder: (dialogCtx) => AlertDialog(
             title: const Text('Call waiting'),
-            content: const Text('Another call is ringing. What would you like to do?'),
+            content: Text(
+              previewCallerName.isNotEmpty
+                  ? '$previewCallerName is inviting you to a $kindLabel. End your current call to accept?'
+                  : 'Another call is ringing. What would you like to do?',
+            ),
             actions: [
               TextButton(
                 onPressed: () {
@@ -146,6 +181,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     CallRegistry().markAccepted(sessionId);
                   }
 
+                  if (conversationProvider.callSignaling.isBusyOrCalling) {
+                    await conversationProvider.callSignaling.hangup();
+                  }
                   if (CallOverlayController.isShowing) {
                     CallOverlayController.closeCall();
                   }
@@ -242,9 +280,13 @@ class _HomeScreenState extends State<HomeScreen> {
               .firstOrNull;
 
           String callerName = fromId;
+          String? callerAvatarUrl;
           final callerMember =
               conv?.members.where((m) => m.userId == fromId).firstOrNull;
-          if (callerMember != null) callerName = callerMember.username;
+          if (callerMember != null) {
+            callerName = callerMember.username;
+            callerAvatarUrl = callerMember.profileImageUrl;
+          }
 
           final groupName = conv?.name ?? 'Group Call';
 
@@ -258,8 +300,18 @@ class _HomeScreenState extends State<HomeScreen> {
           offerWithDetails['callType'] = callType ?? 'AUDIO';
           offerWithDetails['localUserId'] = localUserId;
           offerWithDetails['localUsername'] = localUsername;
+          if (callerAvatarUrl != null && callerAvatarUrl.isNotEmpty) {
+            offerWithDetails['avatar'] = callerAvatarUrl;
+          }
 
-          createAdapter().showIncomingCall(offerWithDetails);
+          // In the foreground the in-app incoming screen is enough; the native
+          // CallKit UI is only needed when the app is in the background.
+          final appInForeground = WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed &&
+              (navigatorKey.currentState?.mounted ?? false);
+          if (!appInForeground) {
+            createAdapter().showIncomingCall(offerWithDetails);
+          }
 
           final nav = navigatorKey.currentState;
           if (nav != null && nav.mounted) {
@@ -272,6 +324,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   localUserId: localUserId,
                   callerUserId: fromId,
                   callerUsername: callerName,
+                  callerAvatarUrl: callerAvatarUrl,
                   localUsername: localUsername,
                   callSessionId: regResult.entry.callSessionId,
                 ),
@@ -281,19 +334,31 @@ class _HomeScreenState extends State<HomeScreen> {
         } else {
           // ── Incoming 1-to-1 call — trigger unified CallKit & Incoming UI ───
           String callerName = fromId;
+          String? callerAvatarUrl;
           for (final c in conversationProvider.conversations) {
             final member =
                 c.members.where((m) => m.userId == fromId).firstOrNull;
             if (member != null) {
               callerName = member.username;
+              callerAvatarUrl = member.profileImageUrl;
               break;
             }
           }
           final offerWithDetails = _deepNormalizeMap(offer);
           offerWithDetails['callerName'] = callerName;
           offerWithDetails['fromUserId'] = fromId;
+          if (callerAvatarUrl != null && callerAvatarUrl.isNotEmpty) {
+            offerWithDetails['avatar'] = callerAvatarUrl;
+          }
 
-          createAdapter().showIncomingCall(offerWithDetails);
+          // In the foreground the in-app incoming screen is enough; the native
+          // CallKit UI is only needed when the app is in the background.
+          final appInForeground = WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed &&
+              (navigatorKey.currentState?.mounted ?? false);
+          if (!appInForeground) {
+            createAdapter().showIncomingCall(offerWithDetails);
+          }
 
           final nav = navigatorKey.currentState;
           if (nav != null && nav.mounted) {
@@ -302,6 +367,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 builder: (_) => IncomingCallScreen(
                   offer: offerWithDetails,
                   callerName: callerName,
+                  callerAvatarUrl: callerAvatarUrl,
                   signalingService: conversationProvider.callSignaling,
                   cancelStream:
                       conversationProvider.callSignaling.onCancelRinging.stream,
