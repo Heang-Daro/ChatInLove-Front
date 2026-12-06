@@ -189,6 +189,19 @@ class MessageBubble extends StatelessWidget {
           ],
         );
 
+      case MessageType.LIVE_LOCATION:
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.share_location_rounded, color: textColor, size: 22),
+            const SizedBox(width: 8),
+            Text(
+              "Live Location",
+              style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
+            ),
+          ],
+        );
+
       case MessageType.TEXT:
       default:
         return Text(

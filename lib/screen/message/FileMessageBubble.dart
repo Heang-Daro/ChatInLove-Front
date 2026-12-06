@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// Bubble widget for displaying file attachments.
 class FileMessageBubble extends StatelessWidget {
@@ -13,11 +14,28 @@ class FileMessageBubble extends StatelessWidget {
     required this.isMe,
   });
 
+  Future<void> _openFile(BuildContext context) async {
+    final resolved = resolveFileUrl(
+      message.mediaUrl.isNotEmpty ? message.mediaUrl : message.content,
+    );
+    final uri = Uri.tryParse(resolved);
+    if (uri == null) return;
+    final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to open file link')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final fileName = fileNameFromUrl(message.content);
 
-    return Row(
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => _openFile(context),
+      child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
@@ -59,6 +77,7 @@ class FileMessageBubble extends StatelessWidget {
           ),
         ),
       ],
+    ),
     );
   }
 }

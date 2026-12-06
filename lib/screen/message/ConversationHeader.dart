@@ -33,7 +33,38 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
     );
   }
 
+  bool _canStartCalls(BuildContext context) {
+    if (!isGroup) return true;
+    final convos = context.read<ConversationProvider>();
+    final uid = context.read<AuthProvider>().currentUserId?.trim() ?? '';
+    final conv = convos.conversations
+        .where((c) => c.id == conversationId)
+        .firstOrNull;
+    final me = conv?.members
+        .where((m) => m.userId == uid && m.leftAt == null)
+        .firstOrNull;
+    return me?.permissions.canStartCalls ?? true;
+  }
+
   void _showRenameDialog(BuildContext context, String currentTitle) {
+    if (isGroup) {
+      final convos = context.read<ConversationProvider>();
+      final uid = context.read<AuthProvider>().currentUserId?.trim() ?? '';
+      final conv = convos.conversations
+          .where((c) => c.id == conversationId)
+          .firstOrNull;
+      final me = conv?.members
+          .where((m) => m.userId == uid && m.leftAt == null)
+          .firstOrNull;
+      if (me != null && !me.permissions.canEditGroupInfo) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('You do not have permission to edit group info'),
+          ),
+        );
+        return;
+      }
+    }
     final controller = TextEditingController(text: currentTitle);
 
     AnimatedDialog.show(
@@ -277,18 +308,33 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
                       ),
                     ),
                   )
-                else ...[
-                  IconButton(
-                    tooltip: isGroup ? 'Group voice call' : 'Voice call',
-                    icon: const Icon(Icons.call, color: Colors.white),
-                    onPressed: () => _startCall(context, video: false),
+                else
+                  Builder(
+                    builder: (context) {
+                      if (!_canStartCalls(context)) {
+                        return const SizedBox.shrink();
+                      }
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: isGroup ? 'Group voice call' : 'Voice call',
+                            icon: const Icon(Icons.call, color: Colors.white),
+                            onPressed: () => _startCall(context, video: false),
+                          ),
+                          IconButton(
+                            tooltip:
+                                isGroup ? 'Group video call' : 'Video call',
+                            icon: const Icon(
+                              Icons.videocam_outlined,
+                              color: Colors.white,
+                            ),
+                            onPressed: () => _startCall(context, video: true),
+                          ),
+                        ],
+                      );
+                    },
                   ),
-                  IconButton(
-                    tooltip: isGroup ? 'Group video call' : 'Video call',
-                    icon: const Icon(Icons.videocam_outlined, color: Colors.white),
-                    onPressed: () => _startCall(context, video: true),
-                  ),
-                ],
                 const SizedBox(width: 4),
               ],
             );

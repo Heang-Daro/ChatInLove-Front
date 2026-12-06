@@ -38,6 +38,8 @@ class ConversationInput extends StatefulWidget {
 
   /// Main accent color.
   final Color accentColor;
+  final bool canSendMessages;
+  final bool canSendMedia;
 
   const ConversationInput({
     super.key,
@@ -58,6 +60,8 @@ class ConversationInput extends StatefulWidget {
     this.onSendLiveLocation,
     this.onPickLocationOnMap,
     this.accentColor = Colors.pinkAccent,
+    this.canSendMessages = true,
+    this.canSendMedia = true,
   });
 
   @override
@@ -325,7 +329,7 @@ class _ConversationInputState extends State<ConversationInput>
   }
 
   void _showAttachmentOptions(BuildContext context) {
-    final items = <_AttachItem>[
+    final allItems = <_AttachItem>[
       _AttachItem(Icons.photo_library_rounded, 'Gallery',
           const Color(0xFF2E9CEB), widget.onSendImage),
       _AttachItem(
@@ -337,8 +341,9 @@ class _ConversationInputState extends State<ConversationInput>
               : () => _showCameraOptions(context)),
       _AttachItem(Icons.videocam_rounded, 'Video', const Color(0xFF8E5BD9),
           widget.onSendVideo),
-      _AttachItem(Icons.insert_drive_file_rounded, 'File',
-          const Color(0xFFF59E0B), widget.onSendFile),
+      if (widget.onSendFile != null)
+        _AttachItem(Icons.insert_drive_file_rounded, 'File',
+            const Color(0xFFF59E0B), widget.onSendFile),
       _AttachItem(
           Icons.location_on_rounded,
           'Location',
@@ -349,17 +354,19 @@ class _ConversationInputState extends State<ConversationInput>
               ? null
               : () => _showLocationOptions(context)),
     ];
+    final items = allItems.where((it) => it.onTap != null).toList();
+    if (items.isEmpty) return;
 
     _showSheet(context, (ctx) {
       return SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
           child: GridView.count(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            crossAxisCount: 3,
-            mainAxisSpacing: 18,
-            childAspectRatio: 1.05,
+            crossAxisCount: items.length <= 4 ? items.length.clamp(2, 4) : 3,
+            mainAxisSpacing: 16,
+            childAspectRatio: 0.95,
             children: [
               for (final it in items)
                 _buildAttachmentTile(
@@ -555,7 +562,18 @@ class _ConversationInputState extends State<ConversationInput>
     final accent = widget.accentColor;
 
     return Container(
-      color: Theme.of(context).cardColor,
+      decoration: BoxDecoration(
+        color: isDark
+            ? const Color(0xFF1A161A).withValues(alpha: 0.96)
+            : Colors.white.withValues(alpha: 0.96),
+        border: Border(
+          top: BorderSide(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : Colors.black.withValues(alpha: 0.06),
+          ),
+        ),
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -567,13 +585,48 @@ class _ConversationInputState extends State<ConversationInput>
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 150),
-                child: _recording
-                    ? _buildRecordingBar(accent)
-                    : _buildMainRow(isDark, accent),
-              ),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: !widget.canSendMessages
+                  ? Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _a(accent, isDark ? 0.14 : 0.08),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.lock_outline_rounded,
+                            size: 18,
+                            color: isDark ? Colors.grey[400] : Colors.grey[700],
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              'You do not have permission to send messages in this group.',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: isDark
+                                    ? Colors.grey[300]
+                                    : Colors.grey[700],
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 150),
+                      child: _recording
+                          ? _buildRecordingBar(accent)
+                          : _buildMainRow(isDark, accent),
+                    ),
             ),
           ),
         ],
@@ -581,59 +634,156 @@ class _ConversationInputState extends State<ConversationInput>
     );
   }
 
+  void _triggerShortcutMenu() {
+    final c = widget.controller;
+    final text = c.text;
+    final sel = c.selection;
+    final offset = sel.isValid ? sel.baseOffset.clamp(0, text.length) : text.length;
+    final needsSpace = offset > 0 && !RegExp(r'\s').hasMatch(text[offset - 1]);
+    final insert = needsSpace ? ' #' : '#';
+    final nextText = text.replaceRange(offset, offset, insert);
+    c.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: offset + insert.length),
+    );
+  }
+
   Widget _buildMainRow(bool isDark, Color accent) {
+    final pillColor =
+        isDark ? const Color(0xFF282328) : const Color(0xFFF3F4F7);
+    final pillBorder = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.05);
+
     return Row(
       key: const ValueKey('mainRow'),
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        IconButton(
-          icon: Icon(Icons.add_circle_rounded, color: accent, size: 28),
-          onPressed: () => _showAttachmentOptions(context),
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: TextField(
-            controller: widget.controller,
-            maxLines: 4,
-            minLines: 1,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: InputDecoration(
-              hintText: 'Aa   (type # for shortcuts)',
-              hintStyle:
-                  TextStyle(color: isDark ? Colors.grey[500] : Colors.grey),
-              filled: true,
-              fillColor: _a(Colors.pink, isDark ? 0.1 : 0.05),
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(20),
-                borderSide: BorderSide.none,
+        if (widget.canSendMedia) ...[
+          Tooltip(
+            message: 'Attachments',
+            child: Material(
+              color: _a(accent, isDark ? 0.18 : 0.11),
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => _showAttachmentOptions(context),
+                child: SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Icon(Icons.add_rounded, color: accent, size: 24),
+                ),
               ),
             ),
-            onSubmitted: (_) => _handleSend(),
+          ),
+          const SizedBox(width: 8),
+        ],
+        Expanded(
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 42),
+            decoration: BoxDecoration(
+              color: pillColor,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: pillBorder),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: widget.controller,
+                    maxLines: 4,
+                    minLines: 1,
+                    textCapitalization: TextCapitalization.sentences,
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: isDark ? Colors.white : Colors.black87,
+                    ),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Message...',
+                      hintMaxLines: 1,
+                      hintStyle: TextStyle(
+                        fontSize: 14.5,
+                        color:
+                            isDark ? Colors.grey.shade500 : Colors.grey.shade500,
+                      ),
+                      border: InputBorder.none,
+                      contentPadding: const EdgeInsets.fromLTRB(16, 10, 6, 10),
+                    ),
+                    onSubmitted: (_) => _handleSend(),
+                  ),
+                ),
+                if (_query == null)
+                  Tooltip(
+                    message: 'Shortcuts (#)',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: _triggerShortcutMenu,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(6, 9, 12, 9),
+                        child: Text(
+                          '#',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: isDark
+                                ? Colors.grey.shade400
+                                : Colors.grey.shade600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
-        const SizedBox(width: 8),
-        if (!_hasText) _buildMicButton(accent),
-        if (!_hasText) const SizedBox(width: 12),
+        const SizedBox(width: 6),
+        if (!_hasText && widget.canSendMedia) ...[
+          _buildMicButton(accent),
+          const SizedBox(width: 2),
+        ],
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 150),
+          transitionBuilder: (child, anim) =>
+              ScaleTransition(scale: anim, child: child),
           child: _hasText
-              ? IconButton(
+              ? Material(
                   key: const ValueKey('sendButton'),
-                  icon: Icon(Icons.send_rounded, color: accent, size: 22),
-                  onPressed: _handleSend,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
+                  color: accent,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: _handleSend,
+                    child: const SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: Icon(
+                        Icons.send_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                    ),
+                  ),
                 )
-              : IconButton(
+              : Material(
                   key: const ValueKey('likeButton'),
-                  icon: Icon(Icons.thumb_up, color: accent, size: 22),
-                  onPressed: widget.onLikePressed,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
+                  color: Colors.transparent,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: widget.onLikePressed,
+                    child: SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: Icon(
+                        Icons.thumb_up_rounded,
+                        color: accent,
+                        size: 22,
+                      ),
+                    ),
+                  ),
                 ),
         ),
       ],

@@ -7,6 +7,7 @@ import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/screen/HomeScreen.dart';
 import 'package:love_in_chat/screen/LoginScreen.dart';
+import 'package:love_in_chat/screen/SplashScreen.dart';
 import 'package:love_in_chat/service/CacheService.dart';
 import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/ChatAppearanceService.dart';
@@ -111,28 +112,80 @@ class _MyAppState extends State<MyApp> {
           }),
         ),
       ),
-      home: Consumer<AuthProvider>(
-        builder: (context, authProvider, child) {
-          if (!authProvider.isInitialized) {
-            return const Scaffold(
-              body: Center(child: CircularProgressIndicator(color: Colors.pinkAccent)),
-            );
-          }
-          if (authProvider.isAuthenticated) {
+      home: _AppRootGate(
+        onThemeChanged: _setThemeMode,
+        currentThemeMode: _themeMode,
+      ),
+    );
+  }
+}
+
+class _AppRootGate extends StatefulWidget {
+  final ValueChanged<ThemeMode> onThemeChanged;
+  final ThemeMode currentThemeMode;
+
+  const _AppRootGate({
+    required this.onThemeChanged,
+    required this.currentThemeMode,
+  });
+
+  @override
+  State<_AppRootGate> createState() => _AppRootGateState();
+}
+
+class _AppRootGateState extends State<_AppRootGate> {
+  bool _minSplashDone = false;
+  bool _syncedDeviceForSession = false;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.delayed(const Duration(milliseconds: 1400), () {
+      if (mounted) {
+        setState(() => _minSplashDone = true);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<AuthProvider>(
+      builder: (context, authProvider, child) {
+        final showSplash = !authProvider.isInitialized || !_minSplashDone;
+
+        Widget target;
+        if (showSplash) {
+          target = const AnimatedSplashScreen(key: ValueKey('splash'));
+        } else if (authProvider.isAuthenticated) {
+          if (!_syncedDeviceForSession) {
+            _syncedDeviceForSession = true;
             WidgetsBinding.instance.addPostFrameCallback((_) {
               authProvider.syncCurrentDevice();
             });
-            return HomeScreen(
-              onThemeChanged: _setThemeMode,
-              currentThemeMode: _themeMode,
-            );
           }
-          return LoginScreen(
-            onThemeChanged: _setThemeMode,
-            currentThemeMode: _themeMode,
+          target = HomeScreen(
+            key: const ValueKey('home'),
+            onThemeChanged: widget.onThemeChanged,
+            currentThemeMode: widget.currentThemeMode,
           );
-        },
-      ),
+        } else {
+          _syncedDeviceForSession = false;
+          target = LoginScreen(
+            key: const ValueKey('login'),
+            onThemeChanged: widget.onThemeChanged,
+            currentThemeMode: widget.currentThemeMode,
+          );
+        }
+
+        return AnimatedSwitcher(
+          duration: const Duration(milliseconds: 480),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, anim) =>
+              FadeTransition(opacity: anim, child: child),
+          child: target,
+        );
+      },
     );
   }
 }

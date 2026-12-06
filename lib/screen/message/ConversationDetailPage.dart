@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/model/Response/ConversationMemberResponse.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
+import '../../util/ConversationBackgroundTemplates.dart';
 import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
@@ -9,6 +11,7 @@ import 'package:love_in_chat/provider/ConversationProvider.dart';
 import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
+import 'BackgroundPickerSheet.dart';
 
 class ConversationDetailPage extends StatefulWidget {
   final String conversationId;
@@ -50,6 +53,30 @@ class ConversationDetailPage extends StatefulWidget {
 
 class _ConversationDetailPageState extends State<ConversationDetailPage> {
   bool _isMuted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isGroup) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final auth = context.read<AuthProvider>();
+        context.read<ConversationProvider>().fetchConversationMembers(
+          auth,
+          widget.conversationId,
+        );
+      });
+    }
+  }
+
+  ConversationMemberResponse? _currentMember(
+    ConversationResponse conversation,
+    String currentUserId,
+  ) {
+    return conversation.members
+        .where((m) => m.userId == currentUserId && m.leftAt == null)
+        .firstOrNull;
+  }
 
   void _showEditTitleDialog(ConversationResponse conversation) {
     final controller = TextEditingController(text: conversation.name ?? widget.chatName);
@@ -130,8 +157,269 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
       context: context,
       builder: (context) => _AddMembersDialog(
         conversationId: widget.conversationId,
-        existingMemberIds: conversation.members.map((m) => m.userId).toList(),
+        existingMemberIds: conversation.members
+            .where((m) => m.leftAt == null)
+            .map((m) => m.userId)
+            .toList(),
       ),
+    );
+  }
+
+  void _showBackgroundPickerSheet(ConversationResponse conversation) {
+    BackgroundPickerSheet.show(
+      context,
+      conversationId: widget.conversationId,
+      initialTemplate: conversation.backgroundTemplate,
+    );
+  }
+
+  void _confirmRemoveMember(ConversationMemberResponse member) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Remove Member'),
+        content: Text(
+          'Are you sure you want to remove ${member.username} from this group?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final auth = context.read<AuthProvider>();
+              final convos = context.read<ConversationProvider>();
+              final ok = await convos.removeGroupMember(
+                auth,
+                widget.conversationId,
+                member.userId,
+              );
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      ok
+                          ? 'Removed ${member.username}'
+                          : 'Failed to remove member',
+                    ),
+                    backgroundColor: ok ? Colors.pinkAccent : Colors.redAccent,
+                  ),
+                );
+              }
+            },
+            child: const Text('Remove', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showMemberPermissionsSheet(ConversationMemberResponse member) {
+    String selectedRole = member.role.toUpperCase();
+    if (selectedRole != 'ADMIN' && selectedRole != 'MEMBER') {
+      selectedRole = 'MEMBER';
+    }
+    var perms = member.permissions;
+    bool isSaving = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                16,
+                20,
+                MediaQuery.of(ctx).viewInsets.bottom + 24,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade300,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Permissions · ${member.username}',
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: selectedRole,
+                      decoration: InputDecoration(
+                        labelText: 'Role',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'MEMBER', child: Text('MEMBER')),
+                        DropdownMenuItem(value: 'ADMIN', child: Text('ADMIN')),
+                      ],
+                      onChanged: isSaving
+                          ? null
+                          : (val) {
+                              if (val == null) return;
+                              setSheetState(() {
+                                selectedRole = val;
+                                perms = MemberPermissions.defaultsForRole(val);
+                              });
+                            },
+                    ),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      title: const Text('Send Messages'),
+                      value: perms.canSendMessages,
+                      activeTrackColor: Colors.pinkAccent,
+                      onChanged: isSaving
+                          ? null
+                          : (v) => setSheetState(
+                              () => perms = perms.copyWith(canSendMessages: v),
+                            ),
+                    ),
+                    SwitchListTile(
+                      title: const Text('Send Media & Voice'),
+                      value: perms.canSendMedia,
+                      activeTrackColor: Colors.pinkAccent,
+                      onChanged: isSaving
+                          ? null
+                          : (v) => setSheetState(
+                              () => perms = perms.copyWith(canSendMedia: v),
+                            ),
+                    ),
+                    SwitchListTile(
+                      title: const Text('Add Members'),
+                      value: perms.canAddMembers,
+                      activeTrackColor: Colors.pinkAccent,
+                      onChanged: isSaving
+                          ? null
+                          : (v) => setSheetState(
+                              () => perms = perms.copyWith(canAddMembers: v),
+                            ),
+                    ),
+                    SwitchListTile(
+                      title: const Text('Remove Members'),
+                      value: perms.canRemoveMembers,
+                      activeTrackColor: Colors.pinkAccent,
+                      onChanged: isSaving
+                          ? null
+                          : (v) => setSheetState(
+                              () =>
+                                  perms = perms.copyWith(canRemoveMembers: v),
+                            ),
+                    ),
+                    SwitchListTile(
+                      title: const Text('Edit Group Info & Background'),
+                      value: perms.canEditGroupInfo,
+                      activeTrackColor: Colors.pinkAccent,
+                      onChanged: isSaving
+                          ? null
+                          : (v) => setSheetState(
+                              () =>
+                                  perms = perms.copyWith(canEditGroupInfo: v),
+                            ),
+                    ),
+                    SwitchListTile(
+                      title: const Text('Start Calls'),
+                      value: perms.canStartCalls,
+                      activeTrackColor: Colors.pinkAccent,
+                      onChanged: isSaving
+                          ? null
+                          : (v) => setSheetState(
+                              () => perms = perms.copyWith(canStartCalls: v),
+                            ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 46,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.pinkAccent,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: isSaving
+                            ? null
+                            : () async {
+                                setSheetState(() => isSaving = true);
+                                final auth = context.read<AuthProvider>();
+                                final convos = context
+                                    .read<ConversationProvider>();
+                                final ok = await convos
+                                    .updateMemberPermissions(
+                                      auth,
+                                      widget.conversationId,
+                                      member.userId,
+                                      role: selectedRole,
+                                      permissions: perms.toJson(),
+                                    );
+                                if (ctx.mounted) {
+                                  Navigator.pop(ctx);
+                                }
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        ok
+                                            ? 'Updated ${member.username} permissions'
+                                            : 'Failed to update permissions',
+                                      ),
+                                      backgroundColor: ok
+                                          ? Colors.pinkAccent
+                                          : Colors.redAccent,
+                                    ),
+                                  );
+                                }
+                              },
+                        child: isSaving
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Text(
+                                'Save Changes',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -156,8 +444,31 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
               backgroundColor: Colors.redAccent,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx); // Close dialog
+              if (isGroup) {
+                final auth = context.read<AuthProvider>();
+                final uid = auth.currentUserId?.trim() ?? '';
+                if (uid.isNotEmpty) {
+                  final convos = context.read<ConversationProvider>();
+                  final ok = await convos.removeGroupMember(
+                    auth,
+                    widget.conversationId,
+                    uid,
+                  );
+                  if (!mounted) return;
+                  if (!ok) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text("Could not leave group"),
+                        backgroundColor: Colors.redAccent,
+                      ),
+                    );
+                    return;
+                  }
+                }
+              }
+              if (!mounted) return;
               Navigator.pop(context); // Return from detail page
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
@@ -449,24 +760,55 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
               ),
 
               SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 16.0),
-                  child: Column(
-                    children: [
-                      // Quick Action Buttons
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                child: Builder(
+                  builder: (context) {
+                    final me = _currentMember(conversation, currentUserId);
+                    final canStartCalls =
+                        !widget.isGroup || (me?.permissions.canStartCalls ?? true);
+                    final canEditGroupInfo =
+                        !widget.isGroup ||
+                        (me?.permissions.canEditGroupInfo ?? false);
+                    final canAddMembers =
+                        widget.isGroup &&
+                        (me?.permissions.canAddMembers ?? false);
+                    final myRole = me?.role.toUpperCase() ?? '';
+                    final canManageRoles =
+                        myRole == 'OWNER' || myRole == 'ADMIN';
+                    final activeMembers = members
+                        .where((m) => m.leftAt == null)
+                        .toList();
+
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16.0,
+                        vertical: 16.0,
+                      ),
+                      child: Column(
                         children: [
-                          _buildQuickActionButton(
-                            icon: Icons.call_outlined,
-                            label: "Audio",
-                            onTap: () => _startCall(context, conversation, video: false),
-                          ),
-                          _buildQuickActionButton(
-                            icon: Icons.videocam_outlined,
-                            label: "Video",
-                            onTap: () => _startCall(context, conversation, video: true),
-                          ),
+                          // Quick Action Buttons
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                            children: [
+                              if (canStartCalls) ...[
+                                _buildQuickActionButton(
+                                  icon: Icons.call_outlined,
+                                  label: "Audio",
+                                  onTap: () => _startCall(
+                                    context,
+                                    conversation,
+                                    video: false,
+                                  ),
+                                ),
+                                _buildQuickActionButton(
+                                  icon: Icons.videocam_outlined,
+                                  label: "Video",
+                                  onTap: () => _startCall(
+                                    context,
+                                    conversation,
+                                    video: true,
+                                  ),
+                                ),
+                              ],
                           _buildQuickActionButton(
                             icon: _isMuted
                                 ? Icons.notifications_off_outlined
@@ -509,8 +851,39 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                                   : widget.chatName,
                               style: const TextStyle(fontWeight: FontWeight.w600),
                             ),
-                            trailing: const Icon(Icons.mode_edit_outline_rounded, size: 20, color: Colors.pinkAccent),
-                            onTap: () => _showEditTitleDialog(conversation),
+                            trailing: canEditGroupInfo
+                                ? const Icon(
+                                    Icons.mode_edit_outline_rounded,
+                                    size: 20,
+                                    color: Colors.pinkAccent,
+                                  )
+                                : null,
+                            onTap: canEditGroupInfo
+                                ? () => _showEditTitleDialog(conversation)
+                                : null,
+                          ),
+                          const Divider(height: 1, indent: 56),
+                          ListTile(
+                            leading: const Icon(
+                              Icons.wallpaper_rounded,
+                              color: Colors.pinkAccent,
+                            ),
+                            title: const Text("Chat Background"),
+                            subtitle: Text(
+                              ConversationBackgroundTemplates.describe(
+                                conversation.backgroundTemplate,
+                              ),
+                            ),
+                            trailing: canEditGroupInfo
+                                ? const Icon(
+                                    Icons.arrow_forward_ios_rounded,
+                                    size: 16,
+                                    color: Colors.pinkAccent,
+                                  )
+                                : null,
+                            onTap: canEditGroupInfo
+                                ? () => _showBackgroundPickerSheet(conversation)
+                                : null,
                           ),
                           const Divider(height: 1, indent: 56),
                           if (widget.isGroup) ...[
@@ -561,22 +934,33 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
                                   Text(
-                                    "Group Members (${members.length})",
+                                    "Group Members (${activeMembers.length})",
                                     style: const TextStyle(
                                       fontSize: 15,
                                       fontWeight: FontWeight.bold,
                                       color: Colors.pinkAccent,
                                     ),
                                   ),
-                                  TextButton.icon(
-                                    onPressed: () => _openAddMembersDialog(conversation),
-                                    icon: const Icon(Icons.person_add, size: 18, color: Colors.pinkAccent),
-                                    label: const Text("Add", style: TextStyle(color: Colors.pinkAccent)),
-                                  ),
+                                  if (canAddMembers)
+                                    TextButton.icon(
+                                      onPressed: () =>
+                                          _openAddMembersDialog(conversation),
+                                      icon: const Icon(
+                                        Icons.person_add,
+                                        size: 18,
+                                        color: Colors.pinkAccent,
+                                      ),
+                                      label: const Text(
+                                        "Add",
+                                        style: TextStyle(
+                                          color: Colors.pinkAccent,
+                                        ),
+                                      ),
+                                    ),
                                 ],
                               ),
                             ),
-                            if (members.isEmpty)
+                            if (activeMembers.isEmpty)
                               const Padding(
                                 padding: EdgeInsets.all(16.0),
                                 child: Text(
@@ -588,11 +972,21 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                               ListView.separated(
                                 shrinkWrap: true,
                                 physics: const NeverScrollableScrollPhysics(),
-                                itemCount: members.length,
+                                itemCount: activeMembers.length,
                                 separatorBuilder: (_, _) => const Divider(height: 1, indent: 68),
                                 itemBuilder: (context, index) {
-                                  final member = members[index];
-                                  final isAdmin = member.role.toUpperCase() == "ADMIN";
+                                  final member = activeMembers[index];
+                                  final roleUpper = member.role.toUpperCase();
+                                  final isOwner = roleUpper == "OWNER";
+                                  final isAdmin = roleUpper == "ADMIN";
+                                  final isSelf = member.userId == currentUserId;
+                                  final canRemoveThis =
+                                      !isSelf &&
+                                      !isOwner &&
+                                      (me?.permissions.canRemoveMembers ??
+                                          false);
+                                  final canEditThis =
+                                      !isSelf && !isOwner && canManageRoles;
                                   final memberAvatar = member.profileImageUrl?.trim();
                                   final hasMemberAvatar =
                                       memberAvatar != null && memberAvatar.isNotEmpty;
@@ -647,31 +1041,81 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                                       ],
                                     ),
                                     title: Text(
-                                      member.username,
+                                      isSelf
+                                          ? '${member.username} (You)'
+                                          : member.username,
                                       style: const TextStyle(fontWeight: FontWeight.w600),
                                     ),
                                     subtitle: Text(
-                                      isAdmin ? "Administrator" : "Member",
+                                      isOwner
+                                          ? "Owner"
+                                          : (isAdmin ? "Administrator" : "Member"),
                                       style: const TextStyle(fontSize: 12, color: Colors.grey),
                                     ),
-                                    trailing: isAdmin
-                                        ? Container(
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (isOwner || isAdmin)
+                                          Container(
                                             padding: const EdgeInsets.symmetric(
-                                                horizontal: 8, vertical: 2),
+                                              horizontal: 8,
+                                              vertical: 2,
+                                            ),
                                             decoration: BoxDecoration(
-                                              color: Colors.pink.shade50,
+                                              color: isOwner
+                                                  ? Colors.amber.shade50
+                                                  : Colors.pink.shade50,
                                               borderRadius: BorderRadius.circular(8),
                                             ),
-                                            child: const Text(
-                                              "ADMIN",
+                                            child: Text(
+                                              isOwner ? "OWNER" : "ADMIN",
                                               style: TextStyle(
                                                 fontSize: 10,
                                                 fontWeight: FontWeight.bold,
-                                                color: Colors.pinkAccent,
+                                                color: isOwner
+                                                    ? Colors.amber.shade800
+                                                    : Colors.pinkAccent,
                                               ),
                                             ),
-                                          )
-                                        : null,
+                                          ),
+                                        if (canEditThis || canRemoveThis)
+                                          PopupMenuButton<String>(
+                                            icon: const Icon(
+                                              Icons.more_vert,
+                                              size: 20,
+                                              color: Colors.grey,
+                                            ),
+                                            onSelected: (value) {
+                                              if (value == 'permissions') {
+                                                _showMemberPermissionsSheet(
+                                                  member,
+                                                );
+                                              } else if (value == 'remove') {
+                                                _confirmRemoveMember(member);
+                                              }
+                                            },
+                                            itemBuilder: (_) => [
+                                              if (canEditThis)
+                                                const PopupMenuItem(
+                                                  value: 'permissions',
+                                                  child: Text(
+                                                    'Edit Role & Permissions',
+                                                  ),
+                                                ),
+                                              if (canRemoveThis)
+                                                const PopupMenuItem(
+                                                  value: 'remove',
+                                                  child: Text(
+                                                    'Remove from Group',
+                                                    style: TextStyle(
+                                                      color: Colors.redAccent,
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                      ],
+                                    ),
                                   );
                                 },
                               ),
@@ -731,8 +1175,10 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                       const SizedBox(height: 30),
                     ],
                   ),
-                ),
-              ),
+                );
+              },
+            ),
+          ),
             ],
           ),
         );

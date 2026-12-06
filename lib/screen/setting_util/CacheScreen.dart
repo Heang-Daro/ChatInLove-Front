@@ -600,6 +600,7 @@ class _MediaTile extends StatelessWidget {
       case MessageType.TEXT:
       case MessageType.SYSTEM:
       case MessageType.CALL:
+      case MessageType.LIVE_LOCATION:
         return Icons.insert_drive_file;
     }
   }

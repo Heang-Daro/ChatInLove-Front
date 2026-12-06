@@ -3,8 +3,10 @@ import 'package:provider/provider.dart';
 
 import 'package:love_in_chat/data/database/app_database.dart';
 import 'package:love_in_chat/data/repositories/chat_repository.dart';
+import 'package:love_in_chat/model/Response/LiveLocationSessionModel.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'package:love_in_chat/screen/message/LocationMessageWidgets.dart';
 import 'package:love_in_chat/screen/message/VideoMessageBubble.dart';
 import 'package:love_in_chat/screen/message/VoiceMessageBubble.dart';
 import 'package:love_in_chat/util/AppBarStyle.dart';
@@ -287,6 +289,39 @@ class _MessageBubble extends StatelessWidget {
                 message.content,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        );
+      case MessageType.LIVE_LOCATION:
+        final liveData = LiveLocationSessionData.tryParseFromMessage(
+          content: message.content,
+          messageId: message.serverId ?? message.localId,
+          conversationId: message.chatId,
+          senderId: message.senderId,
+          createdAt: message.timestamp,
+        );
+        if (liveData != null) {
+          return LiveLocationMessageCard(
+            initialData: liveData,
+            isMe: isMine,
+            createdAt: message.timestamp,
+          );
+        }
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.share_location_rounded,
+              size: 18,
+              color: isMine ? Colors.white : Colors.pinkAccent,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              'Live Location',
+              style: TextStyle(
+                color: isMine ? Colors.white : Colors.black87,
+                fontSize: 14.5,
               ),
             ),
           ],

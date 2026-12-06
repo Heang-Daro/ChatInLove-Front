@@ -188,6 +188,8 @@ class ConversationTile extends StatelessWidget {
         return Icons.insert_drive_file;
       case MessageType.CALL:
         return null;
+      case MessageType.LIVE_LOCATION:
+        return Icons.share_location_rounded;
       case MessageType.SYSTEM:
         return Icons.info_outline;
       case MessageType.TEXT:
@@ -208,6 +210,8 @@ class ConversationTile extends StatelessWidget {
         return "Document";
       case MessageType.CALL:
         return _callLabel(context, lastMsg.content);
+      case MessageType.LIVE_LOCATION:
+        return "Live Location";
       case MessageType.SYSTEM:
         return lastMsg.content;
       case MessageType.TEXT:

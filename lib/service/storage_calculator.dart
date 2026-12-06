@@ -2,14 +2,18 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// The categories the app storage is split into.
 enum StorageCategory {
   /// .jpg .png .gif .webp ...
   images,
 
-  /// .mp4 .mov .m4a .mp3 ... (videos and voice notes)
-  media,
+  /// .mp4 .mov .mkv .webm ...
+  videos,
+
+  /// .m4a .mp3 .aac .wav ... (voice notes & audio)
+  audio,
 
   /// .pdf .doc .zip ... (documents)
   files,
@@ -27,8 +31,10 @@ extension StorageCategoryLabel on StorageCategory {
     switch (this) {
       case StorageCategory.images:
         return 'Images & Photos';
-      case StorageCategory.media:
-        return 'Videos & Media';
+      case StorageCategory.videos:
+        return 'Videos';
+      case StorageCategory.audio:
+        return 'Voice & Audio';
       case StorageCategory.files:
         return 'Files & Documents';
       case StorageCategory.database:
@@ -117,6 +123,68 @@ class StorageReport {
   }
 }
 
+/// How long non-database cached media/files are kept automatically.
+enum CacheKeepDuration { days3, week1, month1, forever }
+
+extension CacheKeepDurationExt on CacheKeepDuration {
+  String get key {
+    switch (this) {
+      case CacheKeepDuration.days3:
+        return '3d';
+      case CacheKeepDuration.week1:
+        return '7d';
+      case CacheKeepDuration.month1:
+        return '30d';
+      case CacheKeepDuration.forever:
+        return 'forever';
+    }
+  }
+
+  String get khmerLabel {
+    switch (this) {
+      case CacheKeepDuration.days3:
+        return '៣ ថ្ងៃ';
+      case CacheKeepDuration.week1:
+        return '១ សប្តាហ៍';
+      case CacheKeepDuration.month1:
+        return '១ ខែ';
+      case CacheKeepDuration.forever:
+        return 'រហូត';
+    }
+  }
+
+  Duration? get maxAge {
+    switch (this) {
+      case CacheKeepDuration.days3:
+        return const Duration(days: 3);
+      case CacheKeepDuration.week1:
+        return const Duration(days: 7);
+      case CacheKeepDuration.month1:
+        return const Duration(days: 30);
+      case CacheKeepDuration.forever:
+        return null;
+    }
+  }
+
+  static CacheKeepDuration fromKey(String? raw) {
+    for (final v in CacheKeepDuration.values) {
+      if (v.key == raw) return v;
+    }
+    return CacheKeepDuration.month1;
+  }
+}
+
+class CachePolicy {
+  final CacheKeepDuration keepDuration;
+  /// Max cache size in MB; `0` means unlimited.
+  final int maxSizeMb;
+
+  const CachePolicy({
+    this.keepDuration = CacheKeepDuration.month1,
+    this.maxSizeMb = 2048,
+  });
+}
+
 /// Scans the storage of the device and groups everything the app has stored.
 ///
 /// The scan looks at
@@ -143,7 +211,7 @@ class StorageCalculator {
     '.svg',
   };
 
-  static const Set<String> _mediaExtensions = {
+  static const Set<String> _videoExtensions = {
     '.mp4',
     '.mov',
     '.avi',
@@ -151,6 +219,9 @@ class StorageCalculator {
     '.webm',
     '.3gp',
     '.m4v',
+  };
+
+  static const Set<String> _audioExtensions = {
     '.m4a',
     '.mp3',
     '.aac',
@@ -158,6 +229,16 @@ class StorageCalculator {
     '.ogg',
     '.opus',
     '.amr',
+  };
+
+  /// Bundled call ringtones / cues extracted to temp cache by audioplayers.
+  static const Set<String> _internalSoundNames = {
+    'ringback.wav',
+    'call_calling.wav',
+    'ringtone.mp3',
+    'call_busy.wav',
+    'call_connected.wav',
+    'call_ended.wav',
   };
 
   static const Set<String> _fileExtensions = {
@@ -188,22 +269,38 @@ class StorageCalculator {
   /// Scans the device and returns the usage per category.
   static Future<StorageReport> scan() async {
     final entries = <StorageEntry>[];
+    final seenPaths = <String>{};
+    final scannedDirs = <String>{};
+
+    Future<void> scanDir(
+      Directory? dir, {
+      required bool recursive,
+      StorageCategory? forceCategory,
+    }) async {
+      if (dir == null) return;
+      String key = dir.path;
+      try {
+        key = dir.resolveSymbolicLinksSync();
+      } catch (_) {}
+      if (!scannedDirs.add(key)) return;
+      await _collectDirectory(
+        dir,
+        entries,
+        seenPaths: seenPaths,
+        recursive: recursive,
+        forceCategory: forceCategory,
+      );
+    }
 
     // Temporary files and the Flutter image cache.
-    final temp = await _safeDirectory(getTemporaryDirectory);
-    if (temp != null) {
-      await _collectDirectory(temp, entries, recursive: true);
-    }
-
-    final cache = await _safeDirectory(getApplicationCacheDirectory);
-    if (cache != null) {
-      await _collectDirectory(cache, entries, recursive: true);
-    }
+    await scanDir(await _safeDirectory(getTemporaryDirectory), recursive: true);
+    await scanDir(await _safeDirectory(getApplicationCacheDirectory),
+        recursive: true);
 
     // The databases and the json chat cache.
     final docs = await _safeDirectory(getApplicationDocumentsDirectory);
     if (docs != null) {
-      await _collectDirectory(docs, entries, recursive: false);
+      await scanDir(docs, recursive: false);
 
       // The json chat cache lives in a sub folder of the documents directory.
       // It is part of the local chat history, so it counts as "database".
@@ -211,15 +308,13 @@ class StorageCalculator {
         '${docs.path}${Platform.pathSeparator}chat_cache',
       );
       if (await chatCache.exists()) {
-        await _collectDirectory(chatCache, entries,
+        await scanDir(chatCache,
             recursive: true, forceCategory: StorageCategory.database);
       }
     }
 
-    final support = await _safeDirectory(getApplicationSupportDirectory);
-    if (support != null) {
-      await _collectDirectory(support, entries, recursive: false);
-    }
+    await scanDir(await _safeDirectory(getApplicationSupportDirectory),
+        recursive: false);
 
     return _buildReport(entries);
   }
@@ -234,6 +329,92 @@ class StorageCalculator {
       debugPrint('StorageCalculator: directory not available: $e');
       return null;
     }
+  }
+
+  static const _kKeepKey = 'cache_keep_media_duration';
+  static const _kMaxSizeKey = 'cache_max_size_mb';
+
+  static Future<CachePolicy> loadPolicy() async {
+    final prefs = await SharedPreferences.getInstance();
+    final keep = CacheKeepDurationExt.fromKey(prefs.getString(_kKeepKey));
+    final maxMb = prefs.getInt(_kMaxSizeKey) ?? 2048;
+    return CachePolicy(keepDuration: keep, maxSizeMb: maxMb);
+  }
+
+  static Future<void> savePolicy(CachePolicy policy) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kKeepKey, policy.keepDuration.key);
+    await prefs.setInt(_kMaxSizeKey, policy.maxSizeMb);
+  }
+
+  /// Applies Keep Media & Max Cache Size rules against cached non-DB files.
+  static Future<int> enforcePolicy() async {
+    if (kIsWeb) return 0;
+    final policy = await loadPolicy();
+    final report = await scan();
+    final clearable = <StorageEntry>[
+      ...report.usage(StorageCategory.images).entries,
+      ...report.usage(StorageCategory.videos).entries,
+      ...report.usage(StorageCategory.audio).entries,
+      ...report.usage(StorageCategory.files).entries,
+      ...report.usage(StorageCategory.other).entries,
+    ];
+
+    var freed = 0;
+    final maxAge = policy.keepDuration.maxAge;
+    final now = DateTime.now();
+    final remaining = <({StorageEntry entry, DateTime modified})>[];
+
+    for (final entry in clearable) {
+      try {
+        final stat = await entry.file.stat();
+        if (maxAge != null && now.difference(stat.modified) > maxAge) {
+          if (await entry.file.exists()) {
+            await entry.file.delete();
+            freed += entry.bytes;
+          }
+        } else {
+          remaining.add((entry: entry, modified: stat.modified));
+        }
+      } catch (_) {}
+    }
+
+    if (policy.maxSizeMb > 0) {
+      final limitBytes = policy.maxSizeMb * 1024 * 1024;
+      var totalRemaining =
+          remaining.fold<int>(0, (sum, item) => sum + item.entry.bytes);
+      if (totalRemaining > limitBytes) {
+        remaining.sort((a, b) => a.modified.compareTo(b.modified));
+        for (final item in remaining) {
+          if (totalRemaining <= limitBytes) break;
+          try {
+            if (await item.entry.file.exists()) {
+              await item.entry.file.delete();
+              freed += item.entry.bytes;
+              totalRemaining -= item.entry.bytes;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+    return freed;
+  }
+
+  /// Clears all non-database cached categories (images, videos, audio, files, other).
+  /// Never deletes local chat databases or cloud data.
+  static Future<int> clearAllSafeCache() async {
+    const safeCategories = [
+      StorageCategory.images,
+      StorageCategory.videos,
+      StorageCategory.audio,
+      StorageCategory.files,
+      StorageCategory.other,
+    ];
+    var totalFreed = 0;
+    for (final cat in safeCategories) {
+      totalFreed += await clearCategory(cat);
+    }
+    return totalFreed;
   }
 
   /// Deletes every file of one category.
@@ -287,6 +468,7 @@ class StorageCalculator {
   static Future<void> _collectDirectory(
     Directory directory,
     List<StorageEntry> entries, {
+    required Set<String> seenPaths,
     required bool recursive,
     StorageCategory? forceCategory,
   }) async {
@@ -295,6 +477,16 @@ class StorageCalculator {
 
       await for (final entity in directory.list(recursive: recursive)) {
         if (entity is! File) continue;
+
+        String resolved = entity.path;
+        try {
+          resolved = entity.resolveSymbolicLinksSync();
+        } catch (_) {}
+        if (!seenPaths.add(resolved)) continue;
+
+        final fileName =
+            entity.path.split(Platform.pathSeparator).last.toLowerCase();
+        if (_internalSoundNames.contains(fileName)) continue;
 
         int size = 0;
         try {
@@ -327,7 +519,8 @@ class StorageCalculator {
     }
     if (_databaseExtensions.contains(extension)) return StorageCategory.database;
     if (_imageExtensions.contains(extension)) return StorageCategory.images;
-    if (_mediaExtensions.contains(extension)) return StorageCategory.media;
+    if (_videoExtensions.contains(extension)) return StorageCategory.videos;
+    if (_audioExtensions.contains(extension)) return StorageCategory.audio;
     if (_fileExtensions.contains(extension)) return StorageCategory.files;
     return StorageCategory.other;
   }

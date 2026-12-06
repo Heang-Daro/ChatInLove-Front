@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -14,9 +15,12 @@ import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import '../service/ChatAppearanceService.dart';
+import '../service/DeviceLocationService.dart';
+import '../util/ConversationBackgroundTemplates.dart';
 import 'message/ConversationBody.dart';
 import 'message/ConversationHeader.dart';
 import 'message/ConversationInput.dart';
+import 'message/LocationMessageWidgets.dart';
 import 'message/message_shortcuts.dart';
 
 class ConversationPage extends StatefulWidget {
@@ -38,6 +42,10 @@ class ConversationPage extends StatefulWidget {
 }
 
 class _ConversationPageState extends State<ConversationPage> {
+  static const MethodChannel _filePickerChannel = MethodChannel(
+    'com.example.love_in_chat/file_picker',
+  );
+
   // Use ShortcutTextController so valid #keys are highlighted while typing.
   final ShortcutTextController _messageController = ShortcutTextController();
   final ScrollController _scrollController = ScrollController();
@@ -62,7 +70,9 @@ class _ConversationPageState extends State<ConversationPage> {
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final auth = context.read<AuthProvider>();
-      context.read<ConversationProvider>().fetchMessages(auth, widget.conversationId);
+      final convos = context.read<ConversationProvider>();
+      convos.fetchMessages(auth, widget.conversationId);
+      convos.fetchActiveLiveLocations(auth, widget.conversationId);
     });
   }
 
@@ -262,6 +272,210 @@ class _ConversationPageState extends State<ConversationPage> {
     );
   }
 
+  // ── File attachment helper ────────────────────────────────────────────────
+  Future<void> _pickAndSendFile() async {
+    if (kIsWeb || !Platform.isAndroid) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('File picking is currently supported on Android devices.'),
+        ),
+      );
+      return;
+    }
+
+    try {
+      final result = await _filePickerChannel.invokeMapMethod<String, dynamic>(
+        'pickFile',
+      );
+      final path = result?['path']?.toString();
+      final name = result?['name']?.toString() ?? 'file';
+      if (path == null || path.isEmpty || !mounted) return;
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('Uploading $name…')));
+
+      final success = await context
+          .read<ConversationProvider>()
+          .uploadResumableMedia(
+            context.read<AuthProvider>(),
+            widget.conversationId,
+            File(path),
+            overrideType: MessageType.FILE,
+          );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      if (!success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to upload $name.'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not pick file.'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  // ── Location helpers ──────────────────────────────────────────────────────
+  Future<void> _sendCurrentLocation() async {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Getting your current location...'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+
+    final loc = await DeviceLocationService.requestLocation(
+      askPermission: true,
+    );
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+
+    if (loc == null || !loc.hasPosition) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not access location. Please enable GPS and location permission.',
+          ),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+
+    final parts = [
+      loc.city,
+      loc.country,
+    ].where((s) => s != null && s.trim().isNotEmpty).cast<String>().toList();
+    final label = parts.isNotEmpty ? parts.join(', ') : 'Current Location';
+    final text = LocationMessageData.format(
+      latitude: loc.mapX!,
+      longitude: loc.mapY!,
+      label: label,
+    );
+
+    final sent = await context.read<ConversationProvider>().sendMessage(
+      context.read<AuthProvider>(),
+      widget.conversationId,
+      text,
+    );
+    if (!mounted || sent) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Failed to send location.'),
+        backgroundColor: Colors.redAccent,
+      ),
+    );
+  }
+
+  Future<void> _pickLocationOnMap() async {
+    final picked = await Navigator.push<LocationMessageData>(
+      context,
+      MaterialPageRoute(builder: (_) => const LocationPickerPage()),
+    );
+    if (picked == null || !mounted) return;
+
+    final text = LocationMessageData.format(
+      latitude: picked.latitude,
+      longitude: picked.longitude,
+      label: picked.label,
+    );
+    final sent = await context.read<ConversationProvider>().sendMessage(
+      context.read<AuthProvider>(),
+      widget.conversationId,
+      text,
+    );
+    if (!mounted || sent) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Failed to send location.'),
+        backgroundColor: Colors.redAccent,
+      ),
+    );
+  }
+
+  Future<void> _startLiveLocation(Duration duration) async {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Starting live location...'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+
+    final loc = await DeviceLocationService.requestLocation(
+      askPermission: true,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+
+    if (loc == null || !loc.hasPosition) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not access location. Please enable GPS and location permission.',
+          ),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+
+    final parts = [
+      loc.city,
+      loc.country,
+    ].where((s) => s != null && s.trim().isNotEmpty).cast<String>().toList();
+    final label = parts.isNotEmpty ? parts.join(', ') : 'Live Location';
+
+    final session = await context
+        .read<ConversationProvider>()
+        .startLiveLocation(
+          context.read<AuthProvider>(),
+          widget.conversationId,
+          latitude: loc.mapX!,
+          longitude: loc.mapY!,
+          durationSeconds: duration.inSeconds,
+          label: label,
+          chatTitle: widget.chatName,
+        );
+
+    if (!mounted) return;
+    if (session == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to start live location.'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+
+    final mins = duration.inMinutes;
+    final durText = mins >= 60 ? '${duration.inHours}h' : '${mins}m';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Sharing live location for $durText'),
+        backgroundColor: const Color(0xFF16A34A),
+      ),
+    );
+  }
+
   // ── Voice recording ───────────────────────────────────────────────────────
   Future<void> _startRecording() async {
     if (!await _audioRecorder.hasPermission()) return;
@@ -331,43 +545,71 @@ class _ConversationPageState extends State<ConversationPage> {
   // ── Build ─────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final convoProvider = context.watch<ConversationProvider>();
+    final currentUserId =
+        context.read<AuthProvider>().currentUserId?.trim() ?? '';
+    final conversation = convoProvider.conversations
+        .where((c) => c.id == widget.conversationId)
+        .firstOrNull;
+    final me = widget.isGroup
+        ? conversation?.members
+              .where((m) => m.userId == currentUserId && m.leftAt == null)
+              .firstOrNull
+        : null;
+    final canSendMessages =
+        !widget.isGroup || (me?.permissions.canSendMessages ?? true);
+    final canSendMedia =
+        !widget.isGroup || (me?.permissions.canSendMedia ?? true);
+
     return ValueListenableBuilder<Color>(
       valueListenable: ChatAppearanceService.backgroundColor,
-      builder: (context, backgroundColor, _) => Scaffold(
-        backgroundColor: backgroundColor,
-        appBar: ConversationHeader(
-          conversationId: widget.conversationId,
-          chatName: widget.chatName,
-          avatar: widget.avatar,
-          isGroup: widget.isGroup,
-        ),
-        body: ColoredBox(
-          color: backgroundColor,
-          child: Column(
-            children: [
-              ConversationBody(scrollController: _scrollController),
-              ConversationInput(
-                controller: _messageController,
-                onSend: _sendMessage,
-                onLikePressed: _sendLike,
-                isRecording: _isRecording,
-                amplitudeStream: _amplitudeController?.stream,
-                onStartRecording: _startRecording,
-                onStopAndSendRecording: _stopAndSendRecording,
-                onCancelRecording: _cancelRecording,
-                onSendImage: () => _pickMedia(
-                    source: ImageSource.gallery, type: MessageType.IMAGE),
-                onSendCamera: () => _pickMedia(
-                    source: ImageSource.camera, type: MessageType.IMAGE),
-                onSendVideo: () => _pickMedia(
-                    source: ImageSource.gallery, type: MessageType.VIDEO),
-                onSendCameraVideo: () => _pickMedia(
-                    source: ImageSource.camera, type: MessageType.VIDEO),
-              ),
-            ],
+      builder: (context, backgroundColor, _) {
+        return Scaffold(
+          backgroundColor: backgroundColor,
+          appBar: ConversationHeader(
+            conversationId: widget.conversationId,
+            chatName: widget.chatName,
+            avatar: widget.avatar,
+            isGroup: widget.isGroup,
           ),
-        ),
-      ),
+          body: ConversationBackgroundView(
+            template: conversation?.backgroundTemplate,
+            fallbackColor: backgroundColor,
+            isDark: isDark,
+            child: Column(
+              children: [
+                ActiveLiveLocationBanner(conversationId: widget.conversationId),
+                ConversationBody(scrollController: _scrollController),
+                ConversationInput(
+                  controller: _messageController,
+                  onSend: _sendMessage,
+                  onLikePressed: _sendLike,
+                  isRecording: _isRecording,
+                  amplitudeStream: _amplitudeController?.stream,
+                  onStartRecording: _startRecording,
+                  onStopAndSendRecording: _stopAndSendRecording,
+                  onCancelRecording: _cancelRecording,
+                  onSendImage: () => _pickMedia(
+                      source: ImageSource.gallery, type: MessageType.IMAGE),
+                  onSendCamera: () => _pickMedia(
+                      source: ImageSource.camera, type: MessageType.IMAGE),
+                  onSendVideo: () => _pickMedia(
+                      source: ImageSource.gallery, type: MessageType.VIDEO),
+                  onSendCameraVideo: () => _pickMedia(
+                      source: ImageSource.camera, type: MessageType.VIDEO),
+                  onSendFile: _pickAndSendFile,
+                  onSendLocation: _sendCurrentLocation,
+                  onSendLiveLocation: _startLiveLocation,
+                  onPickLocationOnMap: _pickLocationOnMap,
+                  canSendMessages: canSendMessages,
+                  canSendMedia: canSendMedia,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

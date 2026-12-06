@@ -51,6 +51,8 @@ class MessageResponse {
         return name.isNotEmpty ? name : "Document";
       case MessageType.CALL:
         return "Call";
+      case MessageType.LIVE_LOCATION:
+        return "Live Location";
       case MessageType.SYSTEM:
       case MessageType.TEXT:
         return content;

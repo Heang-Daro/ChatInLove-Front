@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/model/Response/LiveLocationSessionModel.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
@@ -10,6 +11,7 @@ import 'package:love_in_chat/screen/message/CallMessageBubble.dart';
 import 'package:love_in_chat/screen/message/FileMessageBubble.dart';
 import 'package:love_in_chat/screen/message/GroupCallMessageCard.dart';
 import 'package:love_in_chat/screen/message/ImageMessageBubble.dart';
+import 'package:love_in_chat/screen/message/LocationMessageWidgets.dart';
 import 'package:love_in_chat/screen/message/MessageOptionsSheet.dart';
 import 'package:love_in_chat/screen/message/SystemMessageBubble.dart';
 import 'package:love_in_chat/screen/message/VideoMessageBubble.dart';
@@ -106,6 +108,25 @@ class _ConversationBodyState extends State<ConversationBody> {
         }
         return CallMessageBubble(content: message.content, isMe: isMe);
 
+      case MessageType.LIVE_LOCATION:
+        final liveData = LiveLocationSessionData.tryParseFromMessage(
+          content: message.content,
+          messageId: message.id,
+          conversationId: message.conversationId,
+          senderId: message.senderId,
+          senderUsername: message.senderUsername,
+          createdAt: message.createdAt,
+        );
+        if (liveData != null) {
+          return LiveLocationMessageCard(
+            initialData: liveData,
+            isMe: isMe,
+            createdAt: message.createdAt,
+            isRead: message.isRead,
+          );
+        }
+        return const Text('Live Location');
+
       case MessageType.SYSTEM:
         return SystemMessageBubble(message: message);
 
@@ -195,6 +216,16 @@ class _ConversationBodyState extends State<ConversationBody> {
                 ],
               ),
             ],
+          );
+        }
+
+        final locationData = LocationMessageData.tryParse(message.content);
+        if (locationData != null) {
+          return LocationMessageCard(
+            data: locationData,
+            isMe: isMe,
+            createdAt: message.createdAt,
+            isRead: message.isRead,
           );
         }
 
@@ -300,9 +331,15 @@ class _ConversationBodyState extends State<ConversationBody> {
                 return _buildMessageContent(context, message, isMe);
               }
 
+              final bool isLocation =
+                  message.type == MessageType.TEXT &&
+                  _editingMessageId != message.id &&
+                  LocationMessageData.tryParse(message.content) != null;
               final bool isMedia =
                   message.type == MessageType.IMAGE ||
-                  message.type == MessageType.VIDEO;
+                  message.type == MessageType.VIDEO ||
+                  message.type == MessageType.LIVE_LOCATION ||
+                  isLocation;
               final bool isEdited = message.editedAt != null;
 
               return TweenAnimationBuilder<double>(

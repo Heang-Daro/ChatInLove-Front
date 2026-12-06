@@ -95,6 +95,7 @@ flutter:
   uses-material-design: true
 
   assets:
+    - assets/icon/app_icon.png
     - assets/sounds/ringtone.mp3
     - assets/sounds/ringback.wav
     - assets/sounds/call_calling.wav

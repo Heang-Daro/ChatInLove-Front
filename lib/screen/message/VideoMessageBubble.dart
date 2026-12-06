@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 import 'package:love_in_chat/api/api.dart';
@@ -12,6 +15,69 @@ import '../../util/AnimatedComponents.dart';
 // ─────────────────────────────────────────────────────────────────────────────
 
 const List<double> _kSpeeds = [0.75, 1.0, 1.25, 1.5, 2.0];
+
+class _VideoThumbInfo {
+  final String path;
+  final Duration duration;
+
+  const _VideoThumbInfo({required this.path, required this.duration});
+}
+
+class _VideoThumbCache {
+  static const MethodChannel _channel = MethodChannel(
+    'com.example.love_in_chat/video_thumb',
+  );
+  static final Map<String, _VideoThumbInfo?> _cache = {};
+  static final Map<String, Future<_VideoThumbInfo?>> _inflight = {};
+
+  static _VideoThumbInfo? getSync(String resolvedUrl) => _cache[resolvedUrl];
+
+  static Future<_VideoThumbInfo?> fetch(
+    String resolvedUrl, {
+    String? token,
+  }) {
+    if (_cache.containsKey(resolvedUrl)) {
+      return Future.value(_cache[resolvedUrl]);
+    }
+    final existing = _inflight[resolvedUrl];
+    if (existing != null) return existing;
+
+    final future = () async {
+      if (kIsWeb || !Platform.isAndroid) {
+        _cache[resolvedUrl] = null;
+        return null;
+      }
+      try {
+        final raw = await _channel.invokeMapMethod<String, dynamic>(
+          'getVideoThumbnail',
+          {
+            'url': resolvedUrl,
+            'headers': <String, String>{
+              if (token != null && token.isNotEmpty)
+                'Authorization': 'Bearer $token',
+            },
+          },
+        );
+        final path = raw?['path']?.toString();
+        final durationMs = (raw?['durationMs'] as num?)?.toInt() ?? 0;
+        if (path != null && path.isNotEmpty && File(path).existsSync()) {
+          final info = _VideoThumbInfo(
+            path: path,
+            duration: Duration(milliseconds: durationMs),
+          );
+          _cache[resolvedUrl] = info;
+          return info;
+        }
+      } catch (_) {}
+      _cache[resolvedUrl] = null;
+      return null;
+    }();
+
+    _inflight[resolvedUrl] = future;
+    future.whenComplete(() => _inflight.remove(resolvedUrl));
+    return future;
+  }
+}
 
 /// Creates a network controller that sends the JWT in the request headers.
 /// (`Range` requests are added by the platform player itself - `Accept-Ranges`
@@ -131,6 +197,7 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
 
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
+  _VideoThumbInfo? _thumb;
 
   bool get _hasPlayer => _controller?.value.isInitialized ?? false;
 
@@ -138,6 +205,22 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _loadThumbnail();
+  }
+
+  void _loadThumbnail() {
+    final resolved = resolveFileUrl(widget.videoUrl);
+    final cached = _VideoThumbCache.getSync(resolved);
+    if (cached != null) {
+      _thumb = cached;
+      return;
+    }
+    final token = Provider.of<AuthProvider>(context, listen: false).accessToken;
+    _VideoThumbCache.fetch(resolved, token: token).then((info) {
+      if (mounted && info != null) {
+        setState(() => _thumb = info);
+      }
+    });
   }
 
   @override
@@ -147,6 +230,8 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
     // (No setState needed - a rebuild follows.)
     if (oldWidget.videoUrl != widget.videoUrl) {
       _release(clearError: true);
+      _thumb = null;
+      _loadThumbnail();
     }
   }
 
@@ -378,68 +463,122 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
   }
 
   Widget _placeholder() {
+    final thumbPath = _thumb?.path;
+    if (thumbPath != null && File(thumbPath).existsSync()) {
+      return Image.file(
+        File(thumbPath),
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => _fallbackSurface(),
+      );
+    }
+    return _fallbackSurface();
+  }
+
+  Widget _fallbackSurface() {
     return Container(
-      color: Colors.black87,
-      child: Center(
-        child: _initializing
-            ? const SizedBox(
-          width: 26,
-          height: 26,
-          child: CircularProgressIndicator(
-            strokeWidth: 2,
-            color: Colors.white70,
-          ),
-        )
-            : Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              _failed
-                  ? Icons.error_outline_rounded
-                  : Icons.videocam_rounded,
-              color: _failed ? Colors.redAccent : Colors.white70,
-              size: 34,
-            ),
-            const SizedBox(height: 6),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Text(
-                _failed ? 'Tap to retry' : 'Tap to play',
-                style: TextStyle(
-                  color: _failed ? Colors.redAccent : Colors.white70,
-                  fontSize: 11,
-                ),
-              ),
-            ),
-          ],
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF281922), Color(0xFF151018)],
         ),
       ),
     );
   }
 
   Widget _centerButton() {
-    // While loading, the spinner is the only thing shown.
-    if (_initializing) return const SizedBox.shrink();
+    if (_initializing) {
+      return Container(
+        color: Colors.black.withValues(alpha: 0.35),
+        alignment: Alignment.center,
+        child: const SizedBox(
+          width: 30,
+          height: 30,
+          child: CircularProgressIndicator(
+            strokeWidth: 2.5,
+            color: Colors.white,
+          ),
+        ),
+      );
+    }
+
+    final dur = _thumb?.duration ?? Duration.zero;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: _start,
-      child: Container(
-        color: Colors.black.withValues(alpha: 0.25),
-        alignment: Alignment.center,
-        child: Container(
-          width: 52,
-          height: 52,
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.45),
-            shape: BoxShape.circle,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Container(color: Colors.black.withValues(alpha: 0.20)),
+          // Top-left video pill (duration or VIDEO label)
+          Positioned(
+            top: 8,
+            left: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.videocam_rounded,
+                    color: Colors.white,
+                    size: 13,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    dur > Duration.zero ? _formatDuration(dur) : 'Video',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-          child: Icon(
-            _failed ? Icons.refresh_rounded : Icons.play_arrow_rounded,
-            color: Colors.white,
-            size: 34,
+          // Clean single circular play/retry button (no overlapping camera icon)
+          Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 54,
+                  height: 54,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.52),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.35),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Icon(
+                    _failed ? Icons.refresh_rounded : Icons.play_arrow_rounded,
+                    color: _failed ? Colors.redAccent : Colors.white,
+                    size: 34,
+                  ),
+                ),
+                if (_failed) ...[
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Tap to retry',
+                    style: TextStyle(
+                      color: Colors.redAccent,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }

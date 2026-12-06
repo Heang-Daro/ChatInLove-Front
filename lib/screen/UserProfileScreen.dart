@@ -9,11 +9,14 @@ import 'package:love_in_chat/model/emun/ConversationStatus.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'ConversationPage.dart';
+import 'setting_util/AccountSwitcherScreen.dart';
+import 'setting_util/account_settings_screen.dart';
+import 'setting_util/notification_settings_screen.dart';
 import 'setting_util/privacy_security_screen.dart';
 
 const Color _brand = Colors.pinkAccent;
-const double _bannerHeight = 190;
-const double _avatarRadius = 52;
+const double _bannerHeight = 204;
+const double _avatarRadius = 54;
 
 /// Unified profile screen.
 ///   • [isOwner] = true  → edit controls (avatar, banner, privacy, log out)
@@ -264,13 +267,31 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                       tag: 'banner',
                       child: ClipRRect(
                         borderRadius: const BorderRadius.vertical(
-                            bottom: Radius.circular(24)),
+                            bottom: Radius.circular(28)),
                         child: SizedBox(
                           width: double.infinity,
                           height: _bannerHeight,
-                          child: _NetworkImage(
-                            url: foregroundUrl,
-                            fallback: const _BannerPlaceholder(),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              _NetworkImage(
+                                url: foregroundUrl,
+                                fallback: const _BannerPlaceholder(),
+                              ),
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Colors.black.withValues(alpha: 0.08),
+                                      Colors.transparent,
+                                      Colors.black.withValues(alpha: 0.28),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -279,17 +300,42 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                 ),
                 if (widget.isOwner)
                   Positioned(
-                    right: 12,
-                    top: 12,
-                    child: SafeArea(
-                      child: IconButton.filledTonal(
-                        tooltip: 'Change banner',
-                        onPressed: _uploadingForeground
+                    right: 14,
+                    bottom: _avatarRadius + 12,
+                    child: Material(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(20),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: _uploadingForeground
                             ? null
                             : () => _pickAndUpload(foreground: true),
-                        icon: _uploadingForeground
-                            ? const _Spinner(size: 20)
-                            : const Icon(Icons.wallpaper_outlined),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 7),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _uploadingForeground
+                                  ? const _Spinner(
+                                      size: 15, color: Colors.white)
+                                  : const Icon(
+                                      Icons.photo_camera_outlined,
+                                      size: 16,
+                                      color: Colors.white,
+                                    ),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'Cover',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -297,6 +343,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                   bottom: 0,
                   child: _AvatarWithEdit(
                     url: avatarUrl,
+                    username: username,
                     isOwner: widget.isOwner,
                     uploading: _uploadingProfile,
                     onView: () => _openImage(avatarUrl, 'avatar'),
@@ -306,9 +353,9 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
               ],
             ),
 
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
 
-            // ── Name + email ────────────────────────────────────────────────
+            // ── Name + email pill ───────────────────────────────────────────
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Column(children: [
@@ -318,21 +365,59 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.bold, color: _brand),
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                  ),
                 ),
                 if (email.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    email,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodyMedium
-                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  const SizedBox(height: 8),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () async {
+                      await Clipboard.setData(ClipboardData(text: email));
+                      _toast('Email copied');
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest
+                            .withValues(alpha: 0.65),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.alternate_email_rounded,
+                            size: 14,
+                            color: _brand,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              email,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Icon(
+                            Icons.copy_rounded,
+                            size: 13,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ]),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 22),
 
             // ── Visitor primary action ──────────────────────────────────────
             if (!widget.isOwner) ...[
@@ -359,41 +444,95 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
 
   // ── Owner menu ────────────────────────────────────────────────────────────
   Widget _ownerMenu(BuildContext context, String email) {
-    return Column(children: [
-      Card(
-        elevation: 0,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: Theme.of(context).dividerColor),
-        ),
-        child: ListTile(
-          leading: const Icon(Icons.lock_outline, color: _brand),
-          title: const Text('Privacy & security'),
-          subtitle: const Text('Edit your details and change your password'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const PrivacySecurityScreen()),
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          elevation: 0,
+          color: scheme.surfaceContainerLow,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+          ),
+          child: Column(
+            children: [
+              _ProfileMenuTile(
+                icon: Icons.person_outline_rounded,
+                title: 'Account',
+                subtitle: 'Profile details & sign-in info',
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => const AccountSettingsScreen()),
+                ),
+              ),
+              const Divider(height: 1, indent: 60),
+              _ProfileMenuTile(
+                icon: Icons.lock_outline_rounded,
+                title: 'Privacy & security',
+                subtitle: 'Edit your details and change password',
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => const PrivacySecurityScreen()),
+                ),
+              ),
+              const Divider(height: 1, indent: 60),
+              _ProfileMenuTile(
+                icon: Icons.notifications_none_rounded,
+                title: 'Notifications',
+                subtitle: 'Message alerts, sounds & call ringtone',
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => const NotificationSettingsScreen()),
+                ),
+              ),
+              const Divider(height: 1, indent: 60),
+              _ProfileMenuTile(
+                icon: Icons.switch_account_outlined,
+                title: 'Switch account',
+                subtitle: 'Switch between saved accounts or add a new one',
+                onTap: () => showAccountSwitcherSheet(context),
+              ),
+            ],
           ),
         ),
-      ),
-      const SizedBox(height: 12),
-      Card(
-        elevation: 0,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: Theme.of(context).dividerColor),
+        const SizedBox(height: 14),
+        Card(
+          elevation: 0,
+          color: Colors.redAccent.withValues(alpha: 0.08),
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: Colors.redAccent.withValues(alpha: 0.25)),
+          ),
+          child: ListTile(
+            leading: Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: Colors.redAccent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.logout_rounded,
+                  color: Colors.redAccent, size: 20),
+            ),
+            title: const Text(
+              'Log out',
+              style: TextStyle(
+                color: Colors.redAccent,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right, color: Colors.redAccent),
+            onTap: _confirmLogout,
+          ),
         ),
-        child: ListTile(
-          leading: const Icon(Icons.logout, color: Colors.redAccent),
-          title: const Text('Log out',
-              style: TextStyle(color: Colors.redAccent)),
-          onTap: _confirmLogout,
-        ),
-      ),
-    ]);
+      ],
+    );
   }
 
   // ── Visitor info (read-only) ──────────────────────────────────────────────
@@ -423,9 +562,53 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
   }
 }
 
+class _ProfileMenuTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _ProfileMenuTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      leading: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: _brand.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Icon(icon, color: _brand, size: 20),
+      ),
+      title: Text(
+        title,
+        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+      ),
+      subtitle: Text(
+        subtitle,
+        style: TextStyle(
+          fontSize: 12.5,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: onTap,
+    );
+  }
+}
+
 // ── Avatar with optional edit button ─────────────────────────────────────────
 class _AvatarWithEdit extends StatelessWidget {
   final String? url;
+  final String username;
   final bool isOwner;
   final bool uploading;
   final VoidCallback onView;
@@ -433,6 +616,7 @@ class _AvatarWithEdit extends StatelessWidget {
 
   const _AvatarWithEdit({
     required this.url,
+    required this.username,
     required this.isOwner,
     required this.uploading,
     required this.onView,
@@ -442,6 +626,9 @@ class _AvatarWithEdit extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final surface = Theme.of(context).colorScheme.surface;
+    final initial =
+        username.trim().isNotEmpty ? username.trim()[0].toUpperCase() : '?';
+
     return Stack(alignment: Alignment.bottomRight, children: [
       GestureDetector(
         onTap: onView,
@@ -449,7 +636,17 @@ class _AvatarWithEdit extends StatelessWidget {
           tag: 'avatar',
           child: Container(
             padding: const EdgeInsets.all(4), // ring that separates avatar from banner
-            decoration: BoxDecoration(color: surface, shape: BoxShape.circle),
+            decoration: BoxDecoration(
+              color: surface,
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.14),
+                  blurRadius: 14,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
             child: ClipOval(
               child: SizedBox(
                 width: _avatarRadius * 2,
@@ -457,9 +654,16 @@ class _AvatarWithEdit extends StatelessWidget {
                 child: _NetworkImage(
                   url: url,
                   fallback: Container(
-                    color: Colors.pinkAccent.withValues(alpha: 0.12),
-                    child: const Icon(Icons.person,
-                        size: 56, color: _brand),
+                    color: Colors.pinkAccent.withValues(alpha: 0.14),
+                    alignment: Alignment.center,
+                    child: Text(
+                      initial,
+                      style: const TextStyle(
+                        fontSize: 38,
+                        fontWeight: FontWeight.bold,
+                        color: _brand,
+                      ),
+                    ),
                   ),
                 ),
               ),

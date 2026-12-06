@@ -30,8 +30,10 @@ class AuthProvider extends ChangeNotifier {
   static const _timeout = Duration(seconds: 15);
   String? _accessToken;
   String? _refreshToken;
+  String? get currentRefreshToken => _refreshToken;
   bool _isLoading = false;
   bool _isInitialized = false;
+  bool _tokenRefreshBound = false;
   String? _errorMessage;
   Completer<bool>? _refreshing;
 
@@ -108,6 +110,7 @@ class AuthProvider extends ChangeNotifier {
         if (syncTokens) {
           syncFcmToken();
           syncPushTokens();
+          _bindTokenRefreshListener();
         }
       }
     } catch (e) {
@@ -122,6 +125,21 @@ class AuthProvider extends ChangeNotifier {
     final token = _accessToken;
     if (token == null || token.isEmpty) return;
     await _fetchUserProfile(token, syncTokens: false);
+  }
+
+  void _bindTokenRefreshListener() {
+    if (_tokenRefreshBound) return;
+    _tokenRefreshBound = true;
+    try {
+      FirebaseMessaging.instance.onTokenRefresh.listen((_) {
+        if (_accessToken != null && _accessToken!.isNotEmpty) {
+          syncFcmToken();
+          syncPushTokens();
+        }
+      });
+    } catch (e) {
+      debugPrint('[FCM Token] onTokenRefresh bind skipped: $e');
+    }
   }
 
   Future<void> syncFcmToken() async {
@@ -181,8 +199,17 @@ class AuthProvider extends ChangeNotifier {
           headers: {'Content-Type': 'application/json'}, body: json.encode({'refreshToken': rt})).timeout(_timeout);
       if (response.statusCode == 200) {
         final auth = AuthResponse.fromJson(json.decode(response.body));
-        await _saveTokens(auth.accessToken, auth.refreshToken.isNotEmpty ? auth.refreshToken : rt);
+        final nextRt = auth.refreshToken.isNotEmpty ? auth.refreshToken : rt;
+        await _saveTokens(auth.accessToken, nextRt);
         await _fetchUserProfile(auth.accessToken);
+        if (_currentUser != null) {
+          await AccountManager.updateAccount(
+            userId: _currentUser!.id,
+            refreshToken: nextRt,
+            username: _currentUser!.username,
+            profileImageUrl: _currentUser!.profileImageUrl,
+          );
+        }
         return true;
       }
       _errorMessage = 'Session expired. Please log in again.';
@@ -514,39 +541,44 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// Logs out of the current account WITHOUT removing it from the saved list,
-  /// then immediately switches to [userId]. Used by the account switcher.
+  /// Switches from the current account to [userId] WITHOUT calling `/logout`
+  /// on the server, so the current account's refresh token stays valid and
+  /// the user can switch back and forth freely.
   Future<bool> switchAccount(String userId, ConversationProviderResetter? resetter) async {
-    // Soft-logout: clear tokens but keep the account in the saved list.
     final oldUserId = currentUserId;
-    final token = _accessToken;
-    if (token != null && token.isNotEmpty) {
-      try {
-        await http.post(Uri.parse('$baseUrl/logout'), headers: {'Authorization': 'Bearer $token'})
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {}
+    final oldRt = _refreshToken;
+    if (oldUserId != null && oldRt != null && oldRt.isNotEmpty) {
+      await AccountManager.updateAccount(
+        userId: oldUserId,
+        refreshToken: oldRt,
+        username: _currentUser?.username,
+        profileImageUrl: _currentUser?.profileImageUrl,
+      );
     }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_accessKey); await prefs.remove(_refreshKey);
-    _accessToken = null; _refreshToken = null; _currentUser = null;
-    if (oldUserId != null) await CacheService.clearUser(oldUserId);
-    resetter?.call();
 
-    return switchToAccount(userId);
+    final ok = await switchToAccount(userId);
+    if (ok) {
+      if (oldUserId != null && oldUserId != userId) {
+        await CacheService.clearUser(oldUserId);
+      }
+      resetter?.call();
+    }
+    return ok;
   }
 
-  /// Clears the active session tokens and in-memory state WITHOUT removing
-  /// the account from the saved accounts list. Used when "Add account" is
-  /// tapped — the user wants to sign in with a different account while still
-  /// being able to switch back.
+  /// Clears the local active session tokens and in-memory state WITHOUT
+  /// calling `/logout` on the server and WITHOUT removing the account from
+  /// the saved accounts list. Used when "Add account" is tapped.
   Future<void> softLogout() async {
-    final token = _accessToken;
-    if (token != null && token.isNotEmpty) {
-      try {
-        await http.post(Uri.parse('$baseUrl/logout'),
-                headers: {'Authorization': 'Bearer $token'})
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {}
+    final oldUserId = currentUserId;
+    final oldRt = _refreshToken;
+    if (oldUserId != null && oldRt != null && oldRt.isNotEmpty) {
+      await AccountManager.updateAccount(
+        userId: oldUserId,
+        refreshToken: oldRt,
+        username: _currentUser?.username,
+        profileImageUrl: _currentUser?.profileImageUrl,
+      );
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_accessKey);

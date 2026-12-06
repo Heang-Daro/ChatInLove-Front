@@ -5,7 +5,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:love_in_chat/model/Response/ConversationMemberResponse.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
+import 'package:love_in_chat/model/Response/LiveLocationSessionModel.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationStatus.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
@@ -19,6 +21,7 @@ import '../service/CacheService.dart';
 import '../service/CallOverlayController.dart';
 import '../service/CallSignalingService.dart';
 import '../service/IceServersProvider.dart';
+import '../service/LiveLocationBackgroundService.dart';
 import '../service/StompService.dart';
 import '../service/ResumableUploadManager.dart';
 import '../util/DateTimeHelper.dart';
@@ -396,10 +399,15 @@ class ConversationProvider extends ChangeNotifier {
   void subscribeToActiveConversation(String conversationId) {
     _stompService.subscribeToConversation(conversationId, (message) {
       if (_activeConversationId == conversationId) {
-        if (!_currentMessages.any((m) => m.id == message.id)) {
+        final existingIdx = _currentMessages.indexWhere(
+          (m) => m.id == message.id,
+        );
+        if (existingIdx == -1) {
           _currentMessages.insert(0, message);
           _typingTimer?.cancel();
           _activeTypingUser = null;
+        } else {
+          _currentMessages[existingIdx] = message;
         }
       }
 
@@ -420,6 +428,7 @@ class ConversationProvider extends ChangeNotifier {
           lastMessage: message,
           status: targetChat.status,
           requesterId: targetChat.requesterId,
+          backgroundTemplate: targetChat.backgroundTemplate,
         );
         _conversations.insert(0, updatedChat);
       }
@@ -455,6 +464,11 @@ class ConversationProvider extends ChangeNotifier {
       }
       notifyListeners();
     });
+
+    _stompService.subscribeToLiveLocation(
+      conversationId,
+      _handleLiveLocationEvent,
+    );
   }
 
   void sendTyping(String conversationId, {bool isTyping = true}) {
@@ -965,6 +979,7 @@ class ConversationProvider extends ChangeNotifier {
             lastMessage: newMessage,
             status: targetChat.status,
             requesterId: targetChat.requesterId,
+            backgroundTemplate: targetChat.backgroundTemplate,
           );
           _conversations.insert(0, updatedChat);
         } else {
@@ -1026,6 +1041,56 @@ class ConversationProvider extends ChangeNotifier {
     }
   }
 
+  Future<Map<String, dynamic>?> _uploadFileRaw(
+    AuthProvider authProvider,
+    List<int> bytes,
+    String fileName,
+  ) async {
+    try {
+      final uri = Uri.parse('$REST_URL/api/files/upload');
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            final request = http.MultipartRequest('POST', uri);
+            request.headers['Authorization'] = 'Bearer $token';
+            request.files.add(
+              http.MultipartFile.fromBytes('file', bytes, filename: fileName),
+            );
+            final streamedResponse = await request.send();
+            return await http.Response.fromStream(streamedResponse);
+          })
+          .timeout(_timeout);
+
+      if (response.statusCode == 200) {
+        final decoded = json.decode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          return decoded;
+        }
+      } else {
+        _errorMessage = "Failed to upload file (${response.statusCode})";
+      }
+    } catch (e) {
+      debugPrint('Error uploading file: $e');
+      _errorMessage = "Error uploading file. Check connection.";
+    }
+    return null;
+  }
+
+  Future<String?> uploadBackgroundImage(
+    AuthProvider authProvider,
+    List<int> bytes,
+    String fileName,
+  ) async {
+    _errorMessage = null;
+    final data = await _uploadFileRaw(authProvider, bytes, fileName);
+    if (data == null) {
+      notifyListeners();
+      return null;
+    }
+    final url = (data['url'] ?? data['fileUrl'])?.toString().trim();
+    if (url == null || url.isEmpty) return null;
+    return url;
+  }
+
   Future<bool> uploadAndSendMessage(
     AuthProvider authProvider,
     String conversationId,
@@ -1034,46 +1099,25 @@ class ConversationProvider extends ChangeNotifier {
     MessageType? overrideType,
   }) async {
     _errorMessage = null;
-    try {
-      final token = authProvider.accessToken;
-      if (token == null) return false;
+    final data = await _uploadFileRaw(authProvider, bytes, fileName);
+    if (data != null) {
+      final String fileUrl = (data['url'] ?? data['fileUrl'])?.toString() ?? '';
 
-      final uri = Uri.parse('$REST_URL/api/files/upload');
-      final request = http.MultipartRequest('POST', uri);
-      request.headers['Authorization'] = 'Bearer $token';
-
-      request.files.add(
-        http.MultipartFile.fromBytes('file', bytes, filename: fileName),
-      );
-
-      final streamedResponse = await request.send().timeout(_timeout);
-      final response = await http.Response.fromStream(streamedResponse);
-
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        String fileUrl = data['url'] ?? data['fileUrl'] ?? '';
-
-        MessageType msgType = overrideType ?? MessageType.FILE;
-        if (overrideType == null && data['messageType'] != null) {
-          final typeStr = data['messageType'].toString().toUpperCase();
-          msgType = MessageType.values.firstWhere(
-            (e) => e.name.toUpperCase() == typeStr,
-            orElse: () => MessageType.FILE,
-          );
-        }
-
-        return await sendMessage(
-          authProvider,
-          conversationId,
-          fileUrl,
-          type: msgType,
+      MessageType msgType = overrideType ?? MessageType.FILE;
+      if (overrideType == null && data['messageType'] != null) {
+        final typeStr = data['messageType'].toString().toUpperCase();
+        msgType = MessageType.values.firstWhere(
+          (e) => e.name.toUpperCase() == typeStr,
+          orElse: () => MessageType.FILE,
         );
-      } else {
-        _errorMessage = "Failed to upload file (${response.statusCode})";
       }
-    } catch (e) {
-      debugPrint('Error uploading file: $e');
-      _errorMessage = "Error uploading file. Check connection.";
+
+      return await sendMessage(
+        authProvider,
+        conversationId,
+        fileUrl,
+        type: msgType,
+      );
     }
     notifyListeners();
     return false;
@@ -1168,29 +1212,565 @@ class ConversationProvider extends ChangeNotifier {
     }
   }
 
+  void _updateConversationMembersLocally(
+    String conversationId,
+    List<ConversationMemberResponse> members,
+  ) {
+    final idx = _conversations.indexWhere((c) => c.id == conversationId);
+    if (idx == -1) return;
+    _conversations[idx] = _conversations[idx].copyWith(members: members);
+    notifyListeners();
+  }
+
+  bool _applyMembersResponse(String conversationId, String responseBody) {
+    if (responseBody.trim().isEmpty) return false;
+    try {
+      final decoded = jsonDecode(responseBody);
+      List<dynamic>? rawList;
+      if (decoded is List) {
+        rawList = decoded;
+      } else if (decoded is Map<String, dynamic>) {
+        if (decoded['members'] is List) {
+          rawList = decoded['members'] as List<dynamic>;
+        } else if (decoded['data'] is List) {
+          rawList = decoded['data'] as List<dynamic>;
+        }
+      }
+      if (rawList != null) {
+        final members = rawList
+            .whereType<Map>()
+            .map(
+              (m) => ConversationMemberResponse.fromJson(
+                Map<String, dynamic>.from(m),
+              ),
+            )
+            .toList();
+        _updateConversationMembersLocally(conversationId, members);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<List<ConversationMemberResponse>?> fetchConversationMembers(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
+    try {
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse('$baseUrl/$conversationId/members'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
+
+      if (response.statusCode == 200) {
+        if (_applyMembersResponse(conversationId, response.body)) {
+          final idx = _conversations.indexWhere((c) => c.id == conversationId);
+          return idx != -1 ? _conversations[idx].members : null;
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint("Error fetching group members: $e");
+      return null;
+    }
+  }
+
   Future<bool> addMembersToGroup(
     AuthProvider authProvider,
     String conversationId,
-    List<String> newMemberIds,
-  ) async {
+    List<String> newMemberIds, {
+    String? role,
+    MemberPermissions? permissions,
+  }) async {
     try {
+      final Map<String, dynamic> payload = {'userIds': newMemberIds};
+      if (role != null && role.isNotEmpty) {
+        payload['role'] = role;
+      }
+      if (permissions != null) {
+        payload['permissions'] = permissions.toJson();
+      }
+
       final response = await authProvider
           .authorizedRequest((token) async {
             return await http.post(
               Uri.parse('$baseUrl/$conversationId/members'),
               headers: _headers(token),
-              body: jsonEncode({'memberIds': newMemberIds}),
+              body: jsonEncode(payload),
             );
           })
           .timeout(_timeout);
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        await fetchConversations(authProvider);
+        if (!_applyMembersResponse(conversationId, response.body)) {
+          final fetched = await fetchConversationMembers(
+            authProvider,
+            conversationId,
+          );
+          if (fetched == null) {
+            await fetchConversations(authProvider);
+          }
+        }
         return true;
       }
       return false;
     } catch (e) {
       debugPrint("Error adding group members: $e");
+      return false;
+    }
+  }
+
+  Future<bool> removeGroupMember(
+    AuthProvider authProvider,
+    String conversationId,
+    String memberUserId,
+  ) async {
+    try {
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.delete(
+              Uri.parse('$baseUrl/$conversationId/members/$memberUserId'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
+
+      if (response.statusCode == 200 || response.statusCode == 204) {
+        final idx = _conversations.indexWhere((c) => c.id == conversationId);
+        if (idx != -1) {
+          final updatedMembers = _conversations[idx].members
+              .where((m) => m.userId != memberUserId)
+              .toList();
+          _conversations[idx] = _conversations[idx].copyWith(
+            members: updatedMembers,
+          );
+          notifyListeners();
+        }
+        return true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint("Error removing group member: $e");
+      return false;
+    }
+  }
+
+  Future<bool> updateMemberPermissions(
+    AuthProvider authProvider,
+    String conversationId,
+    String memberUserId, {
+    String? role,
+    Map<String, dynamic>? permissions,
+  }) async {
+    try {
+      final Map<String, dynamic> payload = {};
+      if (role != null && role.isNotEmpty) {
+        payload['role'] = role;
+      }
+      if (permissions != null) {
+        payload.addAll(permissions);
+      }
+
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.patch(
+              Uri.parse(
+                '$baseUrl/$conversationId/members/$memberUserId/permissions',
+              ),
+              headers: _headers(token),
+              body: jsonEncode(payload),
+            );
+          })
+          .timeout(_timeout);
+
+      if (response.statusCode == 200 || response.statusCode == 204) {
+        bool updatedFromBody = false;
+        if (response.body.trim().isNotEmpty) {
+          try {
+            final decoded = jsonDecode(response.body);
+            if (decoded is Map<String, dynamic> &&
+                decoded.containsKey('userId')) {
+              final updatedMember = ConversationMemberResponse.fromJson(
+                decoded,
+              );
+              final idx = _conversations.indexWhere(
+                (c) => c.id == conversationId,
+              );
+              if (idx != -1) {
+                final members = _conversations[idx].members
+                    .map((m) => m.userId == memberUserId ? updatedMember : m)
+                    .toList();
+                _conversations[idx] = _conversations[idx].copyWith(
+                  members: members,
+                );
+                notifyListeners();
+                updatedFromBody = true;
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (!updatedFromBody) {
+          final idx = _conversations.indexWhere((c) => c.id == conversationId);
+          if (idx != -1) {
+            final members = _conversations[idx].members.map((m) {
+              if (m.userId != memberUserId) return m;
+              return m.copyWith(
+                role: role ?? m.role,
+                permissions: permissions != null
+                    ? m.permissions.copyWith(
+                        canSendMessages:
+                            permissions['canSendMessages'] as bool?,
+                        canSendMedia: permissions['canSendMedia'] as bool?,
+                        canAddMembers: permissions['canAddMembers'] as bool?,
+                        canRemoveMembers:
+                            permissions['canRemoveMembers'] as bool?,
+                        canEditGroupInfo:
+                            permissions['canEditGroupInfo'] as bool?,
+                        canStartCalls: permissions['canStartCalls'] as bool?,
+                      )
+                    : null,
+              );
+            }).toList();
+            _conversations[idx] = _conversations[idx].copyWith(
+              members: members,
+            );
+            notifyListeners();
+          }
+        }
+        return true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint("Error updating member permissions: $e");
+      return false;
+    }
+  }
+
+  Future<bool> updateBackgroundTemplate(
+    AuthProvider authProvider,
+    String conversationId,
+    String? backgroundTemplate,
+  ) async {
+    final normalized =
+        (backgroundTemplate == null || backgroundTemplate.trim().isEmpty)
+        ? null
+        : backgroundTemplate.trim();
+    try {
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.patch(
+              Uri.parse('$baseUrl/$conversationId/background'),
+              headers: _headers(token),
+              body: jsonEncode({'backgroundTemplate': normalized}),
+            );
+          })
+          .timeout(_timeout);
+
+      if (response.statusCode == 200 || response.statusCode == 204) {
+        final idx = _conversations.indexWhere((c) => c.id == conversationId);
+        if (idx != -1) {
+          _conversations[idx] = _conversations[idx].copyWith(
+            backgroundTemplate: normalized,
+            clearBackgroundTemplate: normalized == null,
+          );
+          notifyListeners();
+        }
+        return true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint("Error updating background template: $e");
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5b. Live Location Sharing
+  // ---------------------------------------------------------------------------
+
+  final Map<String, Map<String, LiveLocationSessionData>>
+  _liveLocationsByConversation = {};
+
+  List<LiveLocationSessionData> activeLiveLocationsFor(String conversationId) {
+    final map = _liveLocationsByConversation[conversationId];
+    if (map == null || map.isEmpty) return const [];
+    final active = map.values.where((s) => s.isActive).toList()
+      ..sort(
+        (a, b) => (b.startedAt ?? DateTime(0)).compareTo(
+          a.startedAt ?? DateTime(0),
+        ),
+      );
+    return active;
+  }
+
+  LiveLocationSessionData? liveLocationBySession(
+    String conversationId,
+    String sessionId,
+  ) {
+    return _liveLocationsByConversation[conversationId]?[sessionId];
+  }
+
+  void _upsertLiveLocationSession(LiveLocationSessionData session) {
+    if (session.conversationId.isEmpty || session.sessionId.isEmpty) return;
+    final bySession = _liveLocationsByConversation.putIfAbsent(
+      session.conversationId,
+      () => {},
+    );
+    if (session.status == 'ACTIVE') {
+      // Backend closes any prior ACTIVE session by the same user in this chat.
+      bySession.updateAll((key, existing) {
+        if (existing.userId == session.userId &&
+            existing.sessionId != session.sessionId &&
+            existing.status == 'ACTIVE') {
+          return existing.copyWith(status: 'ENDED');
+        }
+        return existing;
+      });
+    }
+    bySession[session.sessionId] = session;
+  }
+
+  void _handleLiveLocationEvent(Map<String, dynamic> raw) {
+    try {
+      final event = LiveLocationSessionData.fromJson(raw);
+      if (event.conversationId.isEmpty || event.sessionId.isEmpty) return;
+
+      _upsertLiveLocationSession(event);
+
+      if (event.eventType == 'LIVE_LOCATION_ENDED' ||
+          event.eventType == 'LIVE_LOCATION_EXPIRED' ||
+          event.status != 'ACTIVE') {
+        if (LiveLocationBackgroundService.activeSessionId == event.sessionId) {
+          unawaited(LiveLocationBackgroundService.stop());
+        }
+      }
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Error handling live location event: $e');
+    }
+  }
+
+  Future<void> fetchActiveLiveLocations(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
+    try {
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse('$baseUrl/$conversationId/live-locations'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is List) {
+          final Map<String, LiveLocationSessionData> next = {};
+          for (final item in decoded.whereType<Map>()) {
+            final session = LiveLocationSessionData.fromJson(
+              Map<String, dynamic>.from(item),
+            );
+            if (session.sessionId.isNotEmpty) {
+              next[session.sessionId] = session;
+            }
+          }
+          _liveLocationsByConversation[conversationId] = next;
+          notifyListeners();
+        }
+      }
+    } catch (e) {
+      debugPrint('Error fetching active live locations: $e');
+    }
+  }
+
+  Future<LiveLocationSessionData?> startLiveLocation(
+    AuthProvider authProvider,
+    String conversationId, {
+    required double latitude,
+    required double longitude,
+    required int durationSeconds,
+    String? label,
+    double? heading,
+    double? speed,
+    String chatTitle = 'Chat',
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'latitude': latitude,
+        'longitude': longitude,
+        'durationSeconds': durationSeconds,
+        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+        if (heading != null) 'heading': heading,
+        if (speed != null) 'speed': speed,
+      };
+
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse('$baseUrl/$conversationId/live-locations'),
+              headers: _headers(token),
+              body: jsonEncode(body),
+            );
+          })
+          .timeout(_timeout);
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final session = LiveLocationSessionData.fromJson(decoded);
+        _upsertLiveLocationSession(session);
+        _stompService.subscribeToLiveLocation(
+          conversationId,
+          _handleLiveLocationEvent,
+        );
+
+        final token = authProvider.accessToken ?? '';
+        final expiresAt =
+            session.expiresAt ??
+            DateTime.now().add(Duration(seconds: durationSeconds));
+
+        if (token.isNotEmpty && session.sessionId.isNotEmpty) {
+          await LiveLocationBackgroundService.start(
+            accessToken: token,
+            conversationId: conversationId,
+            sessionId: session.sessionId,
+            expiresAt: expiresAt,
+            chatTitle: chatTitle,
+            onFallbackPosition: (pos) {
+              if (_stompService.isConnected) {
+                _stompService.sendLiveLocationUpdate(
+                  conversationId,
+                  sessionId: session.sessionId,
+                  latitude: pos.latitude,
+                  longitude: pos.longitude,
+                  heading: pos.heading >= 0 ? pos.heading : null,
+                  speed: pos.speed >= 0 ? pos.speed : null,
+                );
+              } else {
+                unawaited(
+                  updateLiveLocationRest(
+                    authProvider,
+                    conversationId,
+                    session.sessionId,
+                    latitude: pos.latitude,
+                    longitude: pos.longitude,
+                    heading: pos.heading >= 0 ? pos.heading : null,
+                    speed: pos.speed >= 0 ? pos.speed : null,
+                  ),
+                );
+              }
+            },
+            onExpired: () {
+              final cur = liveLocationBySession(
+                conversationId,
+                session.sessionId,
+              );
+              if (cur != null) {
+                _upsertLiveLocationSession(cur.copyWith(status: 'EXPIRED'));
+                notifyListeners();
+              }
+            },
+          );
+        }
+
+        notifyListeners();
+        return session;
+      }
+      return null;
+    } catch (e) {
+      debugPrint('Error starting live location: $e');
+      return null;
+    }
+  }
+
+  Future<bool> updateLiveLocationRest(
+    AuthProvider authProvider,
+    String conversationId,
+    String sessionId, {
+    required double latitude,
+    required double longitude,
+    double? heading,
+    double? speed,
+    String? label,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'latitude': latitude,
+        'longitude': longitude,
+        if (heading != null) 'heading': heading,
+        if (speed != null) 'speed': speed,
+        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+      };
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.patch(
+              Uri.parse(
+                '$baseUrl/$conversationId/live-locations/$sessionId',
+              ),
+              headers: _headers(token),
+              body: jsonEncode(body),
+            );
+          })
+          .timeout(_timeout);
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        _upsertLiveLocationSession(LiveLocationSessionData.fromJson(decoded));
+        notifyListeners();
+        return true;
+      }
+      if (response.statusCode == 409 || response.statusCode == 410) {
+        await LiveLocationBackgroundService.stop();
+      }
+      return false;
+    } catch (e) {
+      debugPrint('Error updating live location: $e');
+      return false;
+    }
+  }
+
+  Future<bool> stopLiveLocation(
+    AuthProvider authProvider,
+    String conversationId,
+    String sessionId,
+  ) async {
+    try {
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.post(
+              Uri.parse(
+                '$baseUrl/$conversationId/live-locations/$sessionId/stop',
+              ),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
+
+      if (response.statusCode == 200 ||
+          response.statusCode == 204 ||
+          response.statusCode == 404 ||
+          response.statusCode == 410) {
+        if (LiveLocationBackgroundService.activeSessionId == sessionId) {
+          await LiveLocationBackgroundService.stop();
+        }
+        final existing = liveLocationBySession(conversationId, sessionId);
+        if (existing != null) {
+          _upsertLiveLocationSession(
+            existing.copyWith(status: 'ENDED', endedAt: DateTime.now()),
+          );
+        }
+        notifyListeners();
+        return true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('Error stopping live location: $e');
       return false;
     }
   }
@@ -1372,6 +1952,7 @@ class ConversationProvider extends ChangeNotifier {
         lastMessage: originalChat.lastMessage,
         status: originalChat.status,
         requesterId: originalChat.requesterId,
+        backgroundTemplate: originalChat.backgroundTemplate,
       );
       notifyListeners();
     }
@@ -1480,6 +2061,7 @@ class ConversationProvider extends ChangeNotifier {
           lastMessage: m,
           status: targetChat.status,
           requesterId: targetChat.requesterId,
+          backgroundTemplate: targetChat.backgroundTemplate,
         );
         _conversations.insert(0, updatedChat);
       } else {

@@ -28,6 +28,8 @@ class StompService {
 
   final Map<String, Function(MessageResponse)> _activeConversationSubscriptions = {};
   final Map<String, Function(Map<String, dynamic>)> _activeTypingSubscriptions = {};
+  final Map<String, Function(Map<String, dynamic>)>
+      _activeLiveLocationSubscriptions = {};
 
   final List<VoidCallback> _pendingSubscriptions = [];
   final List<VoidCallback> _pendingSignals = [];
@@ -131,6 +133,11 @@ class StompService {
           // 3. Re-bind active typing topic subscriptions
           _activeTypingSubscriptions.forEach((id, callback) {
             _doSubscribeTyping(id, callback);
+          });
+
+          // 3.5. Re-bind active live location subscriptions
+          _activeLiveLocationSubscriptions.forEach((id, callback) {
+            _doSubscribeLiveLocation(id, callback);
           });
 
           // 4. Flush any pending subscriptions
@@ -260,6 +267,64 @@ class StompService {
     }
   }
 
+  void _doSubscribeLiveLocation(
+    String conversationId,
+    Function(Map<String, dynamic>) onEvent,
+  ) {
+    if (_stompClient == null || !_isConnected) return;
+    _stompClient!.subscribe(
+      destination: '/topic/conversations/$conversationId/live-location',
+      callback: (StompFrame frame) {
+        if (frame.body != null) {
+          try {
+            final data = json.decode(frame.body!) as Map<String, dynamic>;
+            onEvent(data);
+          } catch (e) {
+            debugPrint('Error parsing live location event: $e');
+          }
+        }
+      },
+    );
+  }
+
+  void subscribeToLiveLocation(
+    String conversationId,
+    Function(Map<String, dynamic>) onEvent,
+  ) {
+    _activeLiveLocationSubscriptions[conversationId] = onEvent;
+    if (_isConnected && _stompClient != null) {
+      _doSubscribeLiveLocation(conversationId, onEvent);
+    } else {
+      _pendingSubscriptions.add(
+        () => _doSubscribeLiveLocation(conversationId, onEvent),
+      );
+    }
+  }
+
+  void sendLiveLocationUpdate(
+    String conversationId, {
+    required String sessionId,
+    required double latitude,
+    required double longitude,
+    double? heading,
+    double? speed,
+    String? label,
+  }) {
+    if (!_isConnected || _stompClient == null) return;
+    final body = <String, dynamic>{
+      'sessionId': sessionId,
+      'latitude': latitude,
+      'longitude': longitude,
+      if (heading != null) 'heading': heading,
+      if (speed != null) 'speed': speed,
+      if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+    };
+    _stompClient!.send(
+      destination: '/app/chat.live-location/$conversationId',
+      body: json.encode(body),
+    );
+  }
+
   // NEW: Added method to send messages easily from Flutter UI
   void sendMessage(String conversationId, String content, {MessageType? type}) {
     if (_isConnected && _stompClient != null) {
@@ -313,6 +378,7 @@ class StompService {
     _pendingSignals.clear();
     _activeConversationSubscriptions.clear();
     _activeTypingSubscriptions.clear();
+    _activeLiveLocationSubscriptions.clear();
     _signalingCallbacks.clear();
     _liveSignalSubscriptions.clear();
     debugPrint('STOMP client deactivated and cleaned up.');

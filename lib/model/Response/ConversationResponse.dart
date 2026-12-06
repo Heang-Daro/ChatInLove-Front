@@ -15,6 +15,7 @@ class ConversationResponse {
   final MessageResponse? lastMessage;
   final ConversationStatus status;
   final String? requesterId;
+  final String? backgroundTemplate;
 
   ConversationResponse({
     required this.id,
@@ -27,7 +28,36 @@ class ConversationResponse {
     this.lastMessage,
     this.status = ConversationStatus.ACCEPTED,
     this.requesterId,
+    this.backgroundTemplate,
   });
+
+  ConversationResponse copyWith({
+    String? name,
+    String? description,
+    DateTime? lastMessageAt,
+    List<ConversationMemberResponse>? members,
+    MessageResponse? lastMessage,
+    ConversationStatus? status,
+    String? requesterId,
+    String? backgroundTemplate,
+    bool clearBackgroundTemplate = false,
+  }) {
+    return ConversationResponse(
+      id: id,
+      type: type,
+      name: name ?? this.name,
+      description: description ?? this.description,
+      createdAt: createdAt,
+      lastMessageAt: lastMessageAt ?? this.lastMessageAt,
+      members: members ?? this.members,
+      lastMessage: lastMessage ?? this.lastMessage,
+      status: status ?? this.status,
+      requesterId: requesterId ?? this.requesterId,
+      backgroundTemplate: clearBackgroundTemplate
+          ? null
+          : (backgroundTemplate ?? this.backgroundTemplate),
+    );
+  }
 
   factory ConversationResponse.fromJson(Map<String, dynamic> json) {
     return ConversationResponse(
@@ -54,6 +84,7 @@ class ConversationResponse {
           : null,
       status: ConversationStatus.fromJson(json['status']),
       requesterId: json['requesterId']?.toString(),
+      backgroundTemplate: json['backgroundTemplate']?.toString(),
     );
   }
 
@@ -73,6 +104,7 @@ class ConversationResponse {
       'lastMessage': lastMessage?.toJson(),
       'status': status.name,
       'requesterId': requesterId,
+      'backgroundTemplate': backgroundTemplate,
     };
   }
 }

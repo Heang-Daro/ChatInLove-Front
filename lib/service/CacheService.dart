@@ -339,6 +339,7 @@ class CacheService {
       case MessageType.TEXT:
       case MessageType.SYSTEM:
       case MessageType.CALL:
+      case MessageType.LIVE_LOCATION:
         return false;
     }
   }
