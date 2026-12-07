@@ -189,9 +189,11 @@ class _MyBotsScreenState extends State<MyBotsScreen> {
       ),
     );
 
-    nameCtrl.dispose();
-    usernameCtrl.dispose();
-    descCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      nameCtrl.dispose();
+      usernameCtrl.dispose();
+      descCtrl.dispose();
+    });
 
     if (created != null && mounted) {
       setState(() => _bots.insert(0, created));
@@ -425,14 +427,16 @@ class _MyBotsScreenState extends State<MyBotsScreen> {
       ),
     );
 
-    nameCtrl.dispose();
-    descCtrl.dispose();
-    webhookCtrl.dispose();
-    secretCtrl.dispose();
-    cmdCtrl.dispose();
-    cmdDescCtrl.dispose();
-    triggerCtrl.dispose();
-    replyCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      nameCtrl.dispose();
+      descCtrl.dispose();
+      webhookCtrl.dispose();
+      secretCtrl.dispose();
+      cmdCtrl.dispose();
+      cmdDescCtrl.dispose();
+      triggerCtrl.dispose();
+      replyCtrl.dispose();
+    });
 
     if (updated != null && mounted) {
       setState(() {

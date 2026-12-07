@@ -618,7 +618,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ),
     );
-    controller.dispose();
+    Future<void>.delayed(
+      const Duration(milliseconds: 500),
+      controller.dispose,
+    );
   }
 
   Future<void> _handleInstallAppTap() async {

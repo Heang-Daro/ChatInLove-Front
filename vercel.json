@@ -9,8 +9,8 @@
   ],
   "rewrites": [
     {
-      "source": "/u/:path*",
-      "destination": "/index.html"
+      "source": "/u/:token",
+      "destination": "/api/u/:token"
     }
   ]
 }
