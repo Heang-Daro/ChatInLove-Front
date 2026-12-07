@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:provider/provider.dart';
+import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/service/NotificationService.dart';
 
 class NotificationSettingsScreen extends StatefulWidget {
@@ -50,6 +54,11 @@ class _NotificationSettingsScreenState
     }
     final refreshed = await NotificationService.isPermissionGranted();
     if (mounted) {
+      if (refreshed) {
+        final auth = context.read<AuthProvider>();
+        unawaited(auth.syncFcmToken());
+        unawaited(auth.syncPushTokens());
+      }
       setState(() => _permissionGranted = refreshed);
     }
   }

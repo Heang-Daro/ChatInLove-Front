@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:love_in_chat/api/api.dart';
+import 'package:love_in_chat/config/firebase_web_config.dart';
 import 'package:love_in_chat/model/Request/LoginRequest.dart';
 import 'package:love_in_chat/model/Request/RegisterRequest.dart';
 import 'package:love_in_chat/model/Response/AuthResponse.dart';
@@ -151,7 +152,17 @@ class AuthProvider extends ChangeNotifier {
   Future<void> syncFcmToken() async {
     if (_accessToken == null || _accessToken!.isEmpty) return;
     try {
-      final fcmToken = await FirebaseMessaging.instance.getToken();
+      if (kIsWeb) {
+        final settings =
+            await FirebaseMessaging.instance.getNotificationSettings();
+        if (settings.authorizationStatus != AuthorizationStatus.authorized &&
+            settings.authorizationStatus != AuthorizationStatus.provisional) {
+          return;
+        }
+      }
+      final fcmToken = await FirebaseMessaging.instance.getToken(
+        vapidKey: kIsWeb ? kFirebaseWebVapidKey : null,
+      );
       if (fcmToken != null && fcmToken.isNotEmpty) {
         final deviceId = await CallDeviceIdentity.getOrCreate();
         final res = await authorizedRequest((token) => http.post(

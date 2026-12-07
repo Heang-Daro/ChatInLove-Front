@@ -138,11 +138,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         PresenceService().fetchOnlineUsers(authProvider.accessToken!);
       }
 
-      // Initialize CallKit event listeners and check cold-start active calls
-      CallKitService.onCallDismissed = conversationProvider.markCallEnded;
-      CallKitService.initializeEventListeners(conversationProvider.callSignaling);
-      CallKitService.checkActiveCallsOnLaunch(conversationProvider.callSignaling);
-      CallKitService.requestPermissions().then((_) {
+      // Initialize CallKit / Web push listeners and check cold-start active calls
+      final callAdapter = createAdapter();
+      callAdapter.setOnCallDismissed(conversationProvider.markCallEnded);
+      callAdapter.initialize(conversationProvider.callSignaling);
+      if (!kIsWeb) {
+        CallKitService.checkActiveCallsOnLaunch(
+          conversationProvider.callSignaling,
+        );
+      }
+      callAdapter.requestPermissions().then((_) {
         if (mounted) {
           unawaited(authProvider.syncFcmToken());
           unawaited(authProvider.syncPushTokens());
@@ -486,6 +491,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!kIsWeb) return;
     final granted = await NotificationService.requestPermission();
     if (!mounted) return;
+    if (granted) {
+      final auth = context.read<AuthProvider>();
+      unawaited(auth.syncFcmToken());
+      unawaited(auth.syncPushTokens());
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(granted

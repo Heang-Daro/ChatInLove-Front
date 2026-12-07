@@ -1,6 +1,8 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:love_in_chat/config/firebase_web_config.dart';
 import 'package:love_in_chat/data/database/app_database.dart';
 import 'package:love_in_chat/data/repositories/chat_repository.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
@@ -20,8 +22,12 @@ void main() async {
 
   // ផ្ទៀងផ្ទាត់ និង Initialize Firebase ឱ្យបានម៉ត់ចត់
   try {
-    await Firebase.initializeApp();
-    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+    if (kIsWeb) {
+      await Firebase.initializeApp(options: firebaseWebOptions);
+    } else {
+      await Firebase.initializeApp();
+      FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+    }
     debugPrint('[Firebase] Initialized successfully in main.');
   } catch (e) {
     debugPrint('[Firebase] Initialization error: $e');

@@ -4,7 +4,7 @@ Future<void> registerServiceWorker() async {
   try {
     final serviceWorker = html.window.navigator.serviceWorker;
     if (serviceWorker == null) return;
-    await serviceWorker.register('/sw.js');
+    await serviceWorker.register('/firebase-messaging-sw.js');
   } catch (_) {
     // The browser may not support service workers or the page may be opened
     // in a restricted context. This is optional and should never crash the app.

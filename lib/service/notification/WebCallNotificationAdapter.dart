@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:love_in_chat/config/firebase_web_config.dart';
 import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/service/CallRegistry.dart';
@@ -21,8 +22,24 @@ class WebCallNotificationAdapter implements CallNotificationAdapter {
 
     _fcmSub?.cancel();
     _fcmSub = FirebaseMessaging.onMessage.listen((RemoteMessage msg) {
-      if (msg.data.isNotEmpty) {
+      if (msg.data.isEmpty) return;
+      final type = (msg.data['type'] ??
+              msg.data['eventType'] ??
+              msg.data['notificationType'] ??
+              '')
+          .toString()
+          .toUpperCase()
+          .trim();
+      if (type == 'INCOMING_CALL' ||
+          type == 'CALL_OFFER' ||
+          type == 'GROUP_CALL_STARTED') {
         showIncomingCall(msg.data);
+      } else if (type == 'CALL_CANCELLED' ||
+          type == 'CALL_CANCEL' ||
+          type == 'CANCEL_RINGING' ||
+          type == 'CALL_ENDED' ||
+          type == 'CALL_REJECT') {
+        unawaited(endAllCalls());
       }
     });
   }
@@ -97,7 +114,15 @@ class WebCallNotificationAdapter implements CallNotificationAdapter {
   @override
   Future<String?> getPushToken() async {
     try {
-      return await FirebaseMessaging.instance.getToken();
+      final settings =
+          await FirebaseMessaging.instance.getNotificationSettings();
+      if (settings.authorizationStatus != AuthorizationStatus.authorized &&
+          settings.authorizationStatus != AuthorizationStatus.provisional) {
+        return null;
+      }
+      return await FirebaseMessaging.instance.getToken(
+        vapidKey: kFirebaseWebVapidKey,
+      );
     } catch (e) {
       debugPrint('[WebCallAdapter] Web Push Token Error: $e');
       return null;

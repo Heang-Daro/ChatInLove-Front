@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import 'package:love_in_chat/api/api.dart';
+import 'package:love_in_chat/config/firebase_web_config.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'CallDeviceIdentity.dart';
 import 'CallOverlayController.dart';
@@ -805,7 +806,17 @@ class CallKitService {
 
   static Future<String?> getFcmToken() async {
     try {
-      return await FirebaseMessaging.instance.getToken();
+      if (kIsWeb) {
+        final settings =
+            await FirebaseMessaging.instance.getNotificationSettings();
+        if (settings.authorizationStatus != AuthorizationStatus.authorized &&
+            settings.authorizationStatus != AuthorizationStatus.provisional) {
+          return null;
+        }
+      }
+      return await FirebaseMessaging.instance.getToken(
+        vapidKey: kIsWeb ? kFirebaseWebVapidKey : null,
+      );
     } catch (e) {
       debugPrint('[FCM Token] Error: $e');
       return null;
