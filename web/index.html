@@ -56,6 +56,42 @@
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
+  <script>
+    window.__pwaInstallPrompt = null;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      window.__pwaInstallPrompt = e;
+    });
+    window.addEventListener('appinstalled', function () {
+      window.__pwaInstallPrompt = null;
+    });
+    window.__isPwaStandalone = function () {
+      return (
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.navigator.standalone === true
+      );
+    };
+    window.__canNativeInstallPwa = function () {
+      return window.__pwaInstallPrompt !== null;
+    };
+    window.__getPwaPlatform = function () {
+      var ua = navigator.userAgent || '';
+      if (/iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+        return 'ios';
+      }
+      if (/Android/i.test(ua)) {
+        return 'android';
+      }
+      return 'desktop';
+    };
+    window.__promptInstallPwa = async function () {
+      if (!window.__pwaInstallPrompt) return false;
+      window.__pwaInstallPrompt.prompt();
+      var choice = await window.__pwaInstallPrompt.userChoice;
+      window.__pwaInstallPrompt = null;
+      return choice && choice.outcome === 'accepted';
+    };
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
