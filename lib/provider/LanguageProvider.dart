@@ -5,9 +5,11 @@ import '../l10n/app_strings.dart';
 
 class LanguageProvider extends ChangeNotifier {
   static const String _storageKey = 'app_language_code';
+  static const String _welcomeDoneKey = 'welcome_language_seen';
 
   String _languageCode = 'en';
   bool _initialized = false;
+  bool _hasCompletedWelcome = false;
 
   LanguageProvider() {
     _loadSavedLanguage();
@@ -15,6 +17,7 @@ class LanguageProvider extends ChangeNotifier {
 
   String get languageCode => _languageCode;
   bool get isInitialized => _initialized;
+  bool get hasCompletedWelcome => _hasCompletedWelcome;
   Locale get locale => Locale(_languageCode);
 
   AppLanguageOption get currentLanguage => kSupportedAppLanguages.firstWhere(
@@ -32,6 +35,7 @@ class LanguageProvider extends ChangeNotifier {
           kSupportedAppLanguages.any((lang) => lang.code == saved)) {
         _languageCode = saved;
       }
+      _hasCompletedWelcome = prefs.getBool(_welcomeDoneKey) ?? false;
     } catch (_) {}
     _initialized = true;
     notifyListeners();
@@ -46,5 +50,20 @@ class LanguageProvider extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_storageKey, code);
     } catch (_) {}
+  }
+
+  Future<void> completeWelcome() async {
+    _hasCompletedWelcome = true;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_welcomeDoneKey, true);
+    } catch (_) {}
+  }
+
+  void reopenWelcome() {
+    if (!_hasCompletedWelcome) return;
+    _hasCompletedWelcome = false;
+    notifyListeners();
   }
 }

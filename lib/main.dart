@@ -12,6 +12,7 @@ import 'package:love_in_chat/screen/HomeScreen.dart';
 import 'package:love_in_chat/screen/LoginScreen.dart';
 import 'package:love_in_chat/screen/SharedProfileScreen.dart';
 import 'package:love_in_chat/screen/SplashScreen.dart';
+import 'package:love_in_chat/screen/WelcomeLanguageScreen.dart';
 import 'package:love_in_chat/service/CacheService.dart';
 import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/ChatAppearanceService.dart';
@@ -164,9 +165,11 @@ class _AppRootGateState extends State<_AppRootGate> {
 
   @override
   Widget build(BuildContext context) {
-    return Consumer2<AuthProvider, DeepLinkService>(
-      builder: (context, authProvider, deepLink, child) {
-        final showSplash = !authProvider.isInitialized || !_minSplashDone;
+    return Consumer3<AuthProvider, DeepLinkService, LanguageProvider>(
+      builder: (context, authProvider, deepLink, langProvider, child) {
+        final showSplash = !authProvider.isInitialized ||
+            !langProvider.isInitialized ||
+            !_minSplashDone;
 
         Widget target;
         if (showSplash) {
@@ -203,6 +206,11 @@ class _AppRootGateState extends State<_AppRootGate> {
               shareToken: guestToken,
               onRequireLogin: () => deepLink.requestLoginForProfile(guestToken),
               onBackToSignIn: () => deepLink.dismissGuestProfile(),
+            );
+          } else if (!langProvider.hasCompletedWelcome) {
+            target = WelcomeLanguageScreen(
+              key: const ValueKey('welcome-language'),
+              onNext: langProvider.completeWelcome,
             );
           } else {
             target = LoginScreen(

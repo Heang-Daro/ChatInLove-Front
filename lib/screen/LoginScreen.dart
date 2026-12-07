@@ -6,19 +6,18 @@ import '../provider/AuthProvider.dart';
 import '../provider/ConversationProvider.dart';
 import '../provider/LanguageProvider.dart';
 import '../service/CallKitService.dart';
-import '../util/LanguagePicker.dart';
+import '../util/GoogleGLogo.dart';
 import '../util/PwaInstallHelper.dart';
+import 'RegisterScreen.dart';
 
 class LoginScreen extends StatefulWidget {
   final Function(ThemeMode) onThemeChanged;
   final ThemeMode currentThemeMode;
-  final bool initialRegisterMode;
 
   const LoginScreen({
     super.key,
     required this.onThemeChanged,
     required this.currentThemeMode,
-    this.initialRegisterMode = false,
   });
 
   @override
@@ -27,32 +26,24 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _usernameController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  late bool _isRegisterMode = widget.initialRegisterMode;
+  final _emailFocus = FocusNode();
+  final _passwordFocus = FocusNode();
+
   bool _passwordVisible = false;
   bool _submittedOnce = false;
+  bool _submittingLogin = false;
+  bool _submittingGoogle = false;
   String? _inlineError;
-  String? _emailServerError;
 
   @override
   void dispose() {
-    _usernameController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
+    _emailFocus.dispose();
+    _passwordFocus.dispose();
     super.dispose();
-  }
-
-  void _switchMode(bool registerMode) {
-    if (_isRegisterMode == registerMode) return;
-    FocusScope.of(context).unfocus();
-    setState(() {
-      _isRegisterMode = registerMode;
-      _submittedOnce = false;
-      _inlineError = null;
-      _emailServerError = null;
-    });
   }
 
   Future<void> _onAuthSuccess(AuthProvider authProvider) async {
@@ -63,47 +54,34 @@ class _LoginScreenState extends State<LoginScreen> {
     authProvider.syncPushTokens();
   }
 
-  Future<void> _handleSubmit() async {
+  Future<void> _handleLogin() async {
     final authProvider = context.read<AuthProvider>();
     if (authProvider.isLoading || authProvider.isInAuthCooldown) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _submittedOnce = true;
       _inlineError = null;
-      _emailServerError = null;
     });
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
-    final email = _emailController.text.trim();
-    final password = _passwordController.text;
-
+    setState(() => _submittingLogin = true);
     final bool success;
-    if (_isRegisterMode) {
-      success = await authProvider.register(
-        email,
-        _usernameController.text.trim(),
-        password,
+    try {
+      success = await authProvider.login(
+        _emailController.text.trim(),
+        _passwordController.text,
       );
-    } else {
-      success = await authProvider.login(email, password);
+    } finally {
+      if (mounted) setState(() => _submittingLogin = false);
     }
 
     if (!mounted) return;
     if (success) {
       await _onAuthSuccess(authProvider);
     } else {
-      final err = authProvider.errorMessage ??
-          (_isRegisterMode
-              ? 'Could not create your account. Please try again.'
-              : 'Login failed. Please check your email and password.');
-      final lower = err.toLowerCase();
-      final isEmailError = _isRegisterMode &&
-          (lower.contains('email') ||
-              lower.contains('disposable') ||
-              lower.contains('domain'));
       setState(() {
-        _inlineError = err;
-        _emailServerError = isEmailError ? err : null;
+        _inlineError =
+            authProvider.errorMessage ?? 'Login failed. Please try again.';
       });
     }
   }
@@ -112,8 +90,17 @@ class _LoginScreenState extends State<LoginScreen> {
     final authProvider = context.read<AuthProvider>();
     if (authProvider.isLoading || authProvider.isInAuthCooldown) return;
     FocusScope.of(context).unfocus();
-    setState(() => _inlineError = null);
-    final success = await authProvider.loginWithGoogle();
+    setState(() {
+      _inlineError = null;
+      _submittingGoogle = true;
+    });
+
+    final bool success;
+    try {
+      success = await authProvider.loginWithGoogle();
+    } finally {
+      if (mounted) setState(() => _submittingGoogle = false);
+    }
 
     if (!mounted) return;
     if (success) {
@@ -123,48 +110,11 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  static const Set<String> _blockedEmailDomains = {
-    'example.com',
-    'test.com',
-    'mailinator.com',
-    'tempmail.com',
-    'yopmail.com',
-    '10minutemail.com',
-    'guerrillamail.com',
-    'trashmail.com',
-    'fakeinbox.com',
-    'dispostable.com',
-  };
-
-  String? _validateUsername(String? value) {
-    if (!_isRegisterMode) return null;
-    final username = value?.trim() ?? '';
-    if (username.isEmpty) return 'Choose a username';
-    if (username.length < 3) return 'Use at least 3 characters';
-    if (username.length > 30) return 'Use 30 characters or fewer';
-    return null;
-  }
-
-  String? _validateEmail(String? value) {
+  String? _validateEmail(String? value, LanguageProvider lang) {
     final email = value?.trim() ?? '';
-    if (email.isEmpty) return 'Enter your email address';
+    if (email.isEmpty) return lang.tr('enter_email');
     if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
-      return 'Enter a valid email address';
-    }
-    if (_isRegisterMode) {
-      final domain = email.split('@').last.toLowerCase();
-      if (_blockedEmailDomains.contains(domain)) {
-        return 'Please use a real email address (disposable/test domains are blocked)';
-      }
-    }
-    return null;
-  }
-
-  String? _validatePassword(String? value) {
-    final pwd = value ?? '';
-    if (pwd.isEmpty) return 'Enter your password';
-    if (_isRegisterMode && pwd.length < 8) {
-      return 'Use at least 8 characters';
+      return lang.tr('invalid_email');
     }
     return null;
   }
@@ -174,36 +124,34 @@ class _LoginScreenState extends State<LoginScreen> {
     required String hint,
     required IconData icon,
     Widget? suffixIcon,
-    String? errorText,
   }) {
     final colors = Theme.of(context).colorScheme;
     return InputDecoration(
       labelText: label,
       hintText: hint,
-      errorText: errorText,
       prefixIcon: Icon(icon, color: Colors.pinkAccent),
       suffixIcon: suffixIcon,
       filled: true,
       fillColor: colors.surfaceContainerHighest.withValues(alpha: 0.35),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(16),
         borderSide: BorderSide(color: colors.outlineVariant),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(16),
         borderSide: BorderSide(color: colors.outlineVariant),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(16),
         borderSide: const BorderSide(color: Colors.pinkAccent, width: 1.6),
       ),
       errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(16),
         borderSide: BorderSide(color: colors.error),
       ),
       focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(16),
         borderSide: BorderSide(color: colors.error, width: 1.6),
       ),
     );
@@ -214,14 +162,26 @@ class _LoginScreenState extends State<LoginScreen> {
     final authProvider = context.watch<AuthProvider>();
     final lang = context.watch<LanguageProvider>();
     final colors = Theme.of(context).colorScheme;
+    final busy = authProvider.isLoading || _submittingLogin || _submittingGoogle;
+    final blocked = busy || authProvider.isInAuthCooldown;
 
     return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        leading: IconButton(
+          tooltip: lang.tr('choose_language'),
+          onPressed: busy ? null : () => lang.reopenWelcome(),
+          icon: const Icon(Icons.arrow_back_rounded),
+        ),
+      ),
       body: SafeArea(
+        top: false,
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
+              constraints: const BoxConstraints(maxWidth: 460),
               child: AutofillGroup(
                 child: Form(
                   key: _formKey,
@@ -231,142 +191,50 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: Colors.pinkAccent.withValues(alpha: 0.14),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.favorite_rounded,
-                              size: 24,
-                              color: Colors.pinkAccent,
-                            ),
+                      Center(
+                        child: Container(
+                          width: 76,
+                          height: 76,
+                          decoration: BoxDecoration(
+                            color: Colors.pinkAccent.withValues(alpha: 0.12),
+                            shape: BoxShape.circle,
                           ),
-                          const SizedBox(width: 10),
-                          const Text(
-                            'In Love',
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.pinkAccent,
-                            ),
+                          child: const Icon(
+                            Icons.favorite_rounded,
+                            size: 38,
+                            color: Colors.pinkAccent,
                           ),
-                          const Spacer(),
-                          const LanguageSelectorButton(),
-                        ],
+                        ),
                       ),
                       const SizedBox(height: 22),
                       Text(
-                        _isRegisterMode
-                            ? lang.tr('create_account_title')
-                            : lang.tr('welcome_back'),
+                        lang.tr('welcome_back'),
+                        textAlign: TextAlign.center,
                         style: const TextStyle(
-                          fontSize: 26,
+                          color: Colors.pinkAccent,
+                          fontSize: 28,
                           fontWeight: FontWeight.w800,
-                          letterSpacing: -0.4,
+                          letterSpacing: -0.5,
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 8),
                       Text(
-                        _isRegisterMode
-                            ? lang.tr('register_subtitle')
-                            : lang.tr('sign_in_subtitle'),
+                        lang.tr('sign_in_subtitle'),
+                        textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                               color: colors.onSurfaceVariant,
                             ),
                       ),
-                      const SizedBox(height: 18),
-                      Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: colors.surfaceContainerHighest
-                              .withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: _ModeTabButton(
-                                label: lang.tr('sign_in'),
-                                selected: !_isRegisterMode,
-                                onTap: authProvider.isLoading
-                                    ? null
-                                    : () => _switchMode(false),
-                              ),
-                            ),
-                            Expanded(
-                              child: _ModeTabButton(
-                                label: lang.tr('create_account'),
-                                selected: _isRegisterMode,
-                                onTap: authProvider.isLoading
-                                    ? null
-                                    : () => _switchMode(true),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      SizedBox(
-                        height: 50,
-                        child: OutlinedButton.icon(
-                          onPressed:
-                              (authProvider.isLoading || authProvider.isInAuthCooldown)
-                                  ? null
-                                  : _handleGoogleSignIn,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: colors.onSurface,
-                            side: BorderSide(color: colors.outlineVariant),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          icon: const Icon(
-                            Icons.g_mobiledata_rounded,
-                            size: 28,
-                            color: Colors.pinkAccent,
-                          ),
-                          label: Text(
-                            lang.tr('continue_with_google'),
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          Expanded(child: Divider(color: colors.outlineVariant)),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: Text(
-                              lang.tr('or'),
-                              style: TextStyle(
-                                color: colors.onSurfaceVariant,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Expanded(child: Divider(color: colors.outlineVariant)),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 32),
                       if (_inlineError != null) ...[
                         Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
+                            horizontal: 14,
                             vertical: 10,
                           ),
                           decoration: BoxDecoration(
-                            color: colors.errorContainer.withValues(alpha: 0.7),
-                            borderRadius: BorderRadius.circular(12),
+                            color: colors.errorContainer.withValues(alpha: 0.75),
+                            borderRadius: BorderRadius.circular(14),
                           ),
                           child: Row(
                             children: [
@@ -388,63 +256,40 @@ class _LoginScreenState extends State<LoginScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 14),
-                      ],
-                      if (_isRegisterMode) ...[
-                        TextFormField(
-                          controller: _usernameController,
-                          textInputAction: TextInputAction.next,
-                          autofillHints: const [AutofillHints.newUsername],
-                          autocorrect: false,
-                          style: TextStyle(color: colors.onSurface),
-                          decoration: _fieldDecoration(
-                            label: lang.tr('username'),
-                            hint: 'my_name',
-                            icon: Icons.person_outline_rounded,
-                          ),
-                          validator: _validateUsername,
-                        ),
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 16),
                       ],
                       TextFormField(
                         controller: _emailController,
+                        focusNode: _emailFocus,
                         keyboardType: TextInputType.emailAddress,
                         textInputAction: TextInputAction.next,
-                        autofillHints: const [AutofillHints.email],
+                        onFieldSubmitted: (_) => _passwordFocus.requestFocus(),
+                        autofillHints: const [AutofillHints.username],
                         autocorrect: false,
                         style: TextStyle(color: colors.onSurface),
-                        onChanged: (_) {
-                          if (_emailServerError != null) {
-                            setState(() => _emailServerError = null);
-                          }
-                        },
                         decoration: _fieldDecoration(
                           label: lang.tr('email'),
                           hint: 'you@gmail.com',
                           icon: Icons.mail_outline_rounded,
-                          errorText: _emailServerError,
                         ),
-                        validator: _validateEmail,
+                        validator: (v) => _validateEmail(v, lang),
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 16),
                       TextFormField(
                         controller: _passwordController,
+                        focusNode: _passwordFocus,
                         obscureText: !_passwordVisible,
                         textInputAction: TextInputAction.done,
-                        autofillHints: [
-                          _isRegisterMode
-                              ? AutofillHints.newPassword
-                              : AutofillHints.password,
-                        ],
+                        autofillHints: const [AutofillHints.password],
                         enableSuggestions: false,
                         autocorrect: false,
                         style: TextStyle(color: colors.onSurface),
                         onFieldSubmitted: (_) {
-                          if (!authProvider.isLoading) _handleSubmit();
+                          if (!blocked) _handleLogin();
                         },
                         decoration: _fieldDecoration(
                           label: lang.tr('password'),
-                          hint: _isRegisterMode ? 'At least 8 characters' : '••••••••',
+                          hint: lang.tr('password_hint'),
                           icon: Icons.lock_outline_rounded,
                           suffixIcon: IconButton(
                             tooltip: _passwordVisible
@@ -460,26 +305,25 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                         ),
-                        validator: _validatePassword,
+                        validator: (value) => value == null || value.isEmpty
+                            ? lang.tr('enter_password')
+                            : null,
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 26),
                       SizedBox(
-                        height: 52,
+                        height: 54,
                         child: FilledButton(
-                          onPressed:
-                              (authProvider.isLoading || authProvider.isInAuthCooldown)
-                                  ? null
-                                  : _handleSubmit,
+                          onPressed: blocked ? null : _handleLogin,
                           style: FilledButton.styleFrom(
                             backgroundColor: Colors.pinkAccent,
                             foregroundColor: Colors.white,
                             disabledBackgroundColor:
                                 Colors.pinkAccent.withValues(alpha: 0.55),
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
+                              borderRadius: BorderRadius.circular(16),
                             ),
                           ),
-                          child: authProvider.isLoading
+                          child: _submittingLogin
                               ? const SizedBox(
                                   width: 22,
                                   height: 22,
@@ -491,9 +335,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               : Text(
                                   authProvider.isInAuthCooldown
                                       ? 'Wait ${authProvider.authCooldownRemainingSeconds}s'
-                                      : (_isRegisterMode
-                                          ? lang.tr('create_account')
-                                          : lang.tr('sign_in')),
+                                      : lang.tr('sign_in'),
                                   style: const TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.w700,
@@ -501,59 +343,103 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                         ),
                       ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(child: Divider(color: colors.outlineVariant)),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: Text(
+                              lang.tr('or'),
+                              style: TextStyle(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Expanded(child: Divider(color: colors.outlineVariant)),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      SizedBox(
+                        height: 52,
+                        child: OutlinedButton(
+                          onPressed: blocked ? null : _handleGoogleSignIn,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: colors.onSurface,
+                            side: BorderSide(color: colors.outlineVariant),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                          ),
+                          child: _submittingGoogle
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.2,
+                                    color: Colors.pinkAccent,
+                                  ),
+                                )
+                              : Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const GoogleGLogo(size: 20),
+                                    const SizedBox(width: 10),
+                                    Text(
+                                      lang.tr('continue_with_google'),
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                        ),
+                      ),
                       const SizedBox(height: 18),
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            lang.tr('dont_have_account'),
+                            style: TextStyle(color: colors.onSurfaceVariant),
+                          ),
+                          TextButton(
+                            onPressed: busy
+                                ? null
+                                : () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => RegisterScreen(
+                                          onThemeChanged: widget.onThemeChanged,
+                                          currentThemeMode:
+                                              widget.currentThemeMode,
+                                        ),
+                                      ),
+                                    ),
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.pinkAccent,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 4),
+                            ),
+                            child: Text(
+                              lang.tr('create_account'),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
                       const PwaInstallBanner(asCard: true),
                     ],
                   ),
                 ),
               ),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ModeTabButton extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  const _ModeTabButton({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        decoration: BoxDecoration(
-          color: selected ? colors.surface : Colors.transparent,
-          borderRadius: BorderRadius.circular(11),
-          boxShadow: selected
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.06),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
-        ),
-        child: Text(
-          label,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? Colors.pinkAccent : colors.onSurfaceVariant,
           ),
         ),
       ),
