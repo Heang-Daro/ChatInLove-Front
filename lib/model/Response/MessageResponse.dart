@@ -1,8 +1,75 @@
 import '../emun/MessageType.dart';
 import '../../api/api.dart';
+import '../../service/ProfileShareService.dart';
 import '../../util/DateTimeHelper.dart';
 
 enum MessageSendStatus { sent, sending, failed }
+
+class BotButton {
+  final String text;
+  final String callbackData;
+
+  const BotButton({
+    required this.text,
+    required this.callbackData,
+  });
+
+  factory BotButton.fromJson(Map<String, dynamic> json) {
+    return BotButton(
+      text: json['text']?.toString() ?? '',
+      callbackData: json['callbackData']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'callbackData': callbackData,
+      };
+}
+
+class MessageMetadata {
+  final List<List<BotButton>>? buttons;
+  final String? callbackData;
+
+  const MessageMetadata({
+    this.buttons,
+    this.callbackData,
+  });
+
+  factory MessageMetadata.fromJson(Map<String, dynamic> json) {
+    List<List<BotButton>>? parsedButtons;
+    final rawButtons = json['buttons'];
+    if (rawButtons is List) {
+      parsedButtons = rawButtons
+          .whereType<List>()
+          .map(
+            (row) => row
+                .whereType<Map>()
+                .map(
+                  (btn) => BotButton.fromJson(
+                    btn.map((k, v) => MapEntry(k.toString(), v)),
+                  ),
+                )
+                .where((b) => b.text.isNotEmpty)
+                .toList(),
+          )
+          .where((row) => row.isNotEmpty)
+          .toList();
+    }
+    return MessageMetadata(
+      buttons: parsedButtons,
+      callbackData: json['callbackData']?.toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (buttons != null)
+          'buttons': buttons!
+              .map((row) => row.map((b) => b.toJson()).toList())
+              .toList(),
+        if (callbackData != null) 'callbackData': callbackData,
+      };
+}
 
 class MessageResponse {
   final String id;
@@ -33,6 +100,7 @@ class MessageResponse {
   final MessageSendStatus sendStatus;
   final String? sendError;
   final String? clientKey;
+  final MessageMetadata? metadata;
 
   bool get isSending => sendStatus == MessageSendStatus.sending;
   bool get isFailed => sendStatus == MessageSendStatus.failed;
@@ -59,6 +127,7 @@ class MessageResponse {
     this.sendStatus = MessageSendStatus.sent,
     this.sendError,
     this.clientKey,
+    this.metadata,
   });
 
   String get displayContent {
@@ -89,6 +158,7 @@ class MessageResponse {
     MessageSendStatus? sendStatus,
     String? sendError,
     String? clientKey,
+    MessageMetadata? metadata,
     bool clearSendError = false,
   }) {
     return MessageResponse(
@@ -112,6 +182,7 @@ class MessageResponse {
       sendStatus: sendStatus ?? this.sendStatus,
       sendError: clearSendError ? null : (sendError ?? this.sendError),
       clientKey: clientKey ?? this.clientKey,
+      metadata: metadata ?? this.metadata,
     );
   }
 
@@ -154,6 +225,10 @@ class MessageResponse {
         return "Live Location";
       case MessageType.SYSTEM:
       case MessageType.TEXT:
+        final profilePreview = ProfileShareService.previewLabelForText(
+          displayContent,
+        );
+        if (profilePreview != null) return profilePreview;
         final stripped = stripMarkdownForPreview(displayContent);
         return stripped.isNotEmpty ? stripped : displayContent;
     }
@@ -195,6 +270,11 @@ class MessageResponse {
           ? (json['senderKeyVersion'] as num).toInt()
           : int.tryParse(json['senderKeyVersion']?.toString() ?? ''),
       encryptionIv: json['encryptionIv']?.toString(),
+      metadata: json['metadata'] is Map
+          ? MessageMetadata.fromJson(
+              Map<String, dynamic>.from(json['metadata'] as Map),
+            )
+          : null,
     );
   }
 
@@ -223,6 +303,7 @@ class MessageResponse {
         'encryptionAlgorithm': encryptionAlgorithm,
       if (senderKeyVersion != null) 'senderKeyVersion': senderKeyVersion,
       if (encryptionIv != null) 'encryptionIv': encryptionIv,
+      if (metadata != null) 'metadata': metadata!.toJson(),
     };
   }
 }

@@ -24,13 +24,14 @@ Future<bool> requestWebPermission() async {
   }
 }
 
-void showWebNotification(String title, String body) {
+void showWebNotification(String title, String body, {String? tag}) {
   try {
     if (html.Notification.permission != 'granted') return;
     html.Notification(
       title,
       body: body,
       icon: '/icons/Icon-192.png',
+      tag: (tag != null && tag.isNotEmpty) ? tag : 'in-love-chat',
     );
   } catch (_) {
     // Ignore browser-specific incompatibilities.

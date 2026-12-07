@@ -1,0 +1,144 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../api/api.dart';
+import '../model/Response/BotResponse.dart';
+import '../provider/AuthProvider.dart';
+
+class BotService {
+  static String get _baseUrl => '$REST_URL/api/bots';
+
+  static Map<String, String> _headers(String token) => {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      };
+
+  static String _errorFrom(http.Response res, String fallback) {
+    try {
+      final decoded = json.decode(res.body);
+      if (decoded is Map && decoded['message'] is String) {
+        return decoded['message'] as String;
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
+  static Future<List<BotResponse>> fetchMyBots(AuthProvider auth) async {
+    final res = await auth.authorizedRequest(
+      (token) => http.get(
+        Uri.parse('$_baseUrl/my'),
+        headers: _headers(token),
+      ),
+    );
+    if (res.statusCode == 200) {
+      final decoded = json.decode(res.body);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map(
+              (e) => BotResponse.fromJson(
+                e.map((k, v) => MapEntry(k.toString(), v)),
+              ),
+            )
+            .toList();
+      }
+    }
+    throw Exception(_errorFrom(res, 'Could not load bots'));
+  }
+
+  static Future<BotResponse> createBot(
+    AuthProvider auth, {
+    required String name,
+    required String username,
+    String? description,
+  }) async {
+    final res = await auth.authorizedRequest(
+      (token) => http.post(
+        Uri.parse(_baseUrl),
+        headers: _headers(token),
+        body: json.encode({
+          'name': name.trim(),
+          'username': username.trim().toLowerCase(),
+          if (description != null && description.trim().isNotEmpty)
+            'description': description.trim(),
+        }),
+      ),
+    );
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      return BotResponse.fromJson(
+        Map<String, dynamic>.from(json.decode(res.body) as Map),
+      );
+    }
+    throw Exception(_errorFrom(res, 'Could not create bot'));
+  }
+
+  static Future<BotResponse> updateBotSettings(
+    AuthProvider auth,
+    String botId, {
+    String? name,
+    String? description,
+    String? webhookUrl,
+    String? webhookSecret,
+    List<BotCommandItem>? commands,
+    List<BotAutoReplyRule>? autoReplyRules,
+    bool? isActive,
+  }) async {
+    final body = <String, dynamic>{
+      if (name != null) 'name': name.trim(),
+      if (description != null) 'description': description.trim(),
+      if (webhookUrl != null) 'webhookUrl': webhookUrl.trim(),
+      if (webhookSecret != null && webhookSecret.trim().isNotEmpty)
+        'webhookSecret': webhookSecret.trim(),
+      if (commands != null)
+        'commands': commands.map((c) => c.toJson()).toList(),
+      if (autoReplyRules != null)
+        'autoReplyRules': autoReplyRules.map((r) => r.toJson()).toList(),
+      if (isActive != null) 'isActive': isActive,
+    };
+
+    final res = await auth.authorizedRequest(
+      (token) => http.put(
+        Uri.parse('$_baseUrl/$botId/settings'),
+        headers: _headers(token),
+        body: json.encode(body),
+      ),
+    );
+    if (res.statusCode == 200) {
+      return BotResponse.fromJson(
+        Map<String, dynamic>.from(json.decode(res.body) as Map),
+      );
+    }
+    throw Exception(_errorFrom(res, 'Could not update bot settings'));
+  }
+
+  static Future<BotResponse> regenerateToken(
+    AuthProvider auth,
+    String botId,
+  ) async {
+    final res = await auth.authorizedRequest(
+      (token) => http.post(
+        Uri.parse('$_baseUrl/$botId/regenerate-token'),
+        headers: _headers(token),
+      ),
+    );
+    if (res.statusCode == 200) {
+      return BotResponse.fromJson(
+        Map<String, dynamic>.from(json.decode(res.body) as Map),
+      );
+    }
+    throw Exception(_errorFrom(res, 'Could not regenerate bot token'));
+  }
+
+  static Future<void> deleteBot(AuthProvider auth, String botId) async {
+    final res = await auth.authorizedRequest(
+      (token) => http.delete(
+        Uri.parse('$_baseUrl/$botId'),
+        headers: _headers(token),
+      ),
+    );
+    if (res.statusCode != 200 && res.statusCode != 204) {
+      throw Exception(_errorFrom(res, 'Could not delete bot'));
+    }
+  }
+}

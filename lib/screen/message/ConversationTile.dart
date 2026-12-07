@@ -9,6 +9,7 @@ import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
 import 'GroupCallMessageCard.dart';
 import '../../util/AnimatedComponents.dart';
+import '../../util/BotBadge.dart';
 import '../../util/DateTimeHelper.dart';
 import '../ConversationPage.dart';
 import 'message_shortcuts.dart';
@@ -378,19 +379,28 @@ class ConversationTile extends StatelessWidget {
                         Row(
                           children: [
                             Expanded(
-                              child: Text(
-                                chatName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: hasUnreadMessage
-                                      ? FontWeight.w900
-                                      : FontWeight.bold,
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurface,
-                                ),
+                              child: Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      chatName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: hasUnreadMessage
+                                            ? FontWeight.w900
+                                            : FontWeight.bold,
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.onSurface,
+                                      ),
+                                    ),
+                                  ),
+                                  if (!isGroup &&
+                                      chat.members.any((m) => m.isBot))
+                                    const BotBadge(),
+                                ],
                               ),
                             ),
                             const SizedBox(width: 8),

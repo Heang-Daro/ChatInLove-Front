@@ -7,6 +7,8 @@ import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/screen/message/ProfileShareMessageCard.dart';
+import 'package:love_in_chat/service/ProfileShareService.dart';
 import 'package:love_in_chat/screen/message/CallMessageBubble.dart';
 import 'package:love_in_chat/screen/message/FileMessageBubble.dart';
 import 'package:love_in_chat/screen/message/GroupCallMessageCard.dart';
@@ -278,6 +280,13 @@ class _ConversationBodyState extends State<ConversationBody> {
               ),
             ],
           );
+        }
+
+        final sharedProfile = ProfileShareService.tryParseProfileMessage(
+          message.displayContent,
+        );
+        if (sharedProfile != null) {
+          return ProfileShareMessageCard(data: sharedProfile, isMe: isMe);
         }
 
         final locationData = LocationMessageData.tryParse(
@@ -642,6 +651,72 @@ class _ConversationBodyState extends State<ConversationBody> {
                                 ],
                               ],
                             ),
+                          ),
+                        ),
+                      ),
+                    if (!isMe &&
+                        message.metadata?.buttons != null &&
+                        message.metadata!.buttons!.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.of(context).size.width * 0.78,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final row in message.metadata!.buttons!)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: Row(
+                                    children: [
+                                      for (var i = 0; i < row.length; i++) ...[
+                                        if (i > 0) const SizedBox(width: 6),
+                                        Expanded(
+                                          child: OutlinedButton(
+                                            style: OutlinedButton.styleFrom(
+                                              foregroundColor: Colors.pinkAccent,
+                                              side: BorderSide(
+                                                color: Colors.pinkAccent
+                                                    .withValues(alpha: 0.45),
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 8,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
+                                              ),
+                                            ),
+                                            onPressed: () {
+                                              final btn = row[i];
+                                              convoProvider.sendMessage(
+                                                authProvider,
+                                                message.conversationId,
+                                                btn.text,
+                                                type: MessageType.TEXT,
+                                                callbackData: btn.callbackData,
+                                              );
+                                            },
+                                            child: Text(
+                                              row[i].text,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       ),

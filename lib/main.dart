@@ -7,12 +7,15 @@ import 'package:love_in_chat/data/database/app_database.dart';
 import 'package:love_in_chat/data/repositories/chat_repository.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/screen/HomeScreen.dart';
 import 'package:love_in_chat/screen/LoginScreen.dart';
+import 'package:love_in_chat/screen/SharedProfileScreen.dart';
 import 'package:love_in_chat/screen/SplashScreen.dart';
 import 'package:love_in_chat/service/CacheService.dart';
 import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/ChatAppearanceService.dart';
+import 'package:love_in_chat/service/DeepLinkService.dart';
 import 'package:love_in_chat/service/NotificationService.dart';
 import 'package:provider/provider.dart';
 
@@ -33,11 +36,13 @@ void main() async {
     debugPrint('[Firebase] Initialization error: $e');
   }
 
+  final deepLinkService = DeepLinkService();
   // ដំណើរការ Services ផ្សេងៗស្របគ្នា (Concurrent Initialization)
   await Future.wait([
     NotificationService.initialize(),
     CacheService.init(),
     ChatAppearanceService.initialize(),
+    deepLinkService.initialize(),
   ]);
 
   debugPrint('APP STARTED & ALL SERVICES INITIALIZED SUCCESSFULLY');
@@ -46,8 +51,10 @@ void main() async {
   runApp(
     MultiProvider(
       providers: [
+        ChangeNotifierProvider(create: (_) => LanguageProvider()),
         ChangeNotifierProvider(create: (_) => AuthProvider()),
         ChangeNotifierProvider(create: (_) => ConversationProvider()),
+        ChangeNotifierProvider.value(value: deepLinkService),
         Provider<AppDatabase>.value(value: database),
         ProxyProvider<AuthProvider, ChatRepository>(
           create: (context) => ChatRepository(
@@ -78,9 +85,11 @@ class _MyAppState extends State<MyApp> {
 
   @override
   Widget build(BuildContext context) {
+    final languageProvider = context.watch<LanguageProvider>();
     return MaterialApp(
       navigatorKey: navigatorKey, // ប្រាកដថា CallKitService មាន navigatorKey នេះ
       title: 'In Love',
+      locale: languageProvider.locale,
       debugShowCheckedModeBanner: false,
       themeMode: _themeMode,
       theme: ThemeData(
@@ -155,8 +164,8 @@ class _AppRootGateState extends State<_AppRootGate> {
 
   @override
   Widget build(BuildContext context) {
-    return Consumer<AuthProvider>(
-      builder: (context, authProvider, child) {
+    return Consumer2<AuthProvider, DeepLinkService>(
+      builder: (context, authProvider, deepLink, child) {
         final showSplash = !authProvider.isInitialized || !_minSplashDone;
 
         Widget target;
@@ -169,6 +178,17 @@ class _AppRootGateState extends State<_AppRootGate> {
               authProvider.syncCurrentDevice();
             });
           }
+          final pendingToken = deepLink.consumePendingRedirectShareToken() ??
+              deepLink.consumePendingAuthenticatedShareToken();
+          if (pendingToken != null && pendingToken.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              navigatorKey.currentState?.push(
+                MaterialPageRoute(
+                  builder: (_) => SharedProfileScreen(shareToken: pendingToken),
+                ),
+              );
+            });
+          }
           target = HomeScreen(
             key: const ValueKey('home'),
             onThemeChanged: widget.onThemeChanged,
@@ -176,11 +196,21 @@ class _AppRootGateState extends State<_AppRootGate> {
           );
         } else {
           _syncedDeviceForSession = false;
-          target = LoginScreen(
-            key: const ValueKey('login'),
-            onThemeChanged: widget.onThemeChanged,
-            currentThemeMode: widget.currentThemeMode,
-          );
+          final guestToken = deepLink.activeGuestShareToken;
+          if (guestToken != null && guestToken.isNotEmpty) {
+            target = SharedProfileScreen(
+              key: ValueKey('shared-$guestToken'),
+              shareToken: guestToken,
+              onRequireLogin: () => deepLink.requestLoginForProfile(guestToken),
+              onBackToSignIn: () => deepLink.dismissGuestProfile(),
+            );
+          } else {
+            target = LoginScreen(
+              key: const ValueKey('login'),
+              onThemeChanged: widget.onThemeChanged,
+              currentThemeMode: widget.currentThemeMode,
+            );
+          }
         }
 
         return AnimatedSwitcher(

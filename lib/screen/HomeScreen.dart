@@ -11,13 +11,14 @@ import '../provider/AuthProvider.dart';
 import '../provider/ConversationProvider.dart';
 import '../service/CallKitService.dart';
 import '../service/CallOverlayController.dart';
+import '../provider/LanguageProvider.dart';
 import '../service/CallRegistry.dart';
 import '../service/E2eeService.dart';
 import '../service/NotificationService.dart';
 import '../service/PresenceService.dart';
 import '../service/StompService.dart';
 import '../service/pwa_install_service.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../util/PwaInstallHelper.dart';
 import '../util/AppBarStyle.dart';
 import 'ChatRequestScreen.dart';
 import 'ChatSearchDelegate.dart';
@@ -73,7 +74,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _loadPwaBannerPref();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final authProvider = context.read<AuthProvider>();
       final conversationProvider = context.read<ConversationProvider>();
@@ -157,6 +157,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           unawaited(authProvider.syncPushTokens());
         }
       });
+
+      if (authProvider.needsUsernameSetup && mounted) {
+        _showSetUsernameDialog(authProvider);
+      }
 
       if (!kIsWeb) {
         _fcmOpenedSub?.cancel();
@@ -509,183 +513,129 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _loadPwaBannerPref() async {
-    if (!kIsWeb || PwaInstallService.isStandalone) return;
-    final prefs = await SharedPreferences.getInstance();
-    final dismissed = prefs.getBool('pwa_install_dismissed') ?? false;
-    if (mounted && dismissed) {
-      setState(() => _pwaBannerDismissed = true);
-    }
-  }
+  Future<void> _showSetUsernameDialog(AuthProvider authProvider) async {
+    final controller = TextEditingController(
+      text: authProvider.currentUser?.username ?? '',
+    );
+    String? errorText;
+    bool saving = false;
 
-  Future<void> _dismissPwaBanner() async {
-    setState(() => _pwaBannerDismissed = true);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('pwa_install_dismissed', true);
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Row(
+            children: [
+              Icon(Icons.person_outline_rounded, color: Colors.pinkAccent),
+              SizedBox(width: 10),
+              Text(
+                'Set your username',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Choose a username so friends can find and chat with you.',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: controller,
+                enabled: !saving,
+                autofocus: true,
+                textInputAction: TextInputAction.done,
+                decoration: InputDecoration(
+                  labelText: 'Username',
+                  hintText: 'my_custom_name',
+                  errorText: errorText,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving
+                  ? null
+                  : () {
+                      authProvider.clearNeedsUsernameSetup();
+                      Navigator.of(ctx).pop();
+                    },
+              child: const Text('Skip'),
+            ),
+            FilledButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final value = controller.text.trim();
+                      if (value.length < 3 || value.length > 30) {
+                        setDialogState(() {
+                          errorText = 'Use 3 to 30 characters';
+                        });
+                        return;
+                      }
+                      setDialogState(() {
+                        saving = true;
+                        errorText = null;
+                      });
+                      final err = await authProvider.updateUsername(value);
+                      if (!ctx.mounted) return;
+                      if (err == null) {
+                        Navigator.of(ctx).pop();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Username updated!')),
+                          );
+                        }
+                      } else {
+                        setDialogState(() {
+                          saving = false;
+                          errorText = err;
+                        });
+                      }
+                    },
+              style: FilledButton.styleFrom(backgroundColor: Colors.pinkAccent),
+              child: saving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
   }
 
   Future<void> _handleInstallAppTap() async {
-    if (PwaInstallService.canNativeInstall) {
-      final installed = await PwaInstallService.promptNativeInstall();
-      if (!mounted) return;
-      if (installed) {
-        setState(() => _pwaBannerDismissed = true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('App installed to Home Screen!')),
-        );
-        return;
-      }
-    }
-    if (!mounted) return;
-    _showPwaInstallGuideDialog();
-  }
-
-  void _showPwaInstallGuideDialog() {
-    final platform = PwaInstallService.platform;
-    final isIos = platform == 'ios';
-    final steps = isIos
-        ? const [
-            (
-              Icons.ios_share,
-              '1. ចុចប៊ូតុង Share',
-              'ចុចរូបសញ្ញា Share (ប្រអប់មានព្រួញឡើងលើ) នៅខាងក្រោម Safari។'
-            ),
-            (
-              Icons.add_box_outlined,
-              '2. រើស "Add to Home Screen"',
-              'អូសចុះក្រោម រួចចុច "Add to Home Screen"។'
-            ),
-            (
-              Icons.check_circle_outline,
-              '3. ចុច "Add"',
-              'ចុច "Add" នៅជ្រុងខាងស្តាំលើ ដើម្បីដំឡើងកម្មវិធីលើអេក្រង់ដើម។'
-            ),
-          ]
-        : const [
-            (
-              Icons.more_vert,
-              '1. បើកម៉ឺនុយ Browser',
-              'ចុចសញ្ញាចុច 3 (⋮) ឬរូប Install នៅរបារអាសយដ្ឋានខាងលើ។'
-            ),
-            (
-              Icons.install_mobile,
-              '2. ចុច "Install app" ឬ "Add to Home screen"',
-              'បញ្ជាក់ការដំឡើង ដើម្បីប្រើជា App ពេញលេញ និងទទួល Notification។'
-            ),
-          ];
-
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: Row(
-          children: [
-            const Icon(Icons.install_mobile, color: Colors.pinkAccent),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                isIos ? 'Add to Home Screen (iPhone)' : 'Install App',
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final step in steps)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.pinkAccent.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(step.$1, color: Colors.pinkAccent, size: 22),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            step.$2,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            step.$3,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: Colors.grey.shade700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('យល់ព្រម'),
-          ),
-        ],
-      ),
+    await triggerPwaInstallFlow(
+      context,
+      onInstalled: () {
+        if (mounted) setState(() => _pwaBannerDismissed = true);
+      },
     );
   }
 
   Widget _buildPwaInstallBanner() {
-    final canOneTap = PwaInstallService.canNativeInstall;
-    return Material(
-      color: Colors.pinkAccent.withValues(alpha: 0.10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Row(
-          children: [
-            const Icon(Icons.install_mobile, color: Colors.pinkAccent, size: 22),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                canOneTap
-                    ? 'ដំឡើងកម្មវិធីលើអេក្រង់ដើម ដើម្បីងាយប្រើ និងទទួលសាររហ័ស'
-                    : 'បន្ថែមទៅ Home Screen ដើម្បីប្រើដូច App និងទទួល Notification',
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
-              ),
-            ),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: _handleInstallAppTap,
-              style: FilledButton.styleFrom(
-                backgroundColor: Colors.pinkAccent,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: Text(
-                canOneTap ? 'Install' : 'របៀបដំឡើង',
-                style: const TextStyle(fontSize: 12),
-              ),
-            ),
-            IconButton(
-              icon: const Icon(Icons.close, size: 18),
-              onPressed: _dismissPwaBanner,
-              visualDensity: VisualDensity.compact,
-              tooltip: 'បិទ',
-            ),
-          ],
-        ),
-      ),
+    return PwaInstallBanner(
+      onDismiss: () => setState(() => _pwaBannerDismissed = true),
+      onInstalled: () {
+        if (mounted) setState(() => _pwaBannerDismissed = true);
+      },
     );
   }
 
@@ -900,7 +850,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 );
               },
             ),
-            label: 'Chats',
+            label: context.watch<LanguageProvider>().tr('nav_chats'),
           ),
           NavigationDestination(
             icon: Consumer<ConversationProvider>(
@@ -927,17 +877,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 );
               },
             ),
-            label: 'Requests',
+            label: context.watch<LanguageProvider>().tr('nav_requests'),
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person, color: Colors.pinkAccent),
-            label: 'Profile',
+          NavigationDestination(
+            icon: const Icon(Icons.person_outline),
+            selectedIcon: const Icon(Icons.person, color: Colors.pinkAccent),
+            label: context.watch<LanguageProvider>().tr('nav_profile'),
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings, color: Colors.pinkAccent),
-            label: 'Settings',
+          NavigationDestination(
+            icon: const Icon(Icons.settings_outlined),
+            selectedIcon: const Icon(Icons.settings, color: Colors.pinkAccent),
+            label: context.watch<LanguageProvider>().tr('nav_settings'),
           ),
         ],
       ),

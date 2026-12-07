@@ -280,6 +280,13 @@ class ResumableUploadManager {
               }
             }
           } catch (e) {
+            if (e is DioException) {
+              final status = e.response?.statusCode;
+              if (status == 403 || status == 429) {
+                debugPrint('[ResumableUpload] Aborting due to HTTP $status');
+                return null;
+              }
+            }
             attempts++;
             debugPrint('[ResumableUpload] Chunk at $currentOffset failed (attempt $attempts): $e');
             await Future.delayed(Duration(milliseconds: 400 * pow(2, attempts).toInt()));

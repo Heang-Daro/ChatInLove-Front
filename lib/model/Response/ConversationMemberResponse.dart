@@ -85,6 +85,7 @@ class ConversationMemberResponse {
   final DateTime? leftAt;
   final String? profileImageUrl;
   final MemberPermissions permissions;
+  final bool isBot;
 
   ConversationMemberResponse({
     required this.userId,
@@ -94,6 +95,7 @@ class ConversationMemberResponse {
     this.leftAt,
     this.profileImageUrl,
     MemberPermissions? permissions,
+    this.isBot = false,
   }) : permissions = permissions ?? MemberPermissions.defaultsForRole(role);
 
   factory ConversationMemberResponse.fromJson(Map<String, dynamic> json) {
@@ -114,6 +116,7 @@ class ConversationMemberResponse {
       leftAt: DateTimeHelper.parseTimestamp(json['leftAt']),
       profileImageUrl: json['profileImageUrl']?.toString(),
       permissions: MemberPermissions.fromJson(permsMap, role: role),
+      isBot: json['isBot'] == true,
     );
   }
 
@@ -125,6 +128,7 @@ class ConversationMemberResponse {
     DateTime? leftAt,
     String? profileImageUrl,
     MemberPermissions? permissions,
+    bool? isBot,
   }) {
     return ConversationMemberResponse(
       userId: userId ?? this.userId,
@@ -134,6 +138,7 @@ class ConversationMemberResponse {
       leftAt: leftAt ?? this.leftAt,
       profileImageUrl: profileImageUrl ?? this.profileImageUrl,
       permissions: permissions ?? this.permissions,
+      isBot: isBot ?? this.isBot,
     );
   }
 
@@ -148,6 +153,7 @@ class ConversationMemberResponse {
       'leftAt': leftAt == null ? null : DateTimeHelper.toUtcIso8601(leftAt!),
       'profileImageUrl': profileImageUrl,
       'permissions': permissions.toJson(),
+      'isBot': isBot,
     };
   }
 }

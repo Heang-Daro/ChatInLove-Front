@@ -145,7 +145,7 @@ class NotificationService {
     if (kIsWeb) {
       final granted = await requestPermission();
       if (granted) {
-        web_notif.showWebNotification(title, body);
+        web_notif.showWebNotification(title, body, tag: payload);
       }
       return;
     }

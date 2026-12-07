@@ -1368,6 +1368,7 @@ class ConversationProvider extends ChangeNotifier {
     String content, {
     MessageType type = MessageType.TEXT,
     String? existingTempId,
+    String? callbackData,
   }) async {
     _errorMessage = null;
     _authProviderRef = authProvider;
@@ -1385,26 +1386,31 @@ class ConversationProvider extends ChangeNotifier {
         "content": content,
         "messageType": type.name,
         "isEncrypted": false,
+        if (callbackData != null && callbackData.isNotEmpty)
+          "callbackData": callbackData,
       };
 
       EncryptedMessagePayload? encryptedPayload;
-      if (type == MessageType.TEXT) {
+      if (type == MessageType.TEXT && callbackData == null) {
         final conv = _conversations
             .where((c) => c.id == conversationId)
             .firstOrNull;
-        encryptedPayload = await E2eeService.instance
-            .encryptMessageForConversation(
-              authProvider,
-              conversation: conv,
-              plaintext: content,
-            );
-        if (encryptedPayload != null) {
-          bodyPayload["content"] = encryptedPayload.content;
-          bodyPayload["isEncrypted"] = true;
-          bodyPayload["encryptionAlgorithm"] =
-              encryptedPayload.encryptionAlgorithm;
-          bodyPayload["senderKeyVersion"] = encryptedPayload.senderKeyVersion;
-          bodyPayload["encryptionIv"] = encryptedPayload.encryptionIv;
+        final hasBotMember = conv != null && conv.members.any((m) => m.isBot);
+        if (!hasBotMember) {
+          encryptedPayload = await E2eeService.instance
+              .encryptMessageForConversation(
+                authProvider,
+                conversation: conv,
+                plaintext: content,
+              );
+          if (encryptedPayload != null) {
+            bodyPayload["content"] = encryptedPayload.content;
+            bodyPayload["isEncrypted"] = true;
+            bodyPayload["encryptionAlgorithm"] =
+                encryptedPayload.encryptionAlgorithm;
+            bodyPayload["senderKeyVersion"] = encryptedPayload.senderKeyVersion;
+            bodyPayload["encryptionIv"] = encryptedPayload.encryptionIv;
+          }
         }
       }
 
@@ -2723,6 +2729,7 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   void Function(MessageResponse message)? onNewMessageNotification;
+  final Set<String> _notifiedMessageIds = <String>{};
 
   /// Active group call sessions keyed by callSessionId.
   /// Updated in real-time from GROUP_CALL_STARTED / JOIN_CALL / LEAVE_CALL signals.
@@ -2877,7 +2884,16 @@ class ConversationProvider extends ChangeNotifier {
       }
       notifyListeners();
     } else {
-      onNewMessageNotification?.call(message);
+      final myId = authProvider.currentUserId?.trim() ?? '';
+      final isSelf = myId.isNotEmpty && message.senderId == myId;
+      final isFirstNotify =
+          message.id.isEmpty || _notifiedMessageIds.add(message.id);
+      if (_notifiedMessageIds.length > 200) {
+        _notifiedMessageIds.remove(_notifiedMessageIds.first);
+      }
+      if (!isSelf && isFirstNotify) {
+        onNewMessageNotification?.call(message);
+      }
     }
   }
 

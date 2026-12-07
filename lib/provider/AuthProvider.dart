@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:image_picker/image_picker.dart';
@@ -37,14 +38,53 @@ class AuthProvider extends ChangeNotifier {
   bool _isLoading = false;
   bool _isInitialized = false;
   bool _tokenRefreshBound = false;
+  bool _googleSignInInitialized = false;
+  bool _needsUsernameSetup = false;
   String? _errorMessage;
   Completer<bool>? _refreshing;
+  DateTime? _authCooldownUntil;
+  Timer? _authCooldownTimer;
 
   String? get accessToken => _accessToken;
   bool get isLoading => _isLoading;
   bool get isInitialized => _isInitialized;
+  bool get needsUsernameSetup => _needsUsernameSetup;
   String? get errorMessage => _errorMessage;
   bool get isAuthenticated => _accessToken != null;
+
+  int get authCooldownRemainingSeconds {
+    final until = _authCooldownUntil;
+    if (until == null) return 0;
+    final diff = until.difference(DateTime.now()).inSeconds;
+    return diff > 0 ? diff : 0;
+  }
+
+  bool get isInAuthCooldown => authCooldownRemainingSeconds > 0;
+
+  void _startAuthCooldown(int seconds) {
+    final clamped = seconds.clamp(1, 900);
+    _authCooldownUntil = DateTime.now().add(Duration(seconds: clamped));
+    _authCooldownTimer?.cancel();
+    _authCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (authCooldownRemainingSeconds <= 0) {
+        _authCooldownUntil = null;
+        timer.cancel();
+      }
+      notifyListeners();
+    });
+  }
+
+  @override
+  void dispose() {
+    _authCooldownTimer?.cancel();
+    super.dispose();
+  }
+
+  void clearNeedsUsernameSetup() {
+    if (!_needsUsernameSetup) return;
+    _needsUsernameSetup = false;
+    notifyListeners();
+  }
 
   String? get currentUserId {
     final payload = _jwtPayload;
@@ -238,6 +278,25 @@ class AuthProvider extends ChangeNotifier {
         }
         return true;
       }
+      if (response.statusCode == 429) {
+        _errorMessage = _responseMessage(
+          response,
+          'Too many requests. Please wait a moment and try again.',
+        );
+        final retryAfter = int.tryParse(response.headers['retry-after'] ?? '');
+        if (retryAfter != null && retryAfter > 0) {
+          _startAuthCooldown(retryAfter);
+        }
+        return false;
+      }
+      if (response.statusCode == 403) {
+        _errorMessage = _responseMessage(
+          response,
+          'Access denied by security policy.',
+        );
+        await logout();
+        return false;
+      }
       _errorMessage = 'Session expired. Please log in again.';
       await logout();
       return false;
@@ -277,6 +336,45 @@ class AuthProvider extends ChangeNotifier {
       }
     }
     return response;
+  }
+
+  Future<String?> updateUsername(String username) async {
+    try {
+      final trimmed = username.trim();
+      final response = await authorizedRequest(
+        (token) => http.put(
+          Uri.parse('$baseUrl/username'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: json.encode({'username': trimmed}),
+        ),
+      );
+      if (response.statusCode == 200) {
+        if (response.body.isNotEmpty) {
+          final decoded = json.decode(response.body);
+          if (decoded is Map<String, dynamic> && decoded['id'] != null) {
+            _currentUser = UserResponse.fromJson(decoded);
+          } else if (_accessToken != null) {
+            await _fetchUserProfile(_accessToken!, syncTokens: false);
+          }
+        } else if (_accessToken != null) {
+          await _fetchUserProfile(_accessToken!, syncTokens: false);
+        }
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'username',
+          _currentUser?.username ?? trimmed,
+        );
+        _needsUsernameSetup = false;
+        notifyListeners();
+        return null;
+      }
+      return _responseMessage(response, 'Could not update username.');
+    } catch (error) {
+      return _friendlyError(error);
+    }
   }
 
   Future<String?> updateProfile({required String username, required String email}) async {
@@ -393,7 +491,56 @@ class AuthProvider extends ChangeNotifier {
     return 'Connection error. Please try again.';
   }
 
+  static const String _googleWebClientId =
+      '17738791511-f6p1erjnfnntie7qmiusmdlqaat3sk0u.apps.googleusercontent.com';
+
+  Future<void> _ensureGoogleSignInInitialized() async {
+    if (_googleSignInInitialized) return;
+    await GoogleSignIn.instance.initialize(
+      clientId: kIsWeb ? _googleWebClientId : null,
+      serverClientId: kIsWeb ? null : _googleWebClientId,
+    );
+    _googleSignInInitialized = true;
+  }
+
+  Future<void> _completeAuthSession(AuthResponse auth) async {
+    await _saveTokens(auth.accessToken, auth.refreshToken);
+    await _fetchUserProfile(auth.accessToken);
+    if (_currentUser != null) {
+      await AccountManager.saveAccount(SavedAccount(
+        userId: _currentUser!.id,
+        email: _currentUser!.email,
+        username: _currentUser!.username,
+        profileImageUrl: _currentUser!.profileImageUrl,
+        refreshToken: auth.refreshToken,
+      ));
+    }
+    _needsUsernameSetup = auth.isNewUser;
+  }
+
+  void _handleAuthErrorResponse(http.Response response, String fallback) {
+    if (response.statusCode == 429) {
+      final retryAfter =
+          int.tryParse(response.headers['retry-after'] ?? '') ?? 60;
+      _startAuthCooldown(retryAfter);
+      _errorMessage = _responseMessage(
+        response,
+        'Too many attempts. Please wait ${retryAfter}s before trying again.',
+      );
+      return;
+    }
+    if (response.statusCode == 403) {
+      _errorMessage = _responseMessage(
+        response,
+        'Access denied by security policy.',
+      );
+      return;
+    }
+    _errorMessage = _responseMessage(response, fallback);
+  }
+
   Future<bool> login(String email, String password) async {
+    if (_isLoading || isInAuthCooldown) return false;
     _isLoading = true; _errorMessage = null; notifyListeners();
     try {
       final profile = await DeviceLocationService.currentProfile();
@@ -403,27 +550,87 @@ class AuthProvider extends ChangeNotifier {
           body: json.encode(request.toJson())).timeout(_timeout);
       if (response.statusCode == 200) {
         final auth = AuthResponse.fromJson(json.decode(response.body));
-        await _saveTokens(auth.accessToken, auth.refreshToken);
-        await _fetchUserProfile(auth.accessToken);
-        // Persist this account for multi-account switching.
-        if (_currentUser != null) {
-          await AccountManager.saveAccount(SavedAccount(
-            userId: _currentUser!.id,
-            email: _currentUser!.email,
-            username: _currentUser!.username,
-            profileImageUrl: _currentUser!.profileImageUrl,
-            refreshToken: auth.refreshToken,
-          ));
-        }
+        await _completeAuthSession(auth);
         _isLoading = false; notifyListeners(); return true;
       }
-      _errorMessage = 'Invalid email or password';
+      _handleAuthErrorResponse(response, 'Invalid email or password');
     } on TimeoutException { _errorMessage = 'Connection timed out. Please try again.'; }
     catch (e) { _errorMessage = 'Network error: $e'; }
     _isLoading = false; notifyListeners(); return false;
   }
 
+  Future<bool> loginWithGoogle({String? username}) async {
+    if (_isLoading || isInAuthCooldown) return false;
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      await _ensureGoogleSignInInitialized();
+      GoogleSignInAccount? account;
+      if (GoogleSignIn.instance.supportsAuthenticate()) {
+        account = await GoogleSignIn.instance.authenticate();
+      } else {
+        account = await GoogleSignIn.instance.attemptLightweightAuthentication();
+      }
+      if (account == null) {
+        _errorMessage =
+            'Google Sign-In was cancelled or is unavailable in this browser.';
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
+      final idToken = account.authentication.idToken;
+      if (idToken == null || idToken.isEmpty) {
+        _errorMessage =
+            'Could not obtain Google ID token. Verify your Google OAuth client configuration.';
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
+      final profile = await DeviceLocationService.currentProfile();
+      final request = LoginRequest.google(
+        idToken: idToken,
+        username: username,
+        location: profile.location,
+        deviceName: profile.deviceName,
+        deviceType: profile.deviceType,
+      );
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: json.encode(request.toJson()),
+          )
+          .timeout(_timeout);
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        final auth = AuthResponse.fromJson(json.decode(response.body));
+        await _completeAuthSession(auth);
+        _isLoading = false;
+        notifyListeners();
+        return true;
+      }
+      _handleAuthErrorResponse(response, 'Google sign-in failed.');
+    } on GoogleSignInException catch (e) {
+      if (e.code == GoogleSignInExceptionCode.canceled) {
+        _errorMessage = null;
+      } else {
+        _errorMessage = 'Google sign-in failed (${e.code.name}).';
+      }
+    } on TimeoutException {
+      _errorMessage = 'Connection timed out. Please try again.';
+    } catch (e) {
+      _errorMessage = 'Google sign-in error: $e';
+    }
+    _isLoading = false;
+    notifyListeners();
+    return false;
+  }
+
   Future<bool> register(String email, String username, String password) async {
+    if (_isLoading || isInAuthCooldown) return false;
     _isLoading = true; _errorMessage = null; notifyListeners();
     try {
       final request = RegisterRequest(email: email, username: username, password: password);
@@ -431,20 +638,10 @@ class AuthProvider extends ChangeNotifier {
           body: json.encode(request.toJson())).timeout(_timeout);
       if (response.statusCode == 201 || response.statusCode == 200) {
         final auth = AuthResponse.fromJson(json.decode(response.body));
-        await _saveTokens(auth.accessToken, auth.refreshToken);
-        await _fetchUserProfile(auth.accessToken);
-        if (_currentUser != null) {
-          await AccountManager.saveAccount(SavedAccount(
-            userId: _currentUser!.id,
-            email: _currentUser!.email,
-            username: _currentUser!.username,
-            profileImageUrl: _currentUser!.profileImageUrl,
-            refreshToken: auth.refreshToken,
-          ));
-        }
+        await _completeAuthSession(auth);
         _isLoading = false; notifyListeners(); return true;
       }
-      _errorMessage = 'Registration failed';
+      _handleAuthErrorResponse(response, 'Registration failed');
     } on TimeoutException { _errorMessage = 'Connection timed out. Please try again.'; }
     catch (e) { _errorMessage = 'Network error: $e'; }
     _isLoading = false; notifyListeners(); return false;
@@ -516,6 +713,12 @@ class AuthProvider extends ChangeNotifier {
     await prefs.remove('user_id');
     await prefs.remove('username');
     _accessToken = null; _refreshToken = null; _currentUser = null;
+    _needsUsernameSetup = false;
+    if (_googleSignInInitialized) {
+      try {
+        await GoogleSignIn.instance.signOut();
+      } catch (_) {}
+    }
     if (userId != null && userId.isNotEmpty) await CacheService.clearUser(userId);
     // Remove from saved accounts so it no longer appears in the switcher.
     if (userId != null && userId.isNotEmpty) {
@@ -622,6 +825,7 @@ class AuthProvider extends ChangeNotifier {
     _accessToken = null;
     _refreshToken = null;
     _currentUser = null;
+    _needsUsernameSetup = false;
     notifyListeners();
   }
 }

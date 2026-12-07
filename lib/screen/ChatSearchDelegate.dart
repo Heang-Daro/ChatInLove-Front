@@ -7,6 +7,7 @@ import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationStatus.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/util/BotBadge.dart';
 import 'ConversationPage.dart';
 import 'UserProfileScreen.dart';
 
@@ -161,7 +162,17 @@ class ChatSearchDelegate extends SearchDelegate<UserResponse?> {
         appBar: AppBar(
           backgroundColor: _brand,
           foregroundColor: Colors.white,
-          title: Text(user.username),
+          title: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  user.username,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (user.isBot) const BotBadge(),
+            ],
+          ),
           elevation: 0,
         ),
         body: UserProfileScreen.visitor(user: user),
@@ -264,11 +275,18 @@ class _UserSearchCardState extends State<_UserSearchCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(user.username,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w700, fontSize: 15)),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(user.username,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w700, fontSize: 15)),
+                      ),
+                      if (user.isBot) const BotBadge(),
+                    ],
+                  ),
                   const SizedBox(height: 2),
                   Text(user.email,
                       maxLines: 1,
