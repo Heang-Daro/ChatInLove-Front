@@ -18,6 +18,7 @@ import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/CallSignalingService.dart';
 import 'package:love_in_chat/service/PresenceService.dart';
 import 'package:love_in_chat/service/SystemPipService.dart';
+import 'call/FloatingCallPipFrame.dart';
 import 'HomeScreen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -646,6 +647,7 @@ class _CallScreenState extends State<CallScreen> {
       childWhenEnabled: _SmallCallCard(
         remoteName: widget.remoteName,
         remoteAvatarUrl: _remoteAvatarUrl,
+        statusLabel: _statusLabel,
         muted: _muted,
         hasRemoteVideo: _hasRemoteVideo && _remoteRenderer.srcObject != null,
         remoteRenderer: _remoteRenderer,
@@ -663,12 +665,14 @@ class _CallScreenState extends State<CallScreen> {
       return _DraggableSmallCallBubble(
         remoteName: widget.remoteName,
         remoteAvatarUrl: _remoteAvatarUrl,
+        statusLabel: _statusLabel,
         muted: _muted,
         hasRemoteVideo: _hasRemoteVideo && _remoteRenderer.srcObject != null,
         remoteRenderer: _remoteRenderer,
         hasLocalVideo: _hasLocalVideo && _localRenderer.srcObject != null,
         localRenderer: _localRenderer,
         onExpand: _expandCall,
+        onToggleMute: _toggleMute,
         onHangup: () {
           HapticFeedback.mediumImpact();
           _hangup();
@@ -870,6 +874,7 @@ class _CallScreenState extends State<CallScreen> {
 class _SmallCallCard extends StatelessWidget {
   final String remoteName;
   final String? remoteAvatarUrl;
+  final String statusLabel;
   final bool muted;
   final bool hasRemoteVideo;
   final RTCVideoRenderer remoteRenderer;
@@ -877,11 +882,13 @@ class _SmallCallCard extends StatelessWidget {
   final RTCVideoRenderer localRenderer;
   final bool isSystemPip;
   final VoidCallback? onExpand;
+  final VoidCallback? onToggleMute;
   final VoidCallback? onHangup;
 
   const _SmallCallCard({
     required this.remoteName,
     this.remoteAvatarUrl,
+    required this.statusLabel,
     required this.muted,
     required this.hasRemoteVideo,
     required this.remoteRenderer,
@@ -889,6 +896,7 @@ class _SmallCallCard extends StatelessWidget {
     required this.localRenderer,
     this.isSystemPip = false,
     this.onExpand,
+    this.onToggleMute,
     this.onHangup,
   });
 
@@ -896,255 +904,133 @@ class _SmallCallCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final initials = _initials(remoteName);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: _C.pipCard,
-        borderRadius: BorderRadius.circular(isSystemPip ? 0 : 22),
-        border: isSystemPip
-            ? null
-            : Border.all(color: Colors.white.withValues(alpha: 0.12), width: 1.2),
-        boxShadow: isSystemPip
-            ? null
-            : [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.65),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(isSystemPip ? 0 : 21),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // 1. Background: Remote Video OR Centered Avatar + Name
-            if (hasRemoteVideo)
-              Container(
-                color: _C.bg,
-                child: RTCVideoView(
-                  remoteRenderer,
-                  objectFit: MediaQuery.sizeOf(context).shortestSide >= 600
-                      ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-                      : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+    final Widget bg = hasRemoteVideo
+        ? Container(
+            color: _C.bg,
+            child: RTCVideoView(
+              remoteRenderer,
+              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+            ),
+          )
+        : LayoutBuilder(
+            builder: (context, c) {
+              final avatarRadius = (c.maxHeight * 0.21).clamp(16.0, 28.0);
+              return Container(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(0, -0.2),
+                    radius: 1.1,
+                    colors: [
+                      _C.brand.withValues(alpha: 0.28),
+                      _C.pipCard,
+                    ],
+                  ),
                 ),
-              )
-            else
-              Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const SizedBox(height: 8),
-                  CircleAvatar(
-                    radius: 30,
-                    backgroundColor: const Color(0xFF569CD6),
-                    child: (remoteAvatarUrl != null &&
-                            remoteAvatarUrl!.trim().isNotEmpty)
-                        ? ClipOval(
-                            child: Image.network(
-                              remoteAvatarUrl!.trim(),
-                              width: 60,
-                              height: 60,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => Text(
-                                initials,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w600,
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.only(bottom: isSystemPip ? 14 : 26),
+                    child: CircleAvatar(
+                      radius: avatarRadius,
+                      backgroundColor: const Color(0xFF569CD6),
+                      child: (remoteAvatarUrl != null &&
+                              remoteAvatarUrl!.trim().isNotEmpty)
+                          ? ClipOval(
+                              child: Image.network(
+                                remoteAvatarUrl!.trim(),
+                                width: avatarRadius * 2,
+                                height: avatarRadius * 2,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => Text(
+                                  initials,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: avatarRadius * 0.72,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
+                            )
+                          : Text(
+                              initials,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: avatarRadius * 0.72,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          )
-                        : Text(
-                            initials,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                  ),
-                  const SizedBox(height: 12),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Text(
-                      remoteName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-
-            // 2. Top-Left Mic Indicator
-            Positioned(
-              top: 10,
-              left: 10,
-              child: Icon(
-                muted ? Icons.mic_off_rounded : Icons.mic_none_rounded,
-                color: muted ? _C.danger : Colors.white.withValues(alpha: 0.85),
-                size: 20,
-              ),
-            ),
-
-            // 3. Top-Right Local Camera Mini Preview
-            if (hasLocalVideo)
-              Positioned(
-                top: 8,
-                right: 8,
-                width: 42,
-                height: 58,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      border: Border.all(color: Colors.white24, width: 1),
-                    ),
-                    child: RTCVideoView(
-                      localRenderer,
-                      mirror: true,
-                      objectFit:
-                      RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                     ),
                   ),
                 ),
-              ),
+              );
+            },
+          );
 
-            // 4. Quick action buttons when in-app floating
-            if (!isSystemPip && onExpand != null && onHangup != null)
-              Positioned(
-                top: 6,
-                right: hasLocalVideo ? 56 : 8,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _miniCircleBtn(
-                      icon: Icons.open_in_full_rounded,
-                      color: Colors.white.withValues(alpha: 0.16),
-                      onTap: onExpand!,
-                    ),
-                    const SizedBox(width: 4),
-                    _miniCircleBtn(
-                      icon: Icons.call_end_rounded,
-                      color: _C.danger,
-                      onTap: onHangup!,
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _miniCircleBtn({
-    required IconData icon,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 24,
-        height: 24,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        child: Icon(icon, color: Colors.white, size: 13),
-      ),
+    return FloatingCallCardLayout(
+      title: remoteName,
+      statusLabel: statusLabel,
+      muted: muted,
+      hasLocalVideo: hasLocalVideo,
+      localRenderer: localRenderer,
+      background: bg,
+      isSystemPip: isSystemPip,
+      onExpand: onExpand,
+      onToggleMute: onToggleMute,
+      onHangup: onHangup,
     );
   }
 }
 
-class _DraggableSmallCallBubble extends StatefulWidget {
+class _DraggableSmallCallBubble extends StatelessWidget {
   final String remoteName;
   final String? remoteAvatarUrl;
+  final String statusLabel;
   final bool muted;
   final bool hasRemoteVideo;
   final RTCVideoRenderer remoteRenderer;
   final bool hasLocalVideo;
   final RTCVideoRenderer localRenderer;
   final VoidCallback onExpand;
+  final VoidCallback onToggleMute;
   final VoidCallback onHangup;
   final VoidCallback onSystemPip;
 
   const _DraggableSmallCallBubble({
     required this.remoteName,
     this.remoteAvatarUrl,
+    required this.statusLabel,
     required this.muted,
     required this.hasRemoteVideo,
     required this.remoteRenderer,
     required this.hasLocalVideo,
     required this.localRenderer,
     required this.onExpand,
+    required this.onToggleMute,
     required this.onHangup,
     required this.onSystemPip,
   });
 
   @override
-  State<_DraggableSmallCallBubble> createState() =>
-      _DraggableSmallCallBubbleState();
-}
-
-class _DraggableSmallCallBubbleState extends State<_DraggableSmallCallBubble> {
-  double _left = 190;
-  double _top = 72;
-
-  @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
-    const w = 164.0;
-    const h = 176.0;
-
-    return Stack(
-      children: [
-        Positioned(
-          left: _left.clamp(12.0, size.width - w - 12.0),
-          top: _top.clamp(40.0, size.height - h - 40.0),
-          child: Material(
-            color: Colors.transparent,
-            child: GestureDetector(
-              onTap: widget.onExpand,
-              onLongPress: widget.onSystemPip,
-              onPanUpdate: (d) {
-                setState(() {
-                  _left += d.delta.dx;
-                  _top += d.delta.dy;
-                });
-              },
-              onPanEnd: (_) {
-                setState(() {
-                  _left = (_left + w / 2 > size.width / 2)
-                      ? size.width - w - 12.0
-                      : 12.0;
-                });
-              },
-              child: SizedBox(
-                width: w,
-                height: h,
-                child: _SmallCallCard(
-                  remoteName: widget.remoteName,
-                  remoteAvatarUrl: widget.remoteAvatarUrl,
-                  muted: widget.muted,
-                  hasRemoteVideo: widget.hasRemoteVideo,
-                  remoteRenderer: widget.remoteRenderer,
-                  hasLocalVideo: widget.hasLocalVideo,
-                  localRenderer: widget.localRenderer,
-                  isSystemPip: false,
-                  onExpand: widget.onExpand,
-                  onHangup: widget.onHangup,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+    final hasAnyVideo = hasRemoteVideo || hasLocalVideo;
+    return FloatingCallPipShell(
+      cardWidth: hasAnyVideo ? 154 : 156,
+      cardHeight: hasAnyVideo ? 208 : 186,
+      onExpand: onExpand,
+      onSystemPip: onSystemPip,
+      child: _SmallCallCard(
+        remoteName: remoteName,
+        remoteAvatarUrl: remoteAvatarUrl,
+        statusLabel: statusLabel,
+        muted: muted,
+        hasRemoteVideo: hasRemoteVideo,
+        remoteRenderer: remoteRenderer,
+        hasLocalVideo: hasLocalVideo,
+        localRenderer: localRenderer,
+        isSystemPip: false,
+        onExpand: onExpand,
+        onToggleMute: onToggleMute,
+        onHangup: onHangup,
+      ),
     );
   }
 }

@@ -2,6 +2,8 @@ import '../emun/MessageType.dart';
 import '../../api/api.dart';
 import '../../util/DateTimeHelper.dart';
 
+enum MessageSendStatus { sent, sending, failed }
+
 class MessageResponse {
   final String id;
   final String conversationId;
@@ -14,10 +16,27 @@ class MessageResponse {
   final DateTime? editedAt;
   final DateTime? deletedAt;
   final String? relatedCallId;
+  final bool isEncrypted;
+  final String? encryptionAlgorithm;
+  final int? senderKeyVersion;
+  final String? encryptionIv;
+
+  /// Runtime-decrypted plaintext for [isEncrypted] messages (never persisted
+  /// to network JSON or ciphertext caches).
+  final String? decryptedContent;
 
   /// Monotonic server-side cursor. Sent back to the server as `?after=<id>`
   /// to fetch only the messages that were missed while offline.
   final int? sequenceId;
+
+  /// Local delivery state for optimistic outgoing messages (never persisted).
+  final MessageSendStatus sendStatus;
+  final String? sendError;
+  final String? clientKey;
+
+  bool get isSending => sendStatus == MessageSendStatus.sending;
+  bool get isFailed => sendStatus == MessageSendStatus.failed;
+  String get stableKey => clientKey ?? id;
 
   MessageResponse({
     required this.id,
@@ -32,7 +51,87 @@ class MessageResponse {
     this.deletedAt,
     this.relatedCallId,
     this.sequenceId,
+    this.isEncrypted = false,
+    this.encryptionAlgorithm,
+    this.senderKeyVersion,
+    this.encryptionIv,
+    this.decryptedContent,
+    this.sendStatus = MessageSendStatus.sent,
+    this.sendError,
+    this.clientKey,
   });
+
+  String get displayContent {
+    if (!isEncrypted) return content;
+    final plain = decryptedContent;
+    if (plain != null) return plain;
+    return '🔒 Encrypted message';
+  }
+
+  MessageResponse copyWith({
+    String? id,
+    String? conversationId,
+    String? senderId,
+    String? senderUsername,
+    MessageType? type,
+    String? content,
+    bool? isRead,
+    DateTime? createdAt,
+    DateTime? editedAt,
+    DateTime? deletedAt,
+    String? relatedCallId,
+    int? sequenceId,
+    bool? isEncrypted,
+    String? encryptionAlgorithm,
+    int? senderKeyVersion,
+    String? encryptionIv,
+    String? decryptedContent,
+    MessageSendStatus? sendStatus,
+    String? sendError,
+    String? clientKey,
+    bool clearSendError = false,
+  }) {
+    return MessageResponse(
+      id: id ?? this.id,
+      conversationId: conversationId ?? this.conversationId,
+      senderId: senderId ?? this.senderId,
+      senderUsername: senderUsername ?? this.senderUsername,
+      type: type ?? this.type,
+      content: content ?? this.content,
+      isRead: isRead ?? this.isRead,
+      createdAt: createdAt ?? this.createdAt,
+      editedAt: editedAt ?? this.editedAt,
+      deletedAt: deletedAt ?? this.deletedAt,
+      relatedCallId: relatedCallId ?? this.relatedCallId,
+      sequenceId: sequenceId ?? this.sequenceId,
+      isEncrypted: isEncrypted ?? this.isEncrypted,
+      encryptionAlgorithm: encryptionAlgorithm ?? this.encryptionAlgorithm,
+      senderKeyVersion: senderKeyVersion ?? this.senderKeyVersion,
+      encryptionIv: encryptionIv ?? this.encryptionIv,
+      decryptedContent: decryptedContent ?? this.decryptedContent,
+      sendStatus: sendStatus ?? this.sendStatus,
+      sendError: clearSendError ? null : (sendError ?? this.sendError),
+      clientKey: clientKey ?? this.clientKey,
+    );
+  }
+
+  /// Strips inline markdown markers (`***bold italic***`, `**bold**`,
+  /// `*italic*`, `~~strike~~`, `` `code` ``, ``` ```code``` ```) so system
+  /// notifications and chat list previews show clean text.
+  static String stripMarkdownForPreview(String raw) {
+    var result = raw.replaceAllMapped(
+      RegExp(r'```([\s\S]*?)```'),
+      (m) => m[1]?.trim() ?? '',
+    );
+    result = result.replaceAllMapped(
+      RegExp(
+        r'\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|~~(.+?)~~|`(.+?)`',
+        dotAll: true,
+      ),
+      (m) => m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '',
+    );
+    return result.trim();
+  }
 
   /// Human readable preview for chat lists / notifications.
   ///
@@ -55,7 +154,8 @@ class MessageResponse {
         return "Live Location";
       case MessageType.SYSTEM:
       case MessageType.TEXT:
-        return content;
+        final stripped = stripMarkdownForPreview(displayContent);
+        return stripped.isNotEmpty ? stripped : displayContent;
     }
   }
 
@@ -89,6 +189,12 @@ class MessageResponse {
       sequenceId: json['sequenceId'] is num
           ? (json['sequenceId'] as num).toInt()
           : null,
+      isEncrypted: json['isEncrypted'] == true,
+      encryptionAlgorithm: json['encryptionAlgorithm']?.toString(),
+      senderKeyVersion: json['senderKeyVersion'] is num
+          ? (json['senderKeyVersion'] as num).toInt()
+          : int.tryParse(json['senderKeyVersion']?.toString() ?? ''),
+      encryptionIv: json['encryptionIv']?.toString(),
     );
   }
 
@@ -112,6 +218,11 @@ class MessageResponse {
           : DateTimeHelper.toUtcIso8601(deletedAt!),
       'relatedCallId': relatedCallId,
       'sequenceId': sequenceId,
+      'isEncrypted': isEncrypted,
+      if (encryptionAlgorithm != null)
+        'encryptionAlgorithm': encryptionAlgorithm,
+      if (senderKeyVersion != null) 'senderKeyVersion': senderKeyVersion,
+      if (encryptionIv != null) 'encryptionIv': encryptionIv,
     };
   }
 }

@@ -49,6 +49,8 @@ dependencies:
   video_player: ^2.11.1  # plays the video messages (Android / iOS / Web)
   dio: ^5.7.0            # For resumable chunked streaming & byte-range downloads
   crypto: ^3.0.6         # For SHA-256 integrity calculation
+  cryptography: ^2.7.0   # For X25519 key exchange & AES-GCM E2EE
+  flutter_secure_storage: ^11.2.0 # For storing device E2EE private keys securely
 
   # Offline-first local database (drift / SQLite)
   drift: ^2.35.4

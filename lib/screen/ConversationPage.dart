@@ -41,10 +41,14 @@ class ConversationPage extends StatefulWidget {
   State<ConversationPage> createState() => _ConversationPageState();
 }
 
-class _ConversationPageState extends State<ConversationPage> {
+class _ConversationPageState extends State<ConversationPage>
+    with WidgetsBindingObserver {
   static const MethodChannel _filePickerChannel = MethodChannel(
     'com.example.love_in_chat/file_picker',
   );
+
+  ConversationProvider? _convoProvider;
+  AuthProvider? _authProvider;
 
   // Use ShortcutTextController so valid #keys are highlighted while typing.
   final ShortcutTextController _messageController = ShortcutTextController();
@@ -66,14 +70,36 @@ class _ConversationPageState extends State<ConversationPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _messageController.addListener(_onTextChanged);
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final auth = context.read<AuthProvider>();
       final convos = context.read<ConversationProvider>();
+      _authProvider = auth;
+      _convoProvider = convos;
       convos.fetchMessages(auth, widget.conversationId);
       convos.fetchActiveLiveLocations(auth, widget.conversationId);
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _convoProvider ??= context.read<ConversationProvider>();
+    _authProvider ??= context.read<AuthProvider>();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      final auth = _authProvider;
+      final convos = _convoProvider;
+      if (auth != null && convos != null) {
+        convos.fetchMessages(auth, widget.conversationId);
+      }
+    }
   }
 
   void _onScroll() {
@@ -111,6 +137,8 @@ class _ConversationPageState extends State<ConversationPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _convoProvider?.leaveActiveConversation(widget.conversationId);
     _messageController.removeListener(_onTextChanged);
     _messageController.dispose();
     _scrollController.dispose();

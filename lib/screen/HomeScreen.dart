@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -9,8 +12,10 @@ import '../provider/ConversationProvider.dart';
 import '../service/CallKitService.dart';
 import '../service/CallOverlayController.dart';
 import '../service/CallRegistry.dart';
+import '../service/E2eeService.dart';
 import '../service/NotificationService.dart';
 import '../service/PresenceService.dart';
+import '../service/StompService.dart';
 import '../util/AppBarStyle.dart';
 import 'ChatRequestScreen.dart';
 import 'ChatSearchDelegate.dart';
@@ -36,9 +41,12 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _selectedIndex = 0;
   bool _notificationsEnabled = true;
+  StreamSubscription<RemoteMessage>? _fcmOpenedSub;
+  AuthProvider? _authProvider;
+  ConversationProvider? _conversationProvider;
 
   late final List<Widget> _screens = [
     const AllChat(),
@@ -61,24 +69,66 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final authProvider = context.read<AuthProvider>();
       final conversationProvider = context.read<ConversationProvider>();
+      _authProvider = authProvider;
+      _conversationProvider = conversationProvider;
 
       conversationProvider.onNewMessageNotification = (message) async {
         if (!_notificationsEnabled) return;
         final chat = conversationProvider.conversations.firstWhere(
-              (c) => c.id == message.conversationId,
+          (c) => c.id == message.conversationId,
           orElse: () => ConversationResponse(
             id: message.conversationId,
             type: ConversationType.PRIVATE,
             members: const [],
           ),
         );
+
+        var resolvedMessage = message;
+        if (resolvedMessage.isEncrypted &&
+            resolvedMessage.decryptedContent == null) {
+          resolvedMessage = await E2eeService.instance.decryptMessage(
+            authProvider,
+            resolvedMessage,
+            conversation: chat,
+          );
+        }
+
+        final myId = authProvider.currentUserId?.trim() ?? '';
+        String senderName = resolvedMessage.senderUsername.trim();
+        if (senderName.isEmpty) {
+          final senderMember = chat.members
+              .where((m) => m.userId == resolvedMessage.senderId)
+              .firstOrNull;
+          senderName = senderMember?.username.trim() ?? '';
+        }
+        if (senderName.isEmpty && chat.type == ConversationType.PRIVATE) {
+          final peer =
+              chat.members.where((m) => m.userId != myId).firstOrNull;
+          senderName = peer?.username.trim() ?? '';
+        }
+
+        final String notifTitle;
+        if (chat.type == ConversationType.GROUP &&
+            (chat.name?.trim().isNotEmpty ?? false)) {
+          notifTitle = senderName.isNotEmpty
+              ? '$senderName • ${chat.name!.trim()}'
+              : chat.name!.trim();
+        } else {
+          notifTitle = senderName.isNotEmpty
+              ? senderName
+              : ((chat.name?.trim().isNotEmpty ?? false)
+                    ? chat.name!.trim()
+                    : 'New Message');
+        }
+
         await NotificationService.showNotification(
           id: message.conversationId.hashCode,
-          title: chat.name ?? 'New Message',
-          body: message.previewText,
+          title: notifTitle,
+          body: resolvedMessage.previewText,
           payload: message.conversationId,
         );
       };
@@ -92,7 +142,26 @@ class _HomeScreenState extends State<HomeScreen> {
       CallKitService.onCallDismissed = conversationProvider.markCallEnded;
       CallKitService.initializeEventListeners(conversationProvider.callSignaling);
       CallKitService.checkActiveCallsOnLaunch(conversationProvider.callSignaling);
-      CallKitService.requestPermissions();
+      CallKitService.requestPermissions().then((_) {
+        if (mounted) {
+          unawaited(authProvider.syncFcmToken());
+          unawaited(authProvider.syncPushTokens());
+        }
+      });
+
+      if (!kIsWeb) {
+        _fcmOpenedSub?.cancel();
+        _fcmOpenedSub =
+            FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+          if (!mounted) return;
+          unawaited(conversationProvider.fetchConversations(authProvider));
+        });
+        FirebaseMessaging.instance.getInitialMessage().then((message) {
+          if (message != null && mounted) {
+            unawaited(conversationProvider.fetchConversations(authProvider));
+          }
+        });
+      }
 
       // Listen for incoming WebRTC calls and show the unified CallKit UI.
       conversationProvider.onCallBusy = (data) {
@@ -387,6 +456,32 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final auth = _authProvider;
+    final convo = _conversationProvider;
+    if (auth == null || convo == null) return;
+
+    if (state == AppLifecycleState.resumed) {
+      if (auth.isAuthenticated) {
+        convo.initSocket(auth);
+        unawaited(convo.fetchConversations(auth));
+      }
+    } else if (state == AppLifecycleState.detached) {
+      if (!CallOverlayController.isShowing &&
+          !convo.callSignaling.isBusyOrCalling) {
+        StompService().disconnect();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _fcmOpenedSub?.cancel();
+    super.dispose();
+  }
+
   Future<void> _enableWebNotifications() async {
     if (!kIsWeb) return;
     final granted = await NotificationService.requestPermission();
@@ -569,9 +664,31 @@ class _HomeScreenState extends State<HomeScreen> {
         selectedIndex: _selectedIndex,
         onDestinationSelected: (index) => setState(() => _selectedIndex = index),
         destinations: [
-          const NavigationDestination(
-            icon: Icon(Icons.wechat_outlined),
-            selectedIcon: Icon(Icons.wechat, color: Colors.pinkAccent),
+          NavigationDestination(
+            icon: Consumer2<ConversationProvider, AuthProvider>(
+              builder: (_, convo, auth, _) {
+                final count = convo.unreadConversationCount(auth.currentUserId);
+                if (count == 0) return const Icon(Icons.wechat_outlined);
+                return Badge(
+                  label: Text('$count'),
+                  backgroundColor: Colors.pinkAccent,
+                  child: const Icon(Icons.wechat_outlined),
+                );
+              },
+            ),
+            selectedIcon: Consumer2<ConversationProvider, AuthProvider>(
+              builder: (_, convo, auth, _) {
+                final count = convo.unreadConversationCount(auth.currentUserId);
+                if (count == 0) {
+                  return const Icon(Icons.wechat, color: Colors.pinkAccent);
+                }
+                return Badge(
+                  label: Text('$count'),
+                  backgroundColor: Colors.pinkAccent,
+                  child: const Icon(Icons.wechat, color: Colors.pinkAccent),
+                );
+              },
+            ),
             label: 'Chats',
           ),
           NavigationDestination(

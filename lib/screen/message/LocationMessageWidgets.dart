@@ -265,9 +265,13 @@ class LocationMessageCard extends StatelessWidget {
                             if (isMe) ...[
                               const SizedBox(width: 4),
                               Icon(
-                                isRead ? Icons.done_all : Icons.done,
-                                size: 12,
-                                color: Colors.white70,
+                                isRead
+                                    ? Icons.done_all_rounded
+                                    : Icons.done_rounded,
+                                size: 13,
+                                color: isRead
+                                    ? const Color(0xFF7DD3FC)
+                                    : Colors.white70,
                               ),
                             ],
                           ],
@@ -820,9 +824,13 @@ class _LiveLocationMessageCardState extends State<LiveLocationMessageCard> {
                             if (widget.isMe) ...[
                               const SizedBox(width: 4),
                               Icon(
-                                widget.isRead ? Icons.done_all : Icons.done,
-                                size: 12,
-                                color: Colors.white70,
+                                widget.isRead
+                                    ? Icons.done_all_rounded
+                                    : Icons.done_rounded,
+                                size: 13,
+                                color: widget.isRead
+                                    ? const Color(0xFF7DD3FC)
+                                    : Colors.white70,
                               ),
                             ],
                           ],

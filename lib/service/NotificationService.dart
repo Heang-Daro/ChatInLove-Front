@@ -1,4 +1,7 @@
+import 'dart:ui' show Color;
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -63,14 +66,13 @@ class NotificationService {
     return status.isGranted || status.isLimited;
   }
 
-  static Future<void> initialize() async {
-    if (kIsWeb) {
-      await web_notif.registerServiceWorker();
-      return;
-    }
+  static bool _initialized = false;
+
+  static Future<void> _ensurePluginAndChannelInitialized() async {
+    if (kIsWeb || _initialized) return;
 
     const AndroidInitializationSettings initializationSettingsAndroid =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
+        AndroidInitializationSettings('ic_stat_inlove');
 
     const InitializationSettings initializationSettings = InitializationSettings(
       android: initializationSettingsAndroid,
@@ -99,7 +101,21 @@ class NotificationService {
     if (androidImplementation != null) {
       await androidImplementation.createNotificationChannel(channel);
     }
+    _initialized = true;
+  }
 
+  /// Background-isolate-safe initialization (does not prompt for UI permissions).
+  static Future<void> initializeForBackground() async {
+    await _ensurePluginAndChannelInitialized();
+  }
+
+  static Future<void> initialize() async {
+    if (kIsWeb) {
+      await web_notif.registerServiceWorker();
+      return;
+    }
+
+    await _ensurePluginAndChannelInitialized();
     await requestPermission();
   }
 
@@ -134,6 +150,8 @@ class NotificationService {
       return;
     }
 
+    await _ensurePluginAndChannelInitialized();
+
     final playSound = await isSoundEnabled();
     final enableVibration = await isVibrateEnabled();
 
@@ -141,6 +159,9 @@ class NotificationService {
       _channelId,
       _channelName,
       channelDescription: _channelDescription,
+      icon: 'ic_stat_inlove',
+      color: const Color(0xFFFF4081),
+      largeIcon: const DrawableResourceAndroidBitmap('ic_notif_large'),
       importance: Importance.max,
       priority: Priority.high,
       playSound: playSound,
@@ -152,12 +173,39 @@ class NotificationService {
       android: androidDetails,
     );
 
-    await _notificationsPlugin.show(
-      id,
-      title,
-      body,
-      notificationDetails,
-      payload: payload,
-    );
+    try {
+      await _notificationsPlugin.show(
+        id,
+        title,
+        body,
+        notificationDetails,
+        payload: payload,
+      );
+    } on PlatformException catch (e) {
+      if (e.code == 'invalid_large_icon' || e.code == 'invalid_icon') {
+        final fallbackDetails = NotificationDetails(
+          android: AndroidNotificationDetails(
+            _channelId,
+            _channelName,
+            channelDescription: _channelDescription,
+            color: const Color(0xFFFF4081),
+            importance: Importance.max,
+            priority: Priority.high,
+            playSound: playSound,
+            enableVibration: enableVibration,
+            styleInformation: const BigTextStyleInformation(''),
+          ),
+        );
+        await _notificationsPlugin.show(
+          id,
+          title,
+          body,
+          fallbackDetails,
+          payload: payload,
+        );
+      } else {
+        rethrow;
+      }
+    }
   }
 }

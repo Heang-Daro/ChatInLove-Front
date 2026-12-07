@@ -38,11 +38,12 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "enableCallPip" -> {
                         isCallActiveForPip = true
-                        val numerator = call.argument<Int>("numerator") ?: 3
-                        val denominator = call.argument<Int>("denominator") ?: 4
+                        val numerator = (call.argument<Int>("numerator") ?: 3).coerceAtLeast(1)
+                        val denominator = (call.argument<Int>("denominator") ?: 4).coerceAtLeast(1)
+                        val aspect = safePipAspect(numerator, denominator)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hasPipFeature()) {
                             val params = PictureInPictureParams.Builder()
-                                .setAspectRatio(Rational(numerator, denominator))
+                                .setAspectRatio(aspect)
                                 .setAutoEnterEnabled(true)
                                 .build()
                             setPictureInPictureParams(params)
@@ -56,10 +57,10 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
                         isCallActiveForPip = true
-                        val numerator = call.argument<Int>("numerator") ?: 3
-                        val denominator = call.argument<Int>("denominator") ?: 4
+                        val numerator = (call.argument<Int>("numerator") ?: 3).coerceAtLeast(1)
+                        val denominator = (call.argument<Int>("denominator") ?: 4).coerceAtLeast(1)
                         val builder = PictureInPictureParams.Builder()
-                            .setAspectRatio(Rational(numerator, denominator))
+                            .setAspectRatio(safePipAspect(numerator, denominator))
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             builder.setAutoEnterEnabled(true)
                         }
@@ -347,4 +348,13 @@ class MainActivity : FlutterActivity() {
 
     private fun hasPipFeature(): Boolean =
         packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun safePipAspect(numerator: Int, denominator: Int): Rational {
+        val ratio = numerator.toDouble() / denominator.toDouble()
+        return when {
+            ratio < 0.45 -> Rational(9, 20)
+            ratio > 2.35 -> Rational(20, 9)
+            else -> Rational(numerator, denominator)
+        }
+    }
 }

@@ -30,6 +30,8 @@ class StompService {
   final Map<String, Function(Map<String, dynamic>)> _activeTypingSubscriptions = {};
   final Map<String, Function(Map<String, dynamic>)>
       _activeLiveLocationSubscriptions = {};
+  final Map<String, Function(Map<String, dynamic>)>
+      _activeReadSubscriptions = {};
 
   final List<VoidCallback> _pendingSubscriptions = [];
   final List<VoidCallback> _pendingSignals = [];
@@ -140,6 +142,11 @@ class StompService {
             _doSubscribeLiveLocation(id, callback);
           });
 
+          // 3.6. Re-bind active read-receipt subscriptions
+          _activeReadSubscriptions.forEach((id, callback) {
+            _doSubscribeReadReceipts(id, callback);
+          });
+
           // 4. Flush any pending subscriptions
           final pending = List<VoidCallback>.from(_pendingSubscriptions);
           _pendingSubscriptions.clear();
@@ -195,6 +202,19 @@ class StompService {
         if (frame.body != null) {
           try {
             final data = json.decode(frame.body!);
+            if (data is Map) {
+              final map = Map<String, dynamic>.from(data);
+              final typeStr = (map['eventType'] ?? map['type'] ?? '')
+                  .toString()
+                  .toUpperCase();
+              if ((typeStr == 'READ' ||
+                      typeStr == 'MESSAGES_READ' ||
+                      typeStr == 'MESSAGE_READ') &&
+                  !map.containsKey('content')) {
+                _activeReadSubscriptions[conversationId]?.call(map);
+                return;
+              }
+            }
             debugPrint('>>> WEBSOCKET ROOM MESSAGE RECEIVED FOR $conversationId: ${frame.body} <<<');
             onMessage(MessageResponse.fromJson(data));
           } catch (e) {
@@ -301,6 +321,40 @@ class StompService {
     }
   }
 
+  void _doSubscribeReadReceipts(
+    String conversationId,
+    Function(Map<String, dynamic>) onRead,
+  ) {
+    if (_stompClient == null || !_isConnected) return;
+    _stompClient!.subscribe(
+      destination: '/topic/conversations/$conversationId/read',
+      callback: (StompFrame frame) {
+        if (frame.body != null) {
+          try {
+            final data = json.decode(frame.body!) as Map<String, dynamic>;
+            onRead(data);
+          } catch (e) {
+            debugPrint('Error parsing read receipt event: $e');
+          }
+        }
+      },
+    );
+  }
+
+  void subscribeToReadReceipts(
+    String conversationId,
+    Function(Map<String, dynamic>) onRead,
+  ) {
+    _activeReadSubscriptions[conversationId] = onRead;
+    if (_isConnected && _stompClient != null) {
+      _doSubscribeReadReceipts(conversationId, onRead);
+    } else {
+      _pendingSubscriptions.add(
+        () => _doSubscribeReadReceipts(conversationId, onRead),
+      );
+    }
+  }
+
   void sendLiveLocationUpdate(
     String conversationId, {
     required String sessionId,
@@ -326,19 +380,38 @@ class StompService {
   }
 
   // NEW: Added method to send messages easily from Flutter UI
-  void sendMessage(String conversationId, String content, {MessageType? type}) {
+  void sendMessage(
+    String conversationId,
+    String content, {
+    MessageType? type,
+    bool isEncrypted = false,
+    String? encryptionAlgorithm,
+    int? senderKeyVersion,
+    String? encryptionIv,
+  }) {
     if (_isConnected && _stompClient != null) {
-      final bodyMap = <String, dynamic>{
-        'content': content,
-      };
+      final bodyMap = <String, dynamic>{'content': content};
       if (type != null) {
         bodyMap['type'] = type.name.toUpperCase();
+        bodyMap['messageType'] = type.name.toUpperCase();
+      }
+      if (isEncrypted) {
+        bodyMap['isEncrypted'] = true;
+        if (encryptionAlgorithm != null) {
+          bodyMap['encryptionAlgorithm'] = encryptionAlgorithm;
+        }
+        if (senderKeyVersion != null) {
+          bodyMap['senderKeyVersion'] = senderKeyVersion;
+        }
+        if (encryptionIv != null) {
+          bodyMap['encryptionIv'] = encryptionIv;
+        }
       }
       _stompClient!.send(
         destination: '/app/chat.send/$conversationId',
         body: json.encode(bodyMap),
       );
-      debugPrint('>>> SENT MESSAGE TO /app/chat.send/$conversationId (type: ${type?.name}) <<<');
+      debugPrint('>>> SENT MESSAGE TO /app/chat.send/$conversationId (type: ${type?.name}, encrypted: $isEncrypted) <<<');
     } else {
       debugPrint('Cannot send message: STOMP client is not connected.');
     }
@@ -379,6 +452,7 @@ class StompService {
     _activeConversationSubscriptions.clear();
     _activeTypingSubscriptions.clear();
     _activeLiveLocationSubscriptions.clear();
+    _activeReadSubscriptions.clear();
     _signalingCallbacks.clear();
     _liveSignalSubscriptions.clear();
     debugPrint('STOMP client deactivated and cleaned up.');

@@ -17,6 +17,7 @@ import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/GroupCallSignalingService.dart';
 import 'package:love_in_chat/service/StompService.dart';
 import 'package:love_in_chat/service/SystemPipService.dart';
+import 'call/FloatingCallPipFrame.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Design tokens
@@ -645,6 +646,11 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
         localRenderer: _localRenderer,
         videoParticipants: remotes.where(_hasVideo).toList(),
         onExpand: _expandCall,
+        onToggleMute: () {
+          HapticFeedback.lightImpact();
+          setState(() => _muted = !_muted);
+          _sig.toggleMute(_muted);
+        },
         onHangup: () {
           HapticFeedback.mediumImpact();
           _leave();
@@ -1040,6 +1046,7 @@ class _GroupSmallCallCard extends StatelessWidget {
   final List<GroupParticipant> videoParticipants;
   final bool isSystemPip;
   final VoidCallback? onExpand;
+  final VoidCallback? onToggleMute;
   final VoidCallback? onHangup;
 
   const _GroupSmallCallCard({
@@ -1052,6 +1059,7 @@ class _GroupSmallCallCard extends StatelessWidget {
     required this.videoParticipants,
     this.isSystemPip = false,
     this.onExpand,
+    this.onToggleMute,
     this.onHangup,
   });
 
@@ -1059,176 +1067,77 @@ class _GroupSmallCallCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final hasRemoteVideo = videoParticipants.isNotEmpty;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: _C.pipCard,
-        borderRadius: BorderRadius.circular(isSystemPip ? 0 : 22),
-        border: isSystemPip
-            ? null
-            : Border.all(color: Colors.white.withValues(alpha: 0.12), width: 1.2),
-        boxShadow: isSystemPip
-            ? null
-            : [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.65),
-                  blurRadius: 18,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(isSystemPip ? 0 : 21),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // 1. Background: remote group video (or grid) OR centered group avatar
-            if (hasRemoteVideo)
-              videoParticipants.length == 1
-                  ? Container(
-                      color: _C.bg,
-                      child: RTCVideoView(
-                        videoParticipants.first.renderer,
-                        objectFit: MediaQuery.sizeOf(context).shortestSide >= 600 ||
-                                MediaQuery.sizeOf(context).width >
-                                    MediaQuery.sizeOf(context).height
-                            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-                            : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+    final Widget bg = hasRemoteVideo
+        ? (videoParticipants.length == 1
+              ? Container(
+                  color: _C.bg,
+                  child: RTCVideoView(
+                    videoParticipants.first.renderer,
+                    objectFit:
+                        RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                  ),
+                )
+              : _VideoGrid(
+                  tiles: [
+                    for (final p in videoParticipants.take(4))
+                      Container(
+                        color: _C.bg,
+                        child: RTCVideoView(
+                          p.renderer,
+                          objectFit: RTCVideoViewObjectFit
+                              .RTCVideoViewObjectFitCover,
+                        ),
                       ),
-                    )
-                  : _VideoGrid(
-                      tiles: [
-                        for (final p in videoParticipants.take(4))
-                          Container(
-                            color: _C.bg,
-                            child: RTCVideoView(
-                              p.renderer,
-                              objectFit:
-                                  RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-                            ),
-                          ),
-                      ],
-                    )
-            else
-              Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const SizedBox(height: 10),
-                  CircleAvatar(
-                    radius: 28,
-                    backgroundColor: _C.brand,
-                    child: const Icon(Icons.groups_rounded,
-                        color: Colors.white, size: 28),
-                  ),
-                  const SizedBox(height: 10),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Text(
-                      groupName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '$participantCount • $statusLabel',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 11,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ),
-
-            // 2. Top-Left Mic Indicator
-            Positioned(
-              top: 10,
-              left: 10,
-              child: Icon(
-                muted ? Icons.mic_off_rounded : Icons.mic_none_rounded,
-                color: muted ? _C.danger : Colors.white.withValues(alpha: 0.85),
-                size: 20,
-              ),
-            ),
-
-            // 3. Top-Right Local Camera Mini Preview
-            if (hasLocalVideo)
-              Positioned(
-                top: 8,
-                right: 8,
-                width: 42,
-                height: 58,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      border: Border.all(color: Colors.white24, width: 1),
-                    ),
-                    child: RTCVideoView(
-                      localRenderer,
-                      mirror: true,
-                      objectFit:
-                          RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                    ),
-                  ),
-                ),
-              ),
-
-            // 4. Quick action buttons when in-app floating
-            if (!isSystemPip && onExpand != null && onHangup != null)
-              Positioned(
-                top: 6,
-                right: hasLocalVideo ? 56 : 8,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _miniCircleBtn(
-                      icon: Icons.open_in_full_rounded,
-                      color: Colors.white.withValues(alpha: 0.16),
-                      onTap: onExpand!,
-                    ),
-                    const SizedBox(width: 4),
-                    _miniCircleBtn(
-                      icon: Icons.call_end_rounded,
-                      color: _C.danger,
-                      onTap: onHangup!,
-                    ),
                   ],
+                ))
+        : LayoutBuilder(
+            builder: (context, c) {
+              final avatarRadius = (c.maxHeight * 0.21).clamp(16.0, 28.0);
+              return Container(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(0, -0.2),
+                    radius: 1.1,
+                    colors: [
+                      _C.brand.withValues(alpha: 0.28),
+                      _C.pipCard,
+                    ],
+                  ),
                 ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.only(bottom: isSystemPip ? 14 : 26),
+                    child: CircleAvatar(
+                      radius: avatarRadius,
+                      backgroundColor: _C.brand,
+                      child: Icon(
+                        Icons.groups_rounded,
+                        color: Colors.white,
+                        size: avatarRadius,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
 
-  Widget _miniCircleBtn({
-    required IconData icon,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 24,
-        height: 24,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        child: Icon(icon, color: Colors.white, size: 13),
-      ),
+    return FloatingCallCardLayout(
+      title: groupName,
+      statusLabel: '$participantCount • $statusLabel',
+      muted: muted,
+      hasLocalVideo: hasLocalVideo,
+      localRenderer: localRenderer,
+      background: bg,
+      isSystemPip: isSystemPip,
+      onExpand: onExpand,
+      onToggleMute: onToggleMute,
+      onHangup: onHangup,
     );
   }
 }
 
-class _DraggableGroupCallBubble extends StatefulWidget {
+class _DraggableGroupCallBubble extends StatelessWidget {
   final String groupName;
   final String statusLabel;
   final int participantCount;
@@ -1237,6 +1146,7 @@ class _DraggableGroupCallBubble extends StatefulWidget {
   final RTCVideoRenderer localRenderer;
   final List<GroupParticipant> videoParticipants;
   final VoidCallback onExpand;
+  final VoidCallback onToggleMute;
   final VoidCallback onHangup;
   final VoidCallback onSystemPip;
 
@@ -1249,68 +1159,32 @@ class _DraggableGroupCallBubble extends StatefulWidget {
     required this.localRenderer,
     required this.videoParticipants,
     required this.onExpand,
+    required this.onToggleMute,
     required this.onHangup,
     required this.onSystemPip,
   });
 
   @override
-  State<_DraggableGroupCallBubble> createState() =>
-      _DraggableGroupCallBubbleState();
-}
-
-class _DraggableGroupCallBubbleState extends State<_DraggableGroupCallBubble> {
-  double _left = 190;
-  double _top = 72;
-
-  @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
-    const w = 164.0;
-    const h = 176.0;
-
-    return Stack(
-      children: [
-        Positioned(
-          left: _left.clamp(12.0, size.width - w - 12.0),
-          top: _top.clamp(40.0, size.height - h - 40.0),
-          child: Material(
-            color: Colors.transparent,
-            child: GestureDetector(
-              onTap: widget.onExpand,
-              onLongPress: widget.onSystemPip,
-              onPanUpdate: (d) {
-                setState(() {
-                  _left += d.delta.dx;
-                  _top += d.delta.dy;
-                });
-              },
-              onPanEnd: (_) {
-                setState(() {
-                  _left = (_left + w / 2 > size.width / 2)
-                      ? size.width - w - 12.0
-                      : 12.0;
-                });
-              },
-              child: SizedBox(
-                width: w,
-                height: h,
-                child: _GroupSmallCallCard(
-                  groupName: widget.groupName,
-                  statusLabel: widget.statusLabel,
-                  participantCount: widget.participantCount,
-                  muted: widget.muted,
-                  hasLocalVideo: widget.hasLocalVideo,
-                  localRenderer: widget.localRenderer,
-                  videoParticipants: widget.videoParticipants,
-                  isSystemPip: false,
-                  onExpand: widget.onExpand,
-                  onHangup: widget.onHangup,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+    final hasAnyVideo = videoParticipants.isNotEmpty || hasLocalVideo;
+    return FloatingCallPipShell(
+      cardWidth: hasAnyVideo ? 156 : 158,
+      cardHeight: hasAnyVideo ? 208 : 186,
+      onExpand: onExpand,
+      onSystemPip: onSystemPip,
+      child: _GroupSmallCallCard(
+        groupName: groupName,
+        statusLabel: statusLabel,
+        participantCount: participantCount,
+        muted: muted,
+        hasLocalVideo: hasLocalVideo,
+        localRenderer: localRenderer,
+        videoParticipants: videoParticipants,
+        isSystemPip: false,
+        onExpand: onExpand,
+        onToggleMute: onToggleMute,
+        onHangup: onHangup,
+      ),
     );
   }
 }

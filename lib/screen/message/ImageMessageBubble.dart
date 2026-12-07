@@ -126,9 +126,13 @@ class ImageMessageBubble extends StatelessWidget {
                 if (isMe) ...[
                   const SizedBox(width: 3),
                   Icon(
-                    message.isRead ? Icons.done_all : Icons.done,
-                    size: 12,
-                    color: Colors.white,
+                    message.isRead
+                        ? Icons.done_all_rounded
+                        : Icons.done_rounded,
+                    size: 13,
+                    color: message.isRead
+                        ? const Color(0xFF7DD3FC)
+                        : Colors.white70,
                   ),
                 ],
               ],

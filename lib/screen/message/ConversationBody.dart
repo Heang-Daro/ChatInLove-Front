@@ -42,7 +42,7 @@ class _ConversationBodyState extends State<ConversationBody> {
   void _startEditing(MessageResponse message) {
     setState(() {
       _editingMessageId = message.id;
-      _editController.text = message.content;
+      _editController.text = message.displayContent;
     });
   }
 
@@ -55,7 +55,7 @@ class _ConversationBodyState extends State<ConversationBody> {
 
   Future<void> _saveEditing(MessageResponse message) async {
     final newContent = _editController.text.trim();
-    if (newContent.isEmpty || newContent == message.content) {
+    if (newContent.isEmpty || newContent == message.displayContent) {
       _cancelEditing();
       return;
     }
@@ -84,11 +84,72 @@ class _ConversationBodyState extends State<ConversationBody> {
     }
   }
 
+  bool _isUploadedMediaUrl(String content) {
+    final trimmed = content.trim();
+    return trimmed.startsWith('/') ||
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://');
+  }
+
+  Widget _buildPendingMediaContent(MessageResponse message, bool isMe) {
+    final IconData icon;
+    final String label;
+    switch (message.type) {
+      case MessageType.IMAGE:
+        icon = Icons.image_outlined;
+        label = message.isFailed ? 'Image failed to send' : 'Sending image...';
+        break;
+      case MessageType.VIDEO:
+        icon = Icons.videocam_outlined;
+        label = message.isFailed ? 'Video failed to send' : 'Sending video...';
+        break;
+      case MessageType.VOICE:
+        icon = Icons.mic_none_rounded;
+        label = message.isFailed ? 'Voice failed to send' : 'Sending voice note...';
+        break;
+      default:
+        icon = Icons.insert_drive_file_outlined;
+        label = message.content.isNotEmpty ? message.content : 'Sending file...';
+        break;
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 18, color: isMe ? Colors.white : Colors.pinkAccent),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: isMe ? Colors.white : null,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildMessageContent(
     BuildContext context,
     MessageResponse message,
     bool isMe,
   ) {
+    final bool isPendingMedia =
+        (message.isSending || message.isFailed) &&
+        (message.type == MessageType.IMAGE ||
+            message.type == MessageType.VIDEO ||
+            message.type == MessageType.VOICE ||
+            message.type == MessageType.FILE) &&
+        !_isUploadedMediaUrl(message.content);
+    if (isPendingMedia) {
+      return _buildPendingMediaContent(message, isMe);
+    }
+
     switch (message.type) {
       case MessageType.IMAGE:
         return ImageMessageBubble(message: message, isMe: isMe);
@@ -219,7 +280,9 @@ class _ConversationBodyState extends State<ConversationBody> {
           );
         }
 
-        final locationData = LocationMessageData.tryParse(message.content);
+        final locationData = LocationMessageData.tryParse(
+          message.displayContent,
+        );
         if (locationData != null) {
           return LocationMessageCard(
             data: locationData,
@@ -230,7 +293,7 @@ class _ConversationBodyState extends State<ConversationBody> {
         }
 
         return FormattedMessageText(
-          message.content,
+          message.displayContent,
           isMe: isMe,
           style: TextStyle(
             color: isMe
@@ -240,6 +303,50 @@ class _ConversationBodyState extends State<ConversationBody> {
           ),
         );
     }
+  }
+
+  Widget _buildUnreadDivider(BuildContext context, int unreadCount) {
+    final label = unreadCount > 1
+        ? '$unreadCount Unread Messages'
+        : 'Unread Message';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Divider(
+              color: Colors.pinkAccent.withValues(alpha: 0.35),
+              thickness: 1,
+            ),
+          ),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.pinkAccent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: Colors.pinkAccent.withValues(alpha: 0.3),
+              ),
+            ),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: Colors.pinkAccent,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Divider(
+              color: Colors.pinkAccent.withValues(alpha: 0.35),
+              thickness: 1,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -271,6 +378,12 @@ class _ConversationBodyState extends State<ConversationBody> {
             listen: false,
           );
           final currentUserId = authProvider.currentUserId ?? "";
+          final latestReadOutgoingId = messages
+              .where((m) => m.senderId == currentUserId && m.isRead)
+              .map((m) => m.id)
+              .firstOrNull;
+          final firstUnreadId = convoProvider.firstUnreadIncomingMessageId;
+          final unreadCount = convoProvider.unreadDividerCount;
           final totalItemCount =
               messages.length +
               (typingUser != null ? 1 : 0) +
@@ -327,23 +440,33 @@ class _ConversationBodyState extends State<ConversationBody> {
               final message = messages[messageIndex];
               final bool isMe = message.senderId == currentUserId;
 
+              final Widget messageWidget;
               if (message.type == MessageType.SYSTEM) {
-                return _buildMessageContent(context, message, isMe);
-              }
+                messageWidget = _buildMessageContent(context, message, isMe);
+              } else {
+                final bool isLocation =
+                    message.type == MessageType.TEXT &&
+                    _editingMessageId != message.id &&
+                    LocationMessageData.tryParse(message.content) != null;
+                final bool isMediaType =
+                    message.type == MessageType.IMAGE ||
+                    message.type == MessageType.VIDEO ||
+                    message.type == MessageType.LIVE_LOCATION ||
+                    isLocation;
+                final bool isPendingUnuploadedMedia =
+                    (message.isSending || message.isFailed) &&
+                    (message.type == MessageType.IMAGE ||
+                        message.type == MessageType.VIDEO ||
+                        message.type == MessageType.VOICE ||
+                        message.type == MessageType.FILE) &&
+                    !_isUploadedMediaUrl(message.content);
+                final bool isMedia = isMediaType && !isPendingUnuploadedMedia;
+                final bool isEdited = message.editedAt != null;
+                final bool isPendingOrFailed =
+                    isMe && (message.isSending || message.isFailed);
 
-              final bool isLocation =
-                  message.type == MessageType.TEXT &&
-                  _editingMessageId != message.id &&
-                  LocationMessageData.tryParse(message.content) != null;
-              final bool isMedia =
-                  message.type == MessageType.IMAGE ||
-                  message.type == MessageType.VIDEO ||
-                  message.type == MessageType.LIVE_LOCATION ||
-                  isLocation;
-              final bool isEdited = message.editedAt != null;
-
-              return TweenAnimationBuilder<double>(
-                key: ValueKey(message.id),
+                messageWidget = TweenAnimationBuilder<double>(
+                key: ValueKey(message.stableKey),
                 tween: Tween(begin: 0.0, end: 1.0),
                 duration: const Duration(milliseconds: 220),
                 curve: Curves.easeOutCubic,
@@ -356,107 +479,251 @@ class _ConversationBodyState extends State<ConversationBody> {
                     ),
                   );
                 },
-                child: Align(
-                  alignment: isMe
-                      ? Alignment.centerRight
-                      : Alignment.centerLeft,
-                  child: GestureDetector(
-                    onLongPress: () => MessageOptionsSheet.showOptions(
-                      context: context,
-                      message: message,
-                      isMe: isMe,
-                      onStartEditing: () => _startEditing(message),
-                    ),
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(vertical: 4),
-                      padding: isMedia
-                          ? EdgeInsets.zero
-                          : const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
-                            ),
-                      constraints: BoxConstraints(
-                        maxWidth: MediaQuery.of(context).size.width * 0.78,
-                      ),
-                      decoration: BoxDecoration(
-                        gradient: isMe && !isMedia
-                            ? LinearGradient(
-                                colors: [
-                                  Colors.pinkAccent.shade200,
-                                  Colors.pinkAccent.shade400,
-                                ],
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                              )
+                child: Column(
+                  crossAxisAlignment: isMe
+                      ? CrossAxisAlignment.end
+                      : CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Align(
+                      alignment: isMe
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: GestureDetector(
+                        onTap: message.isFailed && isMe
+                            ? () => convoProvider.retrySendMessage(
+                                  authProvider,
+                                  message.id,
+                                )
                             : null,
-                        color: isMe ? null : Theme.of(context).cardColor,
-                        borderRadius: BorderRadius.only(
-                          topLeft: const Radius.circular(18),
-                          topRight: const Radius.circular(18),
-                          bottomLeft: Radius.circular(isMe ? 18 : 4),
-                          bottomRight: Radius.circular(isMe ? 4 : 18),
-                        ),
-                        border: isMe
+                        onLongPress: isPendingOrFailed
                             ? null
-                            : Border.all(
-                                color: Colors.pink.withValues(alpha: 0.15),
+                            : () => MessageOptionsSheet.showOptions(
+                                  context: context,
+                                  message: message,
+                                  isMe: isMe,
+                                  onStartEditing: () => _startEditing(message),
+                                ),
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(vertical: 4),
+                            padding: isMedia
+                                ? EdgeInsets.zero
+                                : const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 10,
+                                  ),
+                            constraints: BoxConstraints(
+                              maxWidth:
+                                  MediaQuery.of(context).size.width * 0.78,
+                            ),
+                            decoration: BoxDecoration(
+                              gradient: isMe && !isMedia
+                                  ? LinearGradient(
+                                      colors: message.isFailed
+                                          ? [
+                                              Colors.redAccent.shade200,
+                                              Colors.redAccent.shade400,
+                                            ]
+                                          : [
+                                              Colors.pinkAccent.shade200,
+                                              Colors.pinkAccent.shade400,
+                                            ],
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                    )
+                                  : null,
+                              color: isMe ? null : Theme.of(context).cardColor,
+                              borderRadius: BorderRadius.only(
+                                topLeft: const Radius.circular(18),
+                                topRight: const Radius.circular(18),
+                                bottomLeft: Radius.circular(isMe ? 18 : 4),
+                                bottomRight: Radius.circular(isMe ? 4 : 18),
                               ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.04),
-                            blurRadius: 4,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _buildMessageContent(context, message, isMe),
-                          if (!isMedia) ...[
-                            const SizedBox(height: 4),
-                            Row(
+                              border: isMe
+                                  ? null
+                                  : Border.all(
+                                      color: Colors.pink.withValues(alpha: 0.15),
+                                    ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.04),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (isEdited) ...[
-                                  Text(
-                                    "edited ",
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontStyle: FontStyle.italic,
-                                      color: isMe
-                                          ? Colors.white60
-                                          : Colors.grey,
-                                    ),
-                                  ),
-                                ],
-                                Text(
-                                  DateTimeHelper.formatTime(message.createdAt),
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    color: isMe ? Colors.white70 : Colors.grey,
-                                  ),
-                                ),
-                                if (isMe) ...[
-                                  const SizedBox(width: 4),
-                                  Icon(
-                                    message.isRead
-                                        ? Icons.done_all
-                                        : Icons.done,
-                                    size: 13,
-                                    color: Colors.white70,
+                                _buildMessageContent(context, message, isMe),
+                                if (!isMedia) ...[
+                                  const SizedBox(height: 4),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (message.isEncrypted) ...[
+                                        Icon(
+                                          Icons.lock_outline_rounded,
+                                          size: 10.5,
+                                          color: isMe
+                                              ? Colors.white70
+                                              : Colors.grey,
+                                        ),
+                                        const SizedBox(width: 3),
+                                      ],
+                                      if (isEdited) ...[
+                                        Text(
+                                          "edited ",
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontStyle: FontStyle.italic,
+                                            color: isMe
+                                                ? Colors.white60
+                                                : Colors.grey,
+                                          ),
+                                        ),
+                                      ],
+                                      Text(
+                                        DateTimeHelper.formatTime(
+                                          message.createdAt,
+                                        ),
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          color: isMe
+                                              ? Colors.white70
+                                              : Colors.grey,
+                                        ),
+                                      ),
+                                      if (isMe) ...[
+                                        const SizedBox(width: 4),
+                                        if (message.isSending) ...[
+                                          const SizedBox(
+                                            width: 10,
+                                            height: 10,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 1.6,
+                                              color: Colors.white70,
+                                            ),
+                                          ),
+                                        ] else if (message.isFailed) ...[
+                                          const Icon(
+                                            Icons.error_outline_rounded,
+                                            size: 14,
+                                            color: Colors.white,
+                                          ),
+                                        ] else ...[
+                                          Icon(
+                                            message.isRead
+                                                ? Icons.done_all_rounded
+                                                : Icons.done_rounded,
+                                            size: 14,
+                                            color: message.isRead
+                                                ? const Color(0xFF7DD3FC)
+                                                : Colors.white70,
+                                          ),
+                                          if (message.isRead &&
+                                              message.id ==
+                                                  latestReadOutgoingId) ...[
+                                            const SizedBox(width: 3),
+                                            const Text(
+                                              'Seen',
+                                              style: TextStyle(
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: Color(0xFFE0F2FE),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ],
+                                    ],
                                   ),
                                 ],
                               ],
                             ),
-                          ],
-                        ],
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
+                    if (isMe && message.isFailed) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4, bottom: 4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => convoProvider.retrySendMessage(
+                                authProvider,
+                                message.id,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.redAccent.withValues(
+                                    alpha: 0.12,
+                                  ),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.refresh_rounded,
+                                      size: 13,
+                                      color: Colors.redAccent,
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Not sent • Tap to retry',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.redAccent,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => convoProvider.removeFailedMessage(
+                                message.id,
+                              ),
+                              child: const Padding(
+                                padding: EdgeInsets.all(3),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 15,
+                                  color: Colors.grey,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               );
+              }
+
+              if (firstUnreadId != null && message.id == firstUnreadId) {
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildUnreadDivider(context, unreadCount),
+                    messageWidget,
+                  ],
+                );
+              }
+              return messageWidget;
             },
           );
         },

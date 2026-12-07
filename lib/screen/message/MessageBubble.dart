@@ -205,7 +205,7 @@ class MessageBubble extends StatelessWidget {
       case MessageType.TEXT:
       default:
         return Text(
-          message.content,
+          message.displayContent,
           style: TextStyle(color: textColor, fontSize: 14.5),
         );
     }

@@ -215,7 +215,7 @@ class ConversationTile extends StatelessWidget {
       case MessageType.SYSTEM:
         return lastMsg.content;
       case MessageType.TEXT:
-        return _cleanMarkdownAndShortcuts(lastMsg.content);
+        return _cleanMarkdownAndShortcuts(lastMsg.displayContent);
     }
   }
 
@@ -263,8 +263,14 @@ class ConversationTile extends StatelessWidget {
 
     return Row(
       children: [
-        if (isMyMessage && lastMsg.isRead) ...[
-          const Icon(Icons.done_all, size: 16, color: Colors.pinkAccent),
+        if (isMyMessage) ...[
+          Icon(
+            lastMsg.isRead ? Icons.done_all_rounded : Icons.done_rounded,
+            size: 15.5,
+            color: lastMsg.isRead
+                ? const Color(0xFF38BDF8)
+                : textColor.withValues(alpha: 0.72),
+          ),
           const SizedBox(width: 4),
         ],
         if (isMyMessage) ...[Text("You: ", style: textStyle)],

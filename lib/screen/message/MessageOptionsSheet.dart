@@ -47,7 +47,7 @@ class MessageOptionsSheet {
                 title: const Text("Copy Text"),
                 onTap: () {
                   Navigator.pop(ctx);
-                  Clipboard.setData(ClipboardData(text: message.content));
+                  Clipboard.setData(ClipboardData(text: message.displayContent));
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
                       content: Text("Copied to clipboard"),

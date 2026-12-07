@@ -15,6 +15,8 @@ import 'package:love_in_chat/model/Response/AuthResponse.dart';
 import '../model/Response/UserResponse.dart';
 import '../service/AccountManager.dart';
 import '../service/CacheService.dart';
+import 'package:love_in_chat/service/E2eeService.dart';
+import '../service/CallDeviceIdentity.dart';
 import '../service/CallKitService.dart';
 import '../service/DeviceLocationService.dart';
 
@@ -106,12 +108,16 @@ class AuthProvider extends ChangeNotifier {
 
       if (response.statusCode == 200) {
         _currentUser = UserResponse.fromJson(json.decode(response.body));
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('user_id', _currentUser!.id);
+        await prefs.setString('username', _currentUser!.username);
         notifyListeners();
         if (syncTokens) {
           syncFcmToken();
           syncPushTokens();
           _bindTokenRefreshListener();
         }
+        unawaited(E2eeService.instance.ensureIdentityKeyUploaded(this));
       }
     } catch (e) {
       debugPrint('[AuthProvider] Could not load profile: $e');
@@ -143,17 +149,26 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> syncFcmToken() async {
-    final token = _accessToken;
-    if (token == null) return;
+    if (_accessToken == null || _accessToken!.isEmpty) return;
     try {
       final fcmToken = await FirebaseMessaging.instance.getToken();
       if (fcmToken != null && fcmToken.isNotEmpty) {
-        await http.post(
-          Uri.parse('$REST_URL/api/users/fcm-token'),
-          headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $token'},
-          body: json.encode({'fcmToken': fcmToken}),
+        final deviceId = await CallDeviceIdentity.getOrCreate();
+        final res = await authorizedRequest((token) => http.post(
+              Uri.parse('$REST_URL/api/users/fcm-token'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
+                if (deviceId.isNotEmpty) 'X-Device-Id': deviceId,
+              },
+              body: json.encode({
+                'fcmToken': fcmToken,
+                if (deviceId.isNotEmpty) 'deviceId': deviceId,
+              }),
+            ));
+        debugPrint(
+          '[FCM Token] Synced with /api/users/fcm-token -> HTTP ${res.statusCode}',
         );
-        debugPrint('[FCM Token] Synced FCM token with server successfully.');
       }
     } catch (e) {
       debugPrint('[FCM Token] Sync error: $e');
@@ -444,25 +459,30 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> syncPushTokens() async {
-    final token = _accessToken;
-    if (token == null || token.isEmpty) return;
+    if (_accessToken == null || _accessToken!.isEmpty) return;
     try {
       final voipToken = await CallKitService.getVoipToken();
       final fcmToken = await CallKitService.getFcmToken();
+      final deviceId = await CallDeviceIdentity.getOrCreate();
       debugPrint('[PushTokens] FCM Token: $fcmToken');
       debugPrint('[PushTokens] VoIP Token: $voipToken');
 
-      await http.put(
-        Uri.parse('$baseUrl/devices/current/push-tokens'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-        body: json.encode({
-          'fcmToken': fcmToken,
-          'voipToken': voipToken,
-        }),
-      ).timeout(const Duration(seconds: 10));
+      final res = await authorizedRequest((token) => http.put(
+            Uri.parse('$baseUrl/devices/current/push-tokens'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              if (deviceId.isNotEmpty) 'X-Device-Id': deviceId,
+            },
+            body: json.encode({
+              'fcmToken': fcmToken,
+              'voipToken': voipToken,
+              if (deviceId.isNotEmpty) 'deviceId': deviceId,
+            }),
+          ));
+      debugPrint(
+        '[PushTokens] Synced with /devices/current/push-tokens -> HTTP ${res.statusCode}',
+      );
     } catch (e) {
       debugPrint('AuthProvider: could not sync push tokens: $e');
     }
@@ -480,13 +500,17 @@ class AuthProvider extends ChangeNotifier {
       } catch (_) {}
     }
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_accessKey); await prefs.remove(_refreshKey);
+    await prefs.remove(_accessKey);
+    await prefs.remove(_refreshKey);
+    await prefs.remove('user_id');
+    await prefs.remove('username');
     _accessToken = null; _refreshToken = null; _currentUser = null;
     if (userId != null && userId.isNotEmpty) await CacheService.clearUser(userId);
     // Remove from saved accounts so it no longer appears in the switcher.
     if (userId != null && userId.isNotEmpty) {
       await AccountManager.removeAccount(userId);
     }
+    E2eeService.instance.clearMemoryCaches();
     notifyListeners();
   }
 
@@ -558,6 +582,7 @@ class AuthProvider extends ChangeNotifier {
 
     final ok = await switchToAccount(userId);
     if (ok) {
+      E2eeService.instance.clearMemoryCaches();
       if (oldUserId != null && oldUserId != userId) {
         await CacheService.clearUser(oldUserId);
       }

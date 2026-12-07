@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 import 'package:love_in_chat/model/Response/ConversationMemberResponse.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/Response/LiveLocationSessionModel.dart';
@@ -20,6 +21,7 @@ import '../service/AccountManager.dart';
 import '../service/CacheService.dart';
 import '../service/CallOverlayController.dart';
 import '../service/CallSignalingService.dart';
+import '../service/E2eeService.dart';
 import '../service/IceServersProvider.dart';
 import '../service/LiveLocationBackgroundService.dart';
 import '../service/StompService.dart';
@@ -28,7 +30,32 @@ import '../util/DateTimeHelper.dart';
 import '../screen/message/GroupCallMessageCard.dart';
 import 'AuthProvider.dart';
 
+class _PendingOutgoingPayload {
+  final String tempId;
+  final String conversationId;
+  final String content;
+  final MessageType type;
+  final List<int>? bytes;
+  final String? fileName;
+  final File? file;
+  final MessageType? overrideType;
+  MessageResponse snapshot;
+
+  _PendingOutgoingPayload({
+    required this.tempId,
+    required this.conversationId,
+    required this.content,
+    required this.type,
+    required this.snapshot,
+    this.bytes,
+    this.fileName,
+    this.file,
+    this.overrideType,
+  });
+}
+
 class ConversationProvider extends ChangeNotifier {
+  final Map<String, _PendingOutgoingPayload> _pendingPayloads = {};
   final String baseUrl = "${REST_URL}/api/conversations";
   final StompService _stompService = StompService();
   final IceServersProvider _iceServersProvider = IceServersProvider();
@@ -43,6 +70,7 @@ class ConversationProvider extends ChangeNotifier {
   StreamSubscription? _takeoverRequestSub;
   bool _callInProgress = false; // guard: prevent duplicate popups
   bool _activeCallOnAnotherDevice = false;
+  AuthProvider? _authProviderRef;
 
   /// Set by HomeScreen after STOMP connects. Exposes the signaling service to
   /// the UI so the call buttons in ConversationPage can use it.
@@ -97,6 +125,9 @@ class ConversationProvider extends ChangeNotifier {
   int _messagePage = 0;
   String? _activeConversationId; // guards against stale responses
   String? _lastMarkedReadId;
+  String? _unreadDividerConversationId;
+  String? _firstUnreadIncomingMessageId;
+  int _unreadDividerCount = 0;
 
   // ---- Typing state ----
   String? _activeTypingUser;
@@ -105,6 +136,27 @@ class ConversationProvider extends ChangeNotifier {
   String? get activeConversationId => _activeConversationId;
   String? get activeTypingUser => _activeTypingUser;
   String? get activeTypingUserId => _activeTypingUserId;
+  String? get firstUnreadIncomingMessageId =>
+      _unreadDividerConversationId == _activeConversationId
+      ? _firstUnreadIncomingMessageId
+      : null;
+  int get unreadDividerCount =>
+      _unreadDividerConversationId == _activeConversationId
+      ? _unreadDividerCount
+      : 0;
+
+  /// Number of accepted conversations whose latest message is unread and was
+  /// sent by another user.
+  int unreadConversationCount([String? userId]) {
+    final myId =
+        (userId ?? _authProviderRef?.currentUserId ?? authProviderUserId ?? '')
+            .trim();
+    if (myId.isEmpty) return 0;
+    return _conversations.where((c) {
+      final last = c.lastMessage;
+      return last != null && !last.isRead && last.senderId != myId;
+    }).length;
+  }
 
   // ---- User Search state ----
   List<UserResponse> _searchResults = [];
@@ -172,7 +224,9 @@ class ConversationProvider extends ChangeNotifier {
     _conversations = cached.items;
     _lastServerSyncAt = cached.savedAt;
     _showingCachedData = true;
+    _authProviderRef = authProvider;
     notifyListeners();
+    unawaited(_decryptConversationLastMessages(authProvider));
     return true;
   }
 
@@ -299,7 +353,9 @@ class ConversationProvider extends ChangeNotifier {
       CacheService.saveMessages(
         userId,
         conversationId,
-        List.of(_currentMessages),
+        _currentMessages
+            .where((m) => m.sendStatus == MessageSendStatus.sent)
+            .toList(),
       );
     });
   }
@@ -308,7 +364,104 @@ class ConversationProvider extends ChangeNotifier {
   // 0. WebSocket Initialization & Realtime hooks
   // ---------------------------------------------------------------------------
 
+  Future<void> _decryptConversationLastMessages(
+    AuthProvider authProvider,
+  ) async {
+    bool anyUpdated = false;
+    final snapshot = List<ConversationResponse>.from(_conversations);
+    for (final conv in snapshot) {
+      final last = conv.lastMessage;
+      if (last == null || !last.isEncrypted || last.decryptedContent != null) {
+        continue;
+      }
+      final decrypted = await E2eeService.instance.decryptMessage(
+        authProvider,
+        last,
+        conversation: conv,
+      );
+      if (decrypted.decryptedContent != null) {
+        final idx = _conversations.indexWhere((c) => c.id == conv.id);
+        if (idx != -1 && _conversations[idx].lastMessage?.id == last.id) {
+          _conversations[idx] = _conversations[idx].copyWith(
+            lastMessage: decrypted,
+          );
+          anyUpdated = true;
+        }
+      }
+    }
+    if (anyUpdated) notifyListeners();
+  }
+
+  Future<void> _decryptCurrentMessages(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
+    if (_activeConversationId != conversationId || _currentMessages.isEmpty) {
+      return;
+    }
+    final conv = _conversations
+        .where((c) => c.id == conversationId)
+        .firstOrNull;
+    bool anyUpdated = false;
+    final snapshot = List<MessageResponse>.from(_currentMessages);
+    for (final msg in snapshot) {
+      if (!msg.isEncrypted || msg.decryptedContent != null) continue;
+      final decrypted = await E2eeService.instance.decryptMessage(
+        authProvider,
+        msg,
+        conversation: conv,
+      );
+      if (_activeConversationId != conversationId) return;
+      if (decrypted.decryptedContent != null) {
+        final idx = _currentMessages.indexWhere((m) => m.id == msg.id);
+        if (idx != -1) {
+          _currentMessages[idx] = decrypted;
+          anyUpdated = true;
+        }
+      }
+    }
+    if (anyUpdated && _activeConversationId == conversationId) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> _decryptSingleMessageAndApply(
+    AuthProvider authProvider,
+    MessageResponse msg,
+  ) async {
+    if (!msg.isEncrypted || msg.decryptedContent != null) return;
+    final conv = _conversations
+        .where((c) => c.id == msg.conversationId)
+        .firstOrNull;
+    final decrypted = await E2eeService.instance.decryptMessage(
+      authProvider,
+      msg,
+      conversation: conv,
+    );
+    if (decrypted.decryptedContent == null) return;
+
+    bool changed = false;
+    if (_activeConversationId == msg.conversationId) {
+      final idx = _currentMessages.indexWhere((m) => m.id == msg.id);
+      if (idx != -1) {
+        _currentMessages[idx] = decrypted;
+        changed = true;
+      }
+    }
+    final chatIdx = _conversations.indexWhere(
+      (c) => c.id == msg.conversationId,
+    );
+    if (chatIdx != -1 && _conversations[chatIdx].lastMessage?.id == msg.id) {
+      _conversations[chatIdx] = _conversations[chatIdx].copyWith(
+        lastMessage: decrypted,
+      );
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
   void initSocket(AuthProvider authProvider) {
+    _authProviderRef = authProvider;
     authProviderUserId = authProvider.currentUserId;
     _iceServersProvider.setAuthorizedRequest(authProvider.authorizedRequest);
     unawaited(_iceServersProvider.warm());
@@ -396,24 +549,113 @@ class ConversationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void leaveActiveConversation(String conversationId) {
+    if (_activeConversationId == conversationId) {
+      _activeConversationId = null;
+      _unreadDividerConversationId = null;
+      _firstUnreadIncomingMessageId = null;
+      _unreadDividerCount = 0;
+      _typingTimer?.cancel();
+      _activeTypingUser = null;
+      _activeTypingUserId = null;
+    }
+  }
+
+  void _applyReadReceiptsToOutgoing(
+    String conversationId, {
+    String? upToMessageId,
+  }) {
+    final myId = _authProviderRef?.currentUserId?.trim() ?? authProviderUserId ?? '';
+    if (myId.isEmpty) return;
+
+    bool changed = false;
+    if (_activeConversationId == conversationId) {
+      bool reachedTarget = upToMessageId == null || upToMessageId.isEmpty;
+      for (int i = 0; i < _currentMessages.length; i++) {
+        final m = _currentMessages[i];
+        if (!reachedTarget && m.id == upToMessageId) {
+          reachedTarget = true;
+        }
+        if (reachedTarget && m.senderId == myId && !m.isRead) {
+          _currentMessages[i] = m.copyWith(isRead: true);
+          changed = true;
+        }
+      }
+    }
+
+    final chatIdx = _conversations.indexWhere((c) => c.id == conversationId);
+    if (chatIdx != -1) {
+      final last = _conversations[chatIdx].lastMessage;
+      if (last != null &&
+          last.senderId == myId &&
+          !last.isRead &&
+          (upToMessageId == null ||
+              upToMessageId.isEmpty ||
+              last.id == upToMessageId)) {
+        _conversations[chatIdx] = _conversations[chatIdx].copyWith(
+          lastMessage: last.copyWith(isRead: true),
+        );
+        changed = true;
+      }
+    }
+
+    if (changed) notifyListeners();
+  }
+
+  void _handleReadReceiptEvent(
+    String conversationId,
+    Map<String, dynamic> data,
+  ) {
+    final myId =
+        _authProviderRef?.currentUserId?.trim() ?? authProviderUserId ?? '';
+    final readerId =
+        (data['readerId'] ?? data['userId'] ?? '').toString().trim();
+    if (readerId.isNotEmpty && myId.isNotEmpty && readerId == myId) {
+      return;
+    }
+    final messageId = data['messageId']?.toString();
+    _applyReadReceiptsToOutgoing(conversationId, upToMessageId: messageId);
+  }
+
   void subscribeToActiveConversation(String conversationId) {
     _stompService.subscribeToConversation(conversationId, (message) {
+      final auth = _authProviderRef;
+      final myId = auth?.currentUserId?.trim() ?? authProviderUserId ?? '';
+      final cachedPlain = (auth != null && message.isEncrypted)
+          ? E2eeService.instance.getCachedPlaintext(myId, message)
+          : null;
+      final resolvedMessage = cachedPlain != null
+          ? message.copyWith(decryptedContent: cachedPlain)
+          : message;
+
+      bool isNewIncomingForActive = false;
       if (_activeConversationId == conversationId) {
         final existingIdx = _currentMessages.indexWhere(
-          (m) => m.id == message.id,
+          (m) => m.id == resolvedMessage.id,
         );
         if (existingIdx == -1) {
-          _currentMessages.insert(0, message);
+          _currentMessages.insert(0, resolvedMessage);
           _typingTimer?.cancel();
           _activeTypingUser = null;
+          if (myId.isNotEmpty && resolvedMessage.senderId != myId) {
+            isNewIncomingForActive = true;
+          }
         } else {
-          _currentMessages[existingIdx] = message;
+          _currentMessages[existingIdx] = resolvedMessage;
+          if (resolvedMessage.isRead &&
+              myId.isNotEmpty &&
+              resolvedMessage.senderId == myId) {
+            _applyReadReceiptsToOutgoing(
+              conversationId,
+              upToMessageId: resolvedMessage.id,
+            );
+          }
         }
       }
 
       // ALWAYS update lastMessage and lastMessageAt in _conversations list in real-time!
       final idx = _conversations.indexWhere(
-        (c) => c.id == message.conversationId,
+        (c) => c.id == resolvedMessage.conversationId,
       );
       if (idx != -1) {
         final targetChat = _conversations.removeAt(idx);
@@ -423,9 +665,9 @@ class ConversationProvider extends ChangeNotifier {
           name: targetChat.name,
           description: targetChat.description,
           createdAt: targetChat.createdAt,
-          lastMessageAt: message.createdAt ?? DateTime.now(),
+          lastMessageAt: resolvedMessage.createdAt ?? DateTime.now(),
           members: targetChat.members,
-          lastMessage: message,
+          lastMessage: resolvedMessage,
           status: targetChat.status,
           requesterId: targetChat.requesterId,
           backgroundTemplate: targetChat.backgroundTemplate,
@@ -433,6 +675,15 @@ class ConversationProvider extends ChangeNotifier {
         _conversations.insert(0, updatedChat);
       }
       notifyListeners();
+
+      if (auth != null &&
+          resolvedMessage.isEncrypted &&
+          resolvedMessage.decryptedContent == null) {
+        unawaited(_decryptSingleMessageAndApply(auth, resolvedMessage));
+      }
+      if (auth != null && isNewIncomingForActive) {
+        unawaited(markConversationRead(auth, conversationId));
+      }
     });
 
     _stompService.subscribeToTyping(conversationId, (typingData) {
@@ -468,6 +719,11 @@ class ConversationProvider extends ChangeNotifier {
     _stompService.subscribeToLiveLocation(
       conversationId,
       _handleLiveLocationEvent,
+    );
+
+    _stompService.subscribeToReadReceipts(
+      conversationId,
+      (data) => _handleReadReceiptEvent(conversationId, data),
     );
   }
 
@@ -671,6 +927,8 @@ class ConversationProvider extends ChangeNotifier {
 
         // Also refresh the incoming requests list in the background.
         fetchPendingRequests(authProvider);
+
+        unawaited(_decryptConversationLastMessages(authProvider));
       } else if (_conversations.isEmpty) {
         _errorMessage = "Failed to load conversations";
       }
@@ -771,6 +1029,7 @@ class ConversationProvider extends ChangeNotifier {
         _conversationPage = nextPage;
         _hasMoreConversations = !(data['last'] ?? true);
         _scheduleConversationCacheSave(authProvider);
+        unawaited(_decryptConversationLastMessages(authProvider));
       } else {
         _errorMessage = "Failed to load more conversations";
       }
@@ -793,6 +1052,9 @@ class ConversationProvider extends ChangeNotifier {
     String conversationId,
   ) async {
     if (_activeConversationId != conversationId) {
+      _unreadDividerConversationId = null;
+      _firstUnreadIncomingMessageId = null;
+      _unreadDividerCount = 0;
       _typingTimer?.cancel();
       _activeTypingUser = null;
       _activeTypingUserId = null;
@@ -814,9 +1076,11 @@ class ConversationProvider extends ChangeNotifier {
     if (cached != null && cached.items.isNotEmpty) {
       _currentMessages = cached.items;
       _showingCachedData = true;
+      unawaited(_decryptCurrentMessages(authProvider, conversationId));
     } else {
       _currentMessages = [];
     }
+    _reattachPendingForConversation(conversationId);
     notifyListeners();
 
     initSocket(authProvider);
@@ -855,7 +1119,24 @@ class ConversationProvider extends ChangeNotifier {
         _hasMoreMessages = !(data['last'] ?? true);
         _showingCachedData = false;
 
+        final myId = authProvider.currentUserId?.trim() ?? '';
+        if (myId.isNotEmpty &&
+            (_unreadDividerConversationId != conversationId ||
+                _unreadDividerCount == 0)) {
+          final unreadIncoming = _currentMessages
+              .where((m) => m.senderId != myId && !m.isRead)
+              .toList();
+          if (unreadIncoming.isNotEmpty) {
+            _unreadDividerConversationId = conversationId;
+            // _currentMessages is newest-first, so .last is the oldest unread message.
+            _firstUnreadIncomingMessageId = unreadIncoming.last.id;
+            _unreadDividerCount = unreadIncoming.length;
+          }
+        }
+
         _scheduleMessageCacheSave(authProvider, conversationId);
+        unawaited(_decryptCurrentMessages(authProvider, conversationId));
+        unawaited(markConversationRead(authProvider, conversationId));
       } else if (_currentMessages.isEmpty) {
         _errorMessage = "Failed to load messages";
       }
@@ -922,6 +1203,8 @@ class ConversationProvider extends ChangeNotifier {
         _messagePage = nextPage;
         _hasMoreMessages = !(data['last'] ?? true);
         _scheduleMessageCacheSave(authProvider, conversationId);
+        unawaited(_decryptCurrentMessages(authProvider, conversationId));
+        unawaited(markConversationRead(authProvider, conversationId));
       } else {
         _errorMessage = "Failed to load older messages";
       }
@@ -938,32 +1221,234 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Send a message & upload files
+  // 4. Send a message & upload files (with optimistic UI & retry)
   // ---------------------------------------------------------------------------
+
+  void _reattachPendingForConversation(String conversationId) {
+    final pendingForChat = _pendingPayloads.values
+        .where((p) => p.conversationId == conversationId)
+        .toList();
+    if (pendingForChat.isEmpty) return;
+
+    for (final p in pendingForChat) {
+      if (!_currentMessages.any((m) => m.id == p.tempId)) {
+        _currentMessages.insert(0, p.snapshot);
+      }
+    }
+    _currentMessages.sort((a, b) => _messageTime(b).compareTo(_messageTime(a)));
+  }
+
+  String _ensureOptimisticMessage({
+    required AuthProvider authProvider,
+    required String conversationId,
+    required String content,
+    required MessageType type,
+    String? existingTempId,
+    List<int>? bytes,
+    String? fileName,
+    File? file,
+    MessageType? overrideType,
+  }) {
+    final tempId = existingTempId ?? 'local_${const Uuid().v4()}';
+    final myId = authProvider.currentUserId?.trim() ?? authProviderUserId ?? '';
+    final myName = authProvider.currentUser?.username ?? '';
+
+    final existingIdx = _currentMessages.indexWhere((m) => m.id == tempId);
+    final optimistic = existingIdx != -1
+        ? _currentMessages[existingIdx].copyWith(
+            sendStatus: MessageSendStatus.sending,
+            clearSendError: true,
+          )
+        : MessageResponse(
+            id: tempId,
+            conversationId: conversationId,
+            senderId: myId,
+            senderUsername: myName,
+            type: type,
+            content: content,
+            isRead: false,
+            createdAt: DateTime.now(),
+            sendStatus: MessageSendStatus.sending,
+            clientKey: tempId,
+          );
+
+    if (existingIdx != -1) {
+      _currentMessages[existingIdx] = optimistic;
+    } else if (_activeConversationId == conversationId) {
+      _currentMessages.insert(0, optimistic);
+    }
+
+    final existingPayload = _pendingPayloads[tempId];
+    _pendingPayloads[tempId] = _PendingOutgoingPayload(
+      tempId: tempId,
+      conversationId: conversationId,
+      content: existingPayload?.content ?? content,
+      type: existingPayload?.type ?? type,
+      bytes: existingPayload?.bytes ?? bytes,
+      fileName: existingPayload?.fileName ?? fileName,
+      file: existingPayload?.file ?? file,
+      overrideType: existingPayload?.overrideType ?? overrideType,
+      snapshot: optimistic,
+    );
+
+    notifyListeners();
+    return tempId;
+  }
+
+  void _markOptimisticFailed(String tempId, String errorMsg) {
+    final idx = _currentMessages.indexWhere((m) => m.id == tempId);
+    if (idx != -1) {
+      final failedMsg = _currentMessages[idx].copyWith(
+        sendStatus: MessageSendStatus.failed,
+        sendError: errorMsg,
+      );
+      _currentMessages[idx] = failedMsg;
+      final pending = _pendingPayloads[tempId];
+      if (pending != null) {
+        pending.snapshot = failedMsg;
+      }
+    } else {
+      final pending = _pendingPayloads[tempId];
+      if (pending != null) {
+        pending.snapshot = pending.snapshot.copyWith(
+          sendStatus: MessageSendStatus.failed,
+          sendError: errorMsg,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  void removeFailedMessage(String messageId) {
+    _pendingPayloads.remove(messageId);
+    _currentMessages.removeWhere((m) => m.id == messageId);
+    notifyListeners();
+  }
+
+  Future<bool> retrySendMessage(
+    AuthProvider authProvider,
+    String messageId,
+  ) async {
+    final pending = _pendingPayloads[messageId];
+    if (pending == null) return false;
+
+    if (pending.file != null) {
+      return await uploadResumableMedia(
+        authProvider,
+        pending.conversationId,
+        pending.file!,
+        overrideType: pending.overrideType,
+        existingTempId: messageId,
+      );
+    }
+
+    if (pending.bytes != null && pending.fileName != null) {
+      return await uploadAndSendMessage(
+        authProvider,
+        pending.conversationId,
+        pending.bytes!,
+        pending.fileName!,
+        overrideType: pending.overrideType,
+        existingTempId: messageId,
+      );
+    }
+
+    return await sendMessage(
+      authProvider,
+      pending.conversationId,
+      pending.content,
+      type: pending.type,
+      existingTempId: messageId,
+    );
+  }
 
   Future<bool> sendMessage(
     AuthProvider authProvider,
     String conversationId,
     String content, {
     MessageType type = MessageType.TEXT,
+    String? existingTempId,
   }) async {
     _errorMessage = null;
+    _authProviderRef = authProvider;
+
+    final tempId = _ensureOptimisticMessage(
+      authProvider: authProvider,
+      conversationId: conversationId,
+      content: content,
+      type: type,
+      existingTempId: existingTempId,
+    );
+
     try {
+      final Map<String, dynamic> bodyPayload = {
+        "content": content,
+        "messageType": type.name,
+        "isEncrypted": false,
+      };
+
+      EncryptedMessagePayload? encryptedPayload;
+      if (type == MessageType.TEXT) {
+        final conv = _conversations
+            .where((c) => c.id == conversationId)
+            .firstOrNull;
+        encryptedPayload = await E2eeService.instance
+            .encryptMessageForConversation(
+              authProvider,
+              conversation: conv,
+              plaintext: content,
+            );
+        if (encryptedPayload != null) {
+          bodyPayload["content"] = encryptedPayload.content;
+          bodyPayload["isEncrypted"] = true;
+          bodyPayload["encryptionAlgorithm"] =
+              encryptedPayload.encryptionAlgorithm;
+          bodyPayload["senderKeyVersion"] = encryptedPayload.senderKeyVersion;
+          bodyPayload["encryptionIv"] = encryptedPayload.encryptionIv;
+        }
+      }
+
       final response = await authProvider
           .authorizedRequest((token) async {
             return await http.post(
               Uri.parse('$baseUrl/$conversationId/messages'),
               headers: _headers(token),
-              body: json.encode({"content": content, "messageType": type.name}),
+              body: json.encode(bodyPayload),
             );
           })
           .timeout(_timeout);
 
       if (response.statusCode == 201 || response.statusCode == 200) {
-        final newMessage = MessageResponse.fromJson(json.decode(response.body));
-        if (_activeConversationId == conversationId &&
-            !_currentMessages.any((m) => m.id == newMessage.id)) {
-          _currentMessages.insert(0, newMessage);
+        var newMessage = MessageResponse.fromJson(json.decode(response.body));
+        if (newMessage.isEncrypted && encryptedPayload != null) {
+          E2eeService.instance.rememberPlaintext(
+            authProvider.currentUserId?.trim() ?? '',
+            newMessage,
+            content,
+          );
+          newMessage = newMessage.copyWith(decryptedContent: content);
+        }
+        _pendingPayloads.remove(tempId);
+
+        if (_activeConversationId == conversationId) {
+          final existingServerIdx =
+              _currentMessages.indexWhere((m) => m.id == newMessage.id);
+          final tempIdx = _currentMessages.indexWhere((m) => m.id == tempId);
+          final stableClientKey = existingServerIdx != -1
+              ? (_currentMessages[existingServerIdx].clientKey ?? tempId)
+              : tempId;
+          newMessage = newMessage.copyWith(clientKey: stableClientKey);
+
+          if (existingServerIdx != -1) {
+            _currentMessages[existingServerIdx] = newMessage;
+            if (tempIdx != -1 && tempIdx != existingServerIdx) {
+              _currentMessages.removeAt(tempIdx);
+            }
+          } else if (tempIdx != -1) {
+            _currentMessages[tempIdx] = newMessage;
+          } else {
+            _currentMessages.insert(0, newMessage);
+          }
         }
         final idx = _conversations.indexWhere((c) => c.id == conversationId);
         if (idx != -1) {
@@ -1001,7 +1486,7 @@ class ConversationProvider extends ChangeNotifier {
       debugPrint("Failed to send message: $e");
       _errorMessage = "Message not sent. Check your connection.";
     }
-    notifyListeners();
+    _markOptimisticFailed(tempId, _errorMessage ?? 'Message not sent');
     return false;
   }
 
@@ -1012,12 +1497,28 @@ class ConversationProvider extends ChangeNotifier {
     File file, {
     MessageType? overrideType,
     Function(double progress)? onProgress,
+    String? existingTempId,
   }) async {
     _errorMessage = null;
-    final token = authProvider.accessToken;
-    if (token == null) return false;
-
     final mediaType = overrideType ?? MessageType.FILE;
+    final fileName = file.path.split(RegExp(r'[/\\]')).last;
+    final tempId = _ensureOptimisticMessage(
+      authProvider: authProvider,
+      conversationId: conversationId,
+      content: fileName,
+      type: mediaType,
+      existingTempId: existingTempId,
+      file: file,
+      overrideType: overrideType,
+    );
+
+    final token = authProvider.accessToken;
+    if (token == null) {
+      _errorMessage = "Not authenticated.";
+      _markOptimisticFailed(tempId, _errorMessage!);
+      return false;
+    }
+
     final url = await ResumableUploadManager().uploadFile(
       file: file,
       conversationId: conversationId,
@@ -1032,11 +1533,12 @@ class ConversationProvider extends ChangeNotifier {
         conversationId,
         url,
         type: mediaType,
+        existingTempId: tempId,
       );
     } else {
       _errorMessage =
-          "Upload failed or interrupted. It will resume automatically.";
-      notifyListeners();
+          "Upload failed or interrupted. Tap to retry.";
+      _markOptimisticFailed(tempId, _errorMessage!);
       return false;
     }
   }
@@ -1097,8 +1599,21 @@ class ConversationProvider extends ChangeNotifier {
     List<int> bytes,
     String fileName, {
     MessageType? overrideType,
+    String? existingTempId,
   }) async {
     _errorMessage = null;
+    final optimisticType = overrideType ?? MessageType.FILE;
+    final tempId = _ensureOptimisticMessage(
+      authProvider: authProvider,
+      conversationId: conversationId,
+      content: fileName,
+      type: optimisticType,
+      existingTempId: existingTempId,
+      bytes: bytes,
+      fileName: fileName,
+      overrideType: overrideType,
+    );
+
     final data = await _uploadFileRaw(authProvider, bytes, fileName);
     if (data != null) {
       final String fileUrl = (data['url'] ?? data['fileUrl'])?.toString() ?? '';
@@ -1117,9 +1632,10 @@ class ConversationProvider extends ChangeNotifier {
         conversationId,
         fileUrl,
         type: msgType,
+        existingTempId: tempId,
       );
     }
-    notifyListeners();
+    _markOptimisticFailed(tempId, _errorMessage ?? 'Failed to upload file.');
     return false;
   }
 
@@ -1779,19 +2295,69 @@ class ConversationProvider extends ChangeNotifier {
   // 6. Mark as read & Edit & Delete
   // ---------------------------------------------------------------------------
 
-  Future<void> markAsRead(
+  Future<void> markConversationRead(
     AuthProvider authProvider,
     String conversationId,
   ) async {
-    if (_activeConversationId != conversationId || _currentMessages.isEmpty)
-      return;
+    if (_activeConversationId != conversationId) return;
+    final myId = authProvider.currentUserId?.trim() ?? '';
+    if (myId.isEmpty) return;
 
-    final lastId = _currentMessages.first.id;
-    if (lastId == _lastMarkedReadId) return;
+    final hasUnreadIncoming =
+        _currentMessages.any((m) => m.senderId != myId && !m.isRead);
+    final chatIdx = _conversations.indexWhere((c) => c.id == conversationId);
+    final lastMsg = chatIdx != -1 ? _conversations[chatIdx].lastMessage : null;
+    final hasUnreadLast =
+        lastMsg != null && lastMsg.senderId != myId && !lastMsg.isRead;
+
+    if (!hasUnreadIncoming && !hasUnreadLast) return;
+
+    // Optimistically mark incoming messages as read locally so Chat List
+    // immediately clears the unread indicator.
+    bool changed = false;
+    for (int i = 0; i < _currentMessages.length; i++) {
+      final m = _currentMessages[i];
+      if (m.senderId != myId && !m.isRead) {
+        _currentMessages[i] = m.copyWith(isRead: true);
+        changed = true;
+      }
+    }
+    if (hasUnreadLast && chatIdx != -1) {
+      _conversations[chatIdx] = _conversations[chatIdx].copyWith(
+        lastMessage: lastMsg.copyWith(isRead: true),
+      );
+      changed = true;
+    }
+    if (changed) {
+      _scheduleConversationCacheSave(authProvider);
+      _scheduleMessageCacheSave(authProvider, conversationId);
+      notifyListeners();
+    }
+
+    final okAll = await markAllMessagesAsRead(authProvider, conversationId);
+    if (!okAll) {
+      await markAsRead(authProvider, conversationId);
+    }
+  }
+
+  Future<bool> markAsRead(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
+    if (_activeConversationId != conversationId || _currentMessages.isEmpty) {
+      return false;
+    }
+
+    final myId = authProvider.currentUserId?.trim() ?? '';
+    final latestIncoming = _currentMessages
+        .where((m) => myId.isEmpty || m.senderId != myId)
+        .firstOrNull;
+    final lastId = latestIncoming?.id ?? _currentMessages.first.id;
+    if (lastId == _lastMarkedReadId) return true;
     _lastMarkedReadId = lastId;
 
     try {
-      await authProvider
+      final res = await authProvider
           .authorizedRequest((token) async {
             return await http.post(
               Uri.parse('$baseUrl/$conversationId/messages/$lastId/read'),
@@ -1799,9 +2365,11 @@ class ConversationProvider extends ChangeNotifier {
             );
           })
           .timeout(_timeout);
+      return res.statusCode >= 200 && res.statusCode < 300;
     } catch (e) {
       _lastMarkedReadId = null;
       debugPrint("Failed to mark as read: $e");
+      return false;
     }
   }
 
@@ -1815,37 +2383,63 @@ class ConversationProvider extends ChangeNotifier {
     if (index != -1) {
       originalMessage = _currentMessages[index];
       // Optimistic update
-      _currentMessages[index] = MessageResponse(
-        id: originalMessage.id,
-        conversationId: originalMessage.conversationId,
-        senderId: originalMessage.senderId,
-        senderUsername: originalMessage.senderUsername,
-        type: originalMessage.type,
-        content: newContent,
-        isRead: originalMessage.isRead,
-        createdAt: originalMessage.createdAt,
+      _currentMessages[index] = originalMessage.copyWith(
+        content: originalMessage.isEncrypted
+            ? originalMessage.content
+            : newContent,
+        decryptedContent: originalMessage.isEncrypted ? newContent : null,
         editedAt: DateTime.now().toUtc(),
-        deletedAt: originalMessage.deletedAt,
-        relatedCallId: originalMessage.relatedCallId,
       );
       notifyListeners();
     }
 
     try {
+      final Map<String, dynamic> editBody = {'content': newContent};
+      EncryptedMessagePayload? encryptedPayload;
+      if (originalMessage != null && originalMessage.isEncrypted) {
+        final conv = _conversations
+            .where((c) => c.id == originalMessage!.conversationId)
+            .firstOrNull;
+        encryptedPayload = await E2eeService.instance
+            .encryptMessageForConversation(
+              authProvider,
+              conversation: conv,
+              plaintext: newContent,
+            );
+        if (encryptedPayload != null) {
+          editBody['content'] = encryptedPayload.content;
+          editBody['isEncrypted'] = true;
+          editBody['encryptionAlgorithm'] =
+              encryptedPayload.encryptionAlgorithm;
+          editBody['senderKeyVersion'] = encryptedPayload.senderKeyVersion;
+          editBody['encryptionIv'] = encryptedPayload.encryptionIv;
+        }
+      }
+
       final response = await authProvider
           .authorizedRequest((token) async {
             return await http.put(
               Uri.parse('$baseUrl/messages/$messageId'),
               headers: _headers(token),
-              body: jsonEncode({'content': newContent}),
+              body: jsonEncode(editBody),
             );
           })
           .timeout(_timeout);
 
       if (response.statusCode == 200) {
-        final updatedMessage = MessageResponse.fromJson(
+        var updatedMessage = MessageResponse.fromJson(
           jsonDecode(response.body),
         );
+        if (updatedMessage.isEncrypted && encryptedPayload != null) {
+          E2eeService.instance.rememberPlaintext(
+            authProvider.currentUserId?.trim() ?? '',
+            updatedMessage,
+            newContent,
+          );
+          updatedMessage = updatedMessage.copyWith(
+            decryptedContent: newContent,
+          );
+        }
         final targetIndex = _currentMessages.indexWhere(
           (m) => m.id == messageId,
         );
@@ -2008,12 +2602,12 @@ class ConversationProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> markAllMessagesAsRead(
+  Future<bool> markAllMessagesAsRead(
     AuthProvider authProvider,
     String conversationId,
   ) async {
     try {
-      await authProvider
+      final res = await authProvider
           .authorizedRequest((token) async {
             return await http.post(
               Uri.parse('$baseUrl/$conversationId/read-all'),
@@ -2021,8 +2615,10 @@ class ConversationProvider extends ChangeNotifier {
             );
           })
           .timeout(_timeout);
+      return res.statusCode >= 200 && res.statusCode < 300;
     } catch (e) {
       debugPrint("Failed to mark all as read: $e");
+      return false;
     }
   }
 
@@ -2031,17 +2627,61 @@ class ConversationProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void handleChatEvent(AuthProvider authProvider, ChatEvent event) {
-    final m = event.message;
+    _authProviderRef = authProvider;
+    final raw = event.message;
+    final myId = authProvider.currentUserId?.trim() ?? '';
+    final cachedPlain = raw.isEncrypted
+        ? E2eeService.instance.getCachedPlaintext(myId, raw)
+        : null;
+    var m = cachedPlain != null
+        ? raw.copyWith(decryptedContent: cachedPlain)
+        : raw;
 
     if (_activeConversationId == m.conversationId) {
       final i = _currentMessages.indexWhere((x) => x.id == m.id);
       switch (event.type) {
         case ChatEventType.created:
-          if (i == -1) _currentMessages.insert(0, m);
+          if (i == -1) {
+            // If this is our own message echoing back via STOMP before the
+            // HTTP POST finishes, merge cleanly into the optimistic placeholder
+            // so we never show a duplicate or "🔒 Encrypted message" flash.
+            int? localMatchIdx;
+            if (myId.isNotEmpty && m.senderId == myId) {
+              for (int idx = _currentMessages.length - 1; idx >= 0; idx--) {
+                final candidate = _currentMessages[idx];
+                if (candidate.isSending &&
+                    candidate.conversationId == m.conversationId &&
+                    candidate.type == m.type &&
+                    _pendingPayloads.containsKey(candidate.id)) {
+                  localMatchIdx = idx;
+                  break;
+                }
+              }
+            }
+            if (localMatchIdx != null) {
+              final localMsg = _currentMessages[localMatchIdx];
+              final pending = _pendingPayloads[localMsg.id];
+              if (pending != null &&
+                  pending.type == MessageType.TEXT &&
+                  m.isEncrypted &&
+                  m.decryptedContent == null) {
+                E2eeService.instance.rememberPlaintext(myId, m, pending.content);
+                m = m.copyWith(decryptedContent: pending.content);
+              }
+              m = m.copyWith(clientKey: localMsg.clientKey ?? localMsg.id);
+              _currentMessages[localMatchIdx] = m;
+            } else {
+              _currentMessages.insert(0, m);
+            }
+          }
           break;
         case ChatEventType.edited:
         case ChatEventType.deleted:
-          if (i != -1) _currentMessages[i] = m;
+          if (i != -1) {
+            _currentMessages[i] = m.copyWith(
+              clientKey: _currentMessages[i].clientKey,
+            );
+          }
           break;
       }
     }
@@ -2076,6 +2716,10 @@ class ConversationProvider extends ChangeNotifier {
     }
 
     notifyListeners();
+
+    if (m.isEncrypted && m.decryptedContent == null) {
+      unawaited(_decryptSingleMessageAndApply(authProvider, m));
+    }
   }
 
   void Function(MessageResponse message)? onNewMessageNotification;
@@ -2175,12 +2819,16 @@ class ConversationProvider extends ChangeNotifier {
     _conversations = [];
     _pendingRequests = [];
     _currentMessages = [];
+    _pendingPayloads.clear();
     _conversationPage = 0;
     _messagePage = 0;
     _hasMoreConversations = true;
     _hasMoreMessages = true;
     _activeConversationId = null;
     _lastMarkedReadId = null;
+    _unreadDividerConversationId = null;
+    _firstUnreadIncomingMessageId = null;
+    _unreadDividerCount = 0;
     _errorMessage = null;
     _showingCachedData = false;
     _lastServerSyncAt = null;
@@ -2223,6 +2871,10 @@ class ConversationProvider extends ChangeNotifier {
     if (_activeConversationId == message.conversationId) {
       _typingTimer?.cancel();
       _activeTypingUser = null;
+      final myId = authProvider.currentUserId?.trim() ?? '';
+      if (myId.isNotEmpty && message.senderId != myId) {
+        unawaited(markConversationRead(authProvider, message.conversationId));
+      }
       notifyListeners();
     } else {
       onNewMessageNotification?.call(message);

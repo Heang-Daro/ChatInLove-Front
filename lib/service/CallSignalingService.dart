@@ -137,6 +137,10 @@ class CallSignalingService {
   // True while we are creating a renegotiation offer (ICE restart / enable video).
   bool _makingOffer = false;
 
+  // Resolves when a cold-start call launched from an SDP-less FCM push
+  // receives its full CALL_OFFER over STOMP.
+  async.Completer<Map<String, dynamic>>? _pendingOfferSdpCompleter;
+
   // ── Public streams ────────────────────────────────────────────────────────
   final async.StreamController<CallLifecycleState> onLifecycleChanged =
   async.StreamController<CallLifecycleState>.broadcast();
@@ -362,14 +366,18 @@ class CallSignalingService {
       if (dev.isEmpty || dev == CallDeviceIdentity.cachedId) {
         _adoptServerSessionId(msg);
       }
-      if (msg['calleeOnline'] == true || msg['ringing'] == true) {
+      if (msg['calleeOnline'] == true ||
+          msg['ringing'] == true ||
+          msg['calleeRinging'] == true ||
+          msg['fcmDelivered'] == true) {
         if (!onCalleeRinging.isClosed) onCalleeRinging.add(null);
       }
       return;
     }
     if (rawType == 'CALL_RINGING' ||
         rawType == 'CALLEE_RINGING' ||
-        rawType == 'CALL_DELIVERED') {
+        rawType == 'CALL_DELIVERED' ||
+        rawType == 'RINGING') {
       if (!onCalleeRinging.isClosed) onCalleeRinging.add(null);
       return;
     }
@@ -507,6 +515,22 @@ class CallSignalingService {
       case SignalType.callOffer:
         final fromId = (msg['fromUserId'] ?? msg['callerUserId'])?.toString();
         if (fromId != null && fromId.isNotEmpty && fromId != localUserId) {
+          final completer = _pendingOfferSdpCompleter;
+          final offerSid =
+              (msg['callSessionId'] ?? msg['callId'] ?? msg['conversationId'])
+                  ?.toString() ??
+              '';
+          if (completer != null &&
+              !completer.isCompleted &&
+              msg['sdp'] != null &&
+              (offerSid.isEmpty ||
+                  _callSessionId == null ||
+                  _callSessionId!.isEmpty ||
+                  offerSid == _callSessionId ||
+                  offerSid == _conversationId)) {
+            completer.complete(msg);
+            break;
+          }
           if (msg['isCallWaiting'] == true ||
               msg['isCallWaiting']?.toString() == 'true') {
             if (!onCallWaiting.isClosed) onCallWaiting.add(msg);
@@ -662,22 +686,23 @@ class CallSignalingService {
     await _createPeerConnection();
     _localStream!.getTracks().forEach((t) => _pc!.addTrack(t, _localStream!));
 
-    final rawSdp = offerMsg['sdp'];
-    Map<String, dynamic>? sdpMap;
-    if (rawSdp is Map<String, dynamic>) {
-      sdpMap = rawSdp;
-    } else if (rawSdp is Map) {
-      sdpMap = rawSdp.map((k, v) => MapEntry(k.toString(), v));
-    } else if (rawSdp is String && rawSdp.isNotEmpty) {
-      if (rawSdp.trim().startsWith('{')) {
-        try {
-          sdpMap = jsonDecode(rawSdp) as Map<String, dynamic>;
-        } catch (_) {}
-      } else {
-        sdpMap = {
-          'type': offerMsg['sdpType']?.toString() ?? 'offer',
-          'sdp': rawSdp,
-        };
+    Map<String, dynamic>? sdpMap = _extractSdpMap(offerMsg);
+
+    if (sdpMap == null || sdpMap['sdp'] == null) {
+      // Cold-start FCM notifications omit SDP due to the 4KB FCM payload cap;
+      // wait briefly for the full CALL_OFFER frame over STOMP.
+      final completer = async.Completer<Map<String, dynamic>>();
+      _pendingOfferSdpCompleter = completer;
+      try {
+        final arrived = await completer.future
+            .timeout(const Duration(seconds: 6));
+        sdpMap = _extractSdpMap(arrived);
+      } catch (_) {
+        sdpMap = null;
+      } finally {
+        if (identical(_pendingOfferSdpCompleter, completer)) {
+          _pendingOfferSdpCompleter = null;
+        }
       }
     }
 
@@ -722,6 +747,32 @@ class CallSignalingService {
         sdp: answer.toMap(),
       ));
     }
+  }
+
+  Map<String, dynamic>? _extractSdpMap(Map<String, dynamic> payload) {
+    final rawSdp = payload['sdp'];
+    if (rawSdp is Map<String, dynamic>) {
+      return rawSdp;
+    }
+    if (rawSdp is Map) {
+      return rawSdp.map((k, v) => MapEntry(k.toString(), v));
+    }
+    if (rawSdp is String && rawSdp.isNotEmpty) {
+      if (rawSdp.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(rawSdp);
+          if (decoded is Map) {
+            return decoded.map((k, v) => MapEntry(k.toString(), v));
+          }
+        } catch (_) {}
+      } else {
+        return {
+          'type': payload['sdpType']?.toString() ?? 'offer',
+          'sdp': rawSdp,
+        };
+      }
+    }
+    return null;
   }
 
   Future<void> enableVideo() async {
