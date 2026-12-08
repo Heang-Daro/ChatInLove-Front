@@ -11,9 +11,25 @@ class CallOverlayController {
   static OverlayEntry? _callEntry;
   static final ValueNotifier<bool> minimizedNotifier = ValueNotifier(false);
   static final ValueNotifier<bool> showingNotifier = ValueNotifier(false);
+  static final ValueNotifier<WidgetBuilder?> pipCallBuilderNotifier =
+      ValueNotifier(null);
+  static final ValueNotifier<int> pipRevisionNotifier = ValueNotifier(0);
   static bool isMinimized = false;
   static bool isShowing = false;
   static String? _activeGroupConversationId;
+
+  static void registerPipCallBuilder(WidgetBuilder? builder) {
+    pipCallBuilderNotifier.value = builder;
+    notifyPipUpdated();
+  }
+
+  static void notifyPipUpdated() {
+    pipRevisionNotifier.value = pipRevisionNotifier.value + 1;
+  }
+
+  static void clearPipCallBuilder() {
+    pipCallBuilderNotifier.value = null;
+  }
 
   static void setMinimized(bool value) {
     isMinimized = value;
@@ -118,6 +134,7 @@ class CallOverlayController {
   static void closeCall() {
     isShowing = false;
     _activeGroupConversationId = null;
+    clearPipCallBuilder();
     showingNotifier.value = false;
     setMinimized(false);
     _callEntry?.remove();

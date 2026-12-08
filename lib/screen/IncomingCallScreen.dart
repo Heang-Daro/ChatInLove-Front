@@ -186,6 +186,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
     if (sessionId.isNotEmpty) {
       CallRegistry().markAccepted(sessionId);
     }
+    unawaited(CallKitService.dismissIncomingUiSilently(keepSessionId: sessionId));
 
     // Close IncomingCallScreen first
     final rootCtx = navigatorKey.currentContext ?? context;

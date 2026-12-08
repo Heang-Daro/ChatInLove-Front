@@ -1,9 +1,6 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 import 'dart:math' as math;
-import 'dart:ui' show FontFeature;
 
-import 'package:floating/floating.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,7 +17,7 @@ import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/CallSignalingService.dart';
 import 'package:love_in_chat/service/PresenceService.dart';
 import 'package:love_in_chat/service/SystemPipService.dart';
-import 'call/FloatingCallPipFrame.dart';
+import 'call/PiPCallView.dart';
 import 'HomeScreen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -70,7 +67,6 @@ class _CallScreenState extends State<CallScreen> {
 
   final _localRenderer = RTCVideoRenderer();
   final _remoteRenderer = RTCVideoRenderer();
-  final _floating = Floating();
 
   StreamSubscription? _remoteSub;
   StreamSubscription? _localSub;
@@ -123,7 +119,14 @@ class _CallScreenState extends State<CallScreen> {
 
   bool get _hasActiveVideo => _connected && (!_cameraOff || _hasRemoteVideo);
 
+  bool get _hasAnyVideoNow =>
+      _connected ? (_hasRemoteVideo || _hasLocalVideo || !_cameraOff) : widget.isVideo;
+
   Duration _elapsed = Duration.zero;
+  int? _connectedAtMs;
+  bool? _lastSyncedAutoPipVideo;
+  bool? _lastSyncedMuted;
+  String? _lastSyncedOngoingStatus;
   Timer? _timer;
   Timer? _ringTimer;
   Timer? _hideTimer;
@@ -174,35 +177,100 @@ class _CallScreenState extends State<CallScreen> {
 
   // ── Minimize / System PiP / Expand ───────────────────────────────────────
 
-  Future<void> _setupAutoPip() async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      final available = await _floating.isPipAvailable;
-      if (available && !_leaving && mounted) {
-        await SystemPipService.enableForCall(numerator: 3, denominator: 4);
+  Future<void> _syncSystemCallOverlay({bool forceNotification = false}) async {
+    if (!SystemPipService.isSupported || _leaving || !mounted) return;
+    final hasAnyVideo = _hasAnyVideoNow;
+    final callId =
+        widget.signalingService.currentCallSessionId ?? widget.conversationId;
+    if (_lastSyncedAutoPipVideo != hasAnyVideo || _lastSyncedMuted != _muted) {
+      _lastSyncedAutoPipVideo = hasAnyVideo;
+      _lastSyncedMuted = _muted;
+      if (hasAnyVideo) {
+        await SystemPipService.enableForCall(
+          numerator: 3,
+          denominator: 4,
+          isVideo: true,
+          muted: _muted,
+          title: widget.remoteName,
+          callId: callId,
+        );
+      } else {
+        await SystemPipService.disableAutoPip(keepCallActive: true);
       }
-    } catch (e) {
-      debugPrint('[CallScreen] AutoPiP error: $e');
+    }
+    await SystemPipService.updatePipState(
+      isVideo: hasAnyVideo,
+      muted: _muted,
+      title: widget.remoteName,
+      status: _connected ? _durationLabel : _statusLabel,
+      callId: callId,
+    );
+    final statusText = _connected ? 'On call' : _statusLabel;
+    final statusKey =
+        '$_connected|$statusText|${_connectedAtMs ?? 0}|$hasAnyVideo|$_muted';
+    if (forceNotification || _lastSyncedOngoingStatus != statusKey) {
+      _lastSyncedOngoingStatus = statusKey;
+      await SystemPipService.startOrUpdateOngoingCall(
+        callId: callId,
+        title: widget.remoteName,
+        status: statusText,
+        connected: _connected,
+        startedAtMs: _connectedAtMs,
+        isVideo: hasAnyVideo,
+        muted: _muted,
+      );
     }
   }
 
   Future<void> _enterSystemPip() async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (!SystemPipService.isSupported || _leaving || !mounted) return;
+    if (!_hasAnyVideoNow) return;
     try {
-      final available = await _floating.isPipAvailable;
-      if (available && !_leaving && mounted) {
-        await SystemPipService.enterPipNow(numerator: 3, denominator: 4);
-      }
+      await SystemPipService.enterPipNow(
+        numerator: 3,
+        denominator: 4,
+        isVideo: true,
+        muted: _muted,
+        title: widget.remoteName,
+      );
     } catch (e) {
       debugPrint('[CallScreen] Manual PiP error: $e');
     }
   }
 
-  void _minimizeCall() {
+  void _onPipModeChanged() {
+    if (!mounted) return;
+    if (!SystemPipService.isInPipMode) {
+      if (_minimized) {
+        CallOverlayController.expandCall();
+      }
+      setState(() {
+        _minimized = false;
+        _showUi = true;
+      });
+      _scheduleHide();
+    } else {
+      CallOverlayController.notifyPipUpdated();
+    }
+  }
+
+  Future<void> _minimizeCall() async {
     if (_minimized || _leaving) return;
     HapticFeedback.lightImpact();
+    if (_hasAnyVideoNow && SystemPipService.isSupported) {
+      final entered = await SystemPipService.enterPipNow(
+        numerator: 3,
+        denominator: 4,
+        isVideo: true,
+        muted: _muted,
+        title: widget.remoteName,
+      );
+      if (entered || !mounted || _leaving) return;
+    }
     CallOverlayController.minimizeCall();
-    setState(() => _minimized = true);
+    if (mounted) {
+      setState(() => _minimized = true);
+    }
   }
 
   void _expandCall() {
@@ -224,6 +292,33 @@ class _CallScreenState extends State<CallScreen> {
     _cameraOff = !widget.isVideo;
     _minimized = CallOverlayController.isMinimized;
     CallOverlayController.minimizedNotifier.addListener(_onOverlayMinimizeChanged);
+    CallOverlayController.registerPipCallBuilder(_buildPipCallView);
+    SystemPipService.isInPipModeNotifier.addListener(_onPipModeChanged);
+    SystemPipService.setHangupHandler(() {
+      if (mounted && !_leaving) {
+        unawaited(_hangup());
+      }
+    });
+    SystemPipService.setExpandHandler(() {
+      if (mounted && !_leaving) {
+        _expandCall();
+      }
+    });
+    SystemPipService.setMuteHandler((muted) {
+      if (mounted && !_leaving) {
+        _applyMuteState(muted ?? !_muted);
+      }
+    });
+    CallKitService.onToggleMuteRequested = (muted) {
+      if (mounted && !_leaving) {
+        _applyMuteState(muted ?? !_muted);
+      }
+    };
+    CallKitService.onSystemHangupRequested = () {
+      if (mounted && !_leaving) {
+        unawaited(_hangup());
+      }
+    };
     try {
       _auth = context.read<AuthProvider>();
       _convos = context.read<ConversationProvider>();
@@ -237,12 +332,18 @@ class _CallScreenState extends State<CallScreen> {
     _ringTimer?.cancel();
     await CallRingtoneService.playConnected();
     if (!mounted) return;
+    _connectedAtMs ??= DateTime.now().millisecondsSinceEpoch;
     setState(() {
       _remoteRenderer.srcObject = stream;
       _connected = true;
       _ringing = false;
       _statusOverride = null;
     });
+    final callId =
+        widget.signalingService.currentCallSessionId ?? widget.conversationId;
+    unawaited(CallKitService.markCallConnected(callId));
+    unawaited(_syncSystemCallOverlay(forceNotification: true));
+    CallOverlayController.notifyPipUpdated();
     try {
       await Helper.setSpeakerphoneOn(_speakerOn);
     } catch (e) {
@@ -254,7 +355,7 @@ class _CallScreenState extends State<CallScreen> {
 
   Future<void> _initCall() async {
     unawaited(CallRingtoneService.stop());
-    unawaited(_setupAutoPip());
+    unawaited(_syncSystemCallOverlay(forceNotification: true));
 
     await _localRenderer.initialize();
     await _remoteRenderer.initialize();
@@ -372,6 +473,12 @@ class _CallScreenState extends State<CallScreen> {
         }
         _ringTimer = Timer(_ringTimeout, _onRingTimeout);
 
+        unawaited(CallKitService.startOutgoingCall(
+          callId: sig.currentCallSessionId ?? widget.conversationId,
+          callerName: widget.remoteName,
+          handle: widget.remoteUserId,
+          isVideo: widget.isVideo,
+        ));
         await sig.startCall(
           remoteUserId: widget.remoteUserId,
           conversationId: widget.conversationId,
@@ -421,6 +528,7 @@ class _CallScreenState extends State<CallScreen> {
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() => _elapsed += const Duration(seconds: 1));
+      CallOverlayController.notifyPipUpdated();
     });
   }
 
@@ -449,7 +557,14 @@ class _CallScreenState extends State<CallScreen> {
       _convos?.markCallEnded();
     } catch (_) {}
 
+    CallOverlayController.clearPipCallBuilder();
+    CallKitService.onToggleMuteRequested = null;
+    CallKitService.onSystemHangupRequested = null;
+    unawaited(CallKitService.endAllCalls());
     unawaited(SystemPipService.endCallPip(exitPip: true));
+    SystemPipService.setHangupHandler(null);
+    SystemPipService.setExpandHandler(null);
+    SystemPipService.setMuteHandler(null);
 
     if (CallOverlayController.isShowing) {
       CallOverlayController.closeCall();
@@ -528,10 +643,20 @@ class _CallScreenState extends State<CallScreen> {
 
   // ── Controls ─────────────────────────────────────────────────────────────
 
+  void _applyMuteState(bool muted) {
+    if (_muted == muted || _leaving || !mounted) return;
+    setState(() => _muted = muted);
+    widget.signalingService.toggleMute(muted);
+    final callId =
+        widget.signalingService.currentCallSessionId ?? widget.conversationId;
+    unawaited(CallKitService.setSystemMuted(muted, callId: callId));
+    unawaited(_syncSystemCallOverlay(forceNotification: true));
+    CallOverlayController.notifyPipUpdated();
+  }
+
   void _toggleMute() {
     _touchUi();
-    setState(() => _muted = !_muted);
-    widget.signalingService.toggleMute(_muted);
+    _applyMuteState(!_muted);
   }
 
   Future<void> _toggleCamera() async {
@@ -557,6 +682,7 @@ class _CallScreenState extends State<CallScreen> {
       _cameraOff = nextCameraOff;
       if (nextCameraOff) _showUi = true;
     });
+    unawaited(_syncSystemCallOverlay());
     if (!nextCameraOff) _scheduleHide();
   }
 
@@ -579,6 +705,7 @@ class _CallScreenState extends State<CallScreen> {
     if (PresenceService().isOnline(widget.remoteUserId) &&
         !_calleeRingingConfirmed) {
       setState(() => _calleeRingingConfirmed = true);
+      unawaited(_syncSystemCallOverlay());
       if (_isCaller && _ringing && !_connected && !_leaving) {
         unawaited(CallRingtoneService.playRingback());
         unawaited(widget.signalingService.resendOfferForOnlineCallee());
@@ -587,7 +714,10 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   void _onRemoteRendererChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    unawaited(_syncSystemCallOverlay());
+    CallOverlayController.notifyPipUpdated();
   }
 
   @override
@@ -606,12 +736,18 @@ class _CallScreenState extends State<CallScreen> {
     _lifecycleSub?.cancel();
     CallOverlayController.minimizedNotifier
         .removeListener(_onOverlayMinimizeChanged);
+    SystemPipService.isInPipModeNotifier.removeListener(_onPipModeChanged);
+    CallOverlayController.clearPipCallBuilder();
+    CallKitService.onToggleMuteRequested = null;
+    CallKitService.onSystemHangupRequested = null;
     _localRenderer.dispose();
     _remoteRenderer.dispose();
-    _floating.dispose();
     CallRingtoneService.stop();
     CallKitService.endAllCalls();
     unawaited(SystemPipService.endCallPip(exitPip: true));
+    SystemPipService.setHangupHandler(null);
+    SystemPipService.setExpandHandler(null);
+    SystemPipService.setMuteHandler(null);
     Helper.setSpeakerphoneOn(false).catchError((_) {});
     super.dispose();
   }
@@ -645,46 +781,86 @@ class _CallScreenState extends State<CallScreen> {
     return null;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    // Handles native Android System PiP (when app goes to Home Screen)
-    return PiPSwitcher(
-      floating: _floating,
-      childWhenEnabled: _SmallCallCard(
-        remoteName: widget.remoteName,
-        remoteAvatarUrl: _remoteAvatarUrl,
-        statusLabel: _statusLabel,
-        muted: _muted,
-        hasRemoteVideo: _hasRemoteVideo && _remoteRenderer.srcObject != null,
-        remoteRenderer: _remoteRenderer,
-        hasLocalVideo: _hasLocalVideo && _localRenderer.srcObject != null,
-        localRenderer: _localRenderer,
-        isSystemPip: true,
-      ),
-      childWhenDisabled: _buildMainOrOverlay(context),
+  Widget _buildPipCallView(BuildContext context) {
+    final remoteAvatarUrl = _remoteAvatarUrl;
+    final initials = _initials(widget.remoteName);
+    final hasRemoteVideo = _hasRemoteVideo && _remoteRenderer.srcObject != null;
+    final hasLocalVideo = _hasLocalVideo && _localRenderer.srcObject != null;
+
+    final Widget bg = hasRemoteVideo
+        ? Container(
+            color: _C.bg,
+            child: RTCVideoView(
+              _remoteRenderer,
+              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+            ),
+          )
+        : LayoutBuilder(
+            builder: (context, c) {
+              final avatarRadius = (c.maxHeight * 0.22).clamp(18.0, 32.0);
+              return Container(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(0, -0.2),
+                    radius: 1.1,
+                    colors: [
+                      _C.brand.withValues(alpha: 0.28),
+                      _C.pipCard,
+                    ],
+                  ),
+                ),
+                child: Center(
+                  child: CircleAvatar(
+                    radius: avatarRadius,
+                    backgroundColor: const Color(0xFF569CD6),
+                    child: (remoteAvatarUrl != null &&
+                            remoteAvatarUrl.trim().isNotEmpty)
+                        ? ClipOval(
+                            child: Image.network(
+                              remoteAvatarUrl.trim(),
+                              width: avatarRadius * 2,
+                              height: avatarRadius * 2,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Text(
+                                initials,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: avatarRadius * 0.72,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          )
+                        : Text(
+                            initials,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: avatarRadius * 0.72,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                  ),
+                ),
+              );
+            },
+          );
+
+    return PiPCallView(
+      title: widget.remoteName,
+      statusLabel: _statusLabel,
+      muted: _muted,
+      background: bg,
+      hasLocalVideo: hasLocalVideo,
+      localRenderer: _localRenderer,
     );
   }
 
-  Widget _buildMainOrOverlay(BuildContext context) {
-    // Handles In-App Floating Small Card (when user navigates inside app)
+  @override
+  Widget build(BuildContext context) {
+    // Voice-only calls minimize cleanly behind OS status-bar/Dynamic Island pill
+    // with zero in-app floating overlay card. Video calls enter OS PiP via RootPipCallHost.
     if (_minimized) {
-      return _DraggableSmallCallBubble(
-        remoteName: widget.remoteName,
-        remoteAvatarUrl: _remoteAvatarUrl,
-        statusLabel: _statusLabel,
-        muted: _muted,
-        hasRemoteVideo: _hasRemoteVideo && _remoteRenderer.srcObject != null,
-        remoteRenderer: _remoteRenderer,
-        hasLocalVideo: _hasLocalVideo && _localRenderer.srcObject != null,
-        localRenderer: _localRenderer,
-        onExpand: _expandCall,
-        onToggleMute: _toggleMute,
-        onHangup: () {
-          HapticFeedback.mediumImpact();
-          _hangup();
-        },
-        onSystemPip: _enterSystemPip,
-      );
+      return const SizedBox.shrink();
     }
 
     final liveVideo = _hasActiveVideo;
@@ -753,7 +929,7 @@ class _CallScreenState extends State<CallScreen> {
                   muted: _muted,
                   showTitle: liveVideo,
                   onMinimize: _minimizeCall,
-                  onSystemPip: _enterSystemPip,
+                  onSystemPip: liveVideo ? _enterSystemPip : null,
                 ),
               ),
             ),
@@ -880,179 +1056,6 @@ class _CallScreenState extends State<CallScreen> {
             ),
           ),
       ],
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Small Call Card (Dark Card + Mic + Mini Cam + Avatar)
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _SmallCallCard extends StatelessWidget {
-  final String remoteName;
-  final String? remoteAvatarUrl;
-  final String statusLabel;
-  final bool muted;
-  final bool hasRemoteVideo;
-  final RTCVideoRenderer remoteRenderer;
-  final bool hasLocalVideo;
-  final RTCVideoRenderer localRenderer;
-  final bool isSystemPip;
-  final VoidCallback? onExpand;
-  final VoidCallback? onMinimizeToPill;
-  final VoidCallback? onToggleMute;
-  final VoidCallback? onHangup;
-
-  const _SmallCallCard({
-    required this.remoteName,
-    this.remoteAvatarUrl,
-    required this.statusLabel,
-    required this.muted,
-    required this.hasRemoteVideo,
-    required this.remoteRenderer,
-    required this.hasLocalVideo,
-    required this.localRenderer,
-    this.isSystemPip = false,
-    this.onExpand,
-    this.onMinimizeToPill,
-    this.onToggleMute,
-    this.onHangup,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final initials = _initials(remoteName);
-
-    final Widget bg = hasRemoteVideo
-        ? Container(
-            color: _C.bg,
-            child: RTCVideoView(
-              remoteRenderer,
-              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-            ),
-          )
-        : LayoutBuilder(
-            builder: (context, c) {
-              final avatarRadius = (c.maxHeight * 0.21).clamp(16.0, 28.0);
-              return Container(
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(
-                    center: const Alignment(0, -0.2),
-                    radius: 1.1,
-                    colors: [
-                      _C.brand.withValues(alpha: 0.28),
-                      _C.pipCard,
-                    ],
-                  ),
-                ),
-                child: Center(
-                  child: Padding(
-                    padding: EdgeInsets.only(bottom: isSystemPip ? 14 : 26),
-                    child: CircleAvatar(
-                      radius: avatarRadius,
-                      backgroundColor: const Color(0xFF569CD6),
-                      child: (remoteAvatarUrl != null &&
-                              remoteAvatarUrl!.trim().isNotEmpty)
-                          ? ClipOval(
-                              child: Image.network(
-                                remoteAvatarUrl!.trim(),
-                                width: avatarRadius * 2,
-                                height: avatarRadius * 2,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Text(
-                                  initials,
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: avatarRadius * 0.72,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            )
-                          : Text(
-                              initials,
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: avatarRadius * 0.72,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          );
-
-    return FloatingCallCardLayout(
-      title: remoteName,
-      statusLabel: statusLabel,
-      muted: muted,
-      hasLocalVideo: hasLocalVideo,
-      localRenderer: localRenderer,
-      background: bg,
-      isSystemPip: isSystemPip,
-      onExpand: onExpand,
-      onMinimizeToPill: onMinimizeToPill,
-      onToggleMute: onToggleMute,
-      onHangup: onHangup,
-    );
-  }
-}
-
-class _DraggableSmallCallBubble extends StatelessWidget {
-  final String remoteName;
-  final String? remoteAvatarUrl;
-  final String statusLabel;
-  final bool muted;
-  final bool hasRemoteVideo;
-  final RTCVideoRenderer remoteRenderer;
-  final bool hasLocalVideo;
-  final RTCVideoRenderer localRenderer;
-  final VoidCallback onExpand;
-  final VoidCallback onToggleMute;
-  final VoidCallback onHangup;
-  final VoidCallback onSystemPip;
-
-  const _DraggableSmallCallBubble({
-    required this.remoteName,
-    this.remoteAvatarUrl,
-    required this.statusLabel,
-    required this.muted,
-    required this.hasRemoteVideo,
-    required this.remoteRenderer,
-    required this.hasLocalVideo,
-    required this.localRenderer,
-    required this.onExpand,
-    required this.onToggleMute,
-    required this.onHangup,
-    required this.onSystemPip,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final hasAnyVideo = hasRemoteVideo || hasLocalVideo;
-    return FloatingCallPipShell(
-      cardWidth: hasAnyVideo ? 154 : 156,
-      cardHeight: hasAnyVideo ? 208 : 186,
-      statusLabel: statusLabel,
-      onExpand: onExpand,
-      onSystemPip: onSystemPip,
-      cardBuilder: (context, minimizeToPill) => _SmallCallCard(
-        remoteName: remoteName,
-        remoteAvatarUrl: remoteAvatarUrl,
-        statusLabel: statusLabel,
-        muted: muted,
-        hasRemoteVideo: hasRemoteVideo,
-        remoteRenderer: remoteRenderer,
-        hasLocalVideo: hasLocalVideo,
-        localRenderer: localRenderer,
-        isSystemPip: false,
-        onExpand: onExpand,
-        onMinimizeToPill: minimizeToPill,
-        onToggleMute: onToggleMute,
-        onHangup: onHangup,
-      ),
     );
   }
 }
@@ -1378,7 +1381,7 @@ class _CallHeader extends StatelessWidget {
   final bool muted;
   final bool showTitle;
   final VoidCallback onMinimize;
-  final VoidCallback onSystemPip;
+  final VoidCallback? onSystemPip;
 
   const _CallHeader({
     required this.name,
@@ -1386,7 +1389,7 @@ class _CallHeader extends StatelessWidget {
     required this.muted,
     required this.showTitle,
     required this.onMinimize,
-    required this.onSystemPip,
+    this.onSystemPip,
   });
 
   @override
@@ -1455,15 +1458,16 @@ class _CallHeader extends StatelessWidget {
           ] else
             const Spacer(),
 
-          IconButton(
-            tooltip: 'Pop out over Home Screen',
-            onPressed: onSystemPip,
-            icon: Icon(
-              Icons.picture_in_picture_alt_rounded,
-              color: Colors.white.withValues(alpha: 0.85),
-              size: 22,
+          if (onSystemPip != null)
+            IconButton(
+              tooltip: 'Pop out Picture-in-Picture',
+              onPressed: onSystemPip,
+              icon: Icon(
+                Icons.picture_in_picture_alt_rounded,
+                color: Colors.white.withValues(alpha: 0.85),
+                size: 22,
+              ),
             ),
-          ),
 
           if (muted && showTitle)
             Container(

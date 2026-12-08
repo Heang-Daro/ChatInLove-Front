@@ -15,6 +15,7 @@ import 'package:love_in_chat/screen/LoginScreen.dart';
 import 'package:love_in_chat/screen/SharedProfileScreen.dart';
 import 'package:love_in_chat/screen/SplashScreen.dart';
 import 'package:love_in_chat/screen/WelcomeLanguageScreen.dart';
+import 'package:love_in_chat/screen/call/PiPCallView.dart';
 import 'package:love_in_chat/service/CacheService.dart';
 import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/ChatAppearanceService.dart';
@@ -141,6 +142,10 @@ class _MyAppState extends State<MyApp> {
       title: 'In Love',
       locale: languageProvider.locale,
       debugShowCheckedModeBanner: false,
+      builder: (context, child) {
+        if (child == null) return const SizedBox.shrink();
+        return RootPipCallHost(child: child);
+      },
       themeMode: _themeMode,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(

@@ -1,10 +1,17 @@
 package com.example.love_in_chat
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -39,29 +46,117 @@ class MainActivity : FlutterActivity() {
         private const val MEDIA_COMPRESS_CHANNEL = "com.example.love_in_chat/media_compress"
         private const val LIVE_LOCATION_CHANNEL = "com.example.love_in_chat/live_location"
         private const val PICK_FILE_REQUEST_CODE = 4102
+        private const val ACTION_PIP_TOGGLE_MUTE = "com.example.love_in_chat.ACTION_PIP_TOGGLE_MUTE"
+        private const val ACTION_PIP_HANGUP = "com.example.love_in_chat.ACTION_PIP_HANGUP"
+        private const val PIP_MUTE_REQUEST_CODE = 5101
+        private const val PIP_HANGUP_REQUEST_CODE = 5102
     }
 
     private var isCallActiveForPip = false
+    private var isVideoCallForPip = false
+    private var isMutedForPip = false
+    private var activeCallId: String? = null
+    private var activeCallTitle: String = "In Love"
+    private var lastPipAspect: Rational = Rational(3, 4)
+    private var isPipReceiverRegistered = false
+    private var pipChannel: MethodChannel? = null
     private var pendingFileResult: MethodChannel.Result? = null
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_PIP_TOGGLE_MUTE -> {
+                    isMutedForPip = !isMutedForPip
+                    CallConnectionService.setCallMuted(activeCallId, isMutedForPip)
+                    refreshPipParams()
+                    runOnUiThread {
+                        pipChannel?.invokeMethod("toggleMuteFromPip", isMutedForPip)
+                    }
+                }
+                ACTION_PIP_HANGUP -> {
+                    runOnUiThread {
+                        pipChannel?.invokeMethod("hangupFromNotification", null)
+                    }
+                }
+            }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PIP_CHANNEL)
+        pipChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PIP_CHANNEL)
+        OngoingCallForegroundService.onHangupRequested = {
+            runOnUiThread {
+                pipChannel?.invokeMethod("hangupFromNotification", null)
+            }
+        }
+        CallConnectionService.onHangupRequested = {
+            runOnUiThread {
+                pipChannel?.invokeMethod("hangupFromNotification", null)
+            }
+        }
+        CallConnectionService.onMuteStateChanged = { muted ->
+            if (muted != isMutedForPip) {
+                isMutedForPip = muted
+                refreshPipParams()
+                runOnUiThread {
+                    pipChannel?.invokeMethod("toggleMuteFromPip", muted)
+                }
+            }
+        }
+        if (!isPipReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(ACTION_PIP_TOGGLE_MUTE)
+                addAction(ACTION_PIP_HANGUP)
+            }
+            ContextCompat.registerReceiver(
+                this,
+                pipActionReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            isPipReceiverRegistered = true
+        }
+
+        pipChannel!!
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "enableCallPip" -> {
-                        isCallActiveForPip = true
+                        val isVideo = call.argument<Boolean>("isVideo") ?: true
+                        val muted = call.argument<Boolean>("muted") ?: isMutedForPip
+                        val title = call.argument<String>("title")
+                        val callId = call.argument<String>("callId")
                         val numerator = (call.argument<Int>("numerator") ?: 3).coerceAtLeast(1)
                         val denominator = (call.argument<Int>("denominator") ?: 4).coerceAtLeast(1)
-                        val aspect = safePipAspect(numerator, denominator)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hasPipFeature()) {
-                            val params = PictureInPictureParams.Builder()
-                                .setAspectRatio(aspect)
-                                .setAutoEnterEnabled(true)
-                                .build()
-                            setPictureInPictureParams(params)
+                        isCallActiveForPip = true
+                        isVideoCallForPip = isVideo
+                        isMutedForPip = muted
+                        if (!title.isNullOrBlank()) activeCallTitle = title
+                        if (!callId.isNullOrBlank()) activeCallId = callId
+                        lastPipAspect = safePipAspect(numerator, denominator)
+                        refreshPipParams()
+                        result.success(true)
+                    }
+
+                    "updatePipState" -> {
+                        call.argument<Boolean>("isVideo")?.let { isVideoCallForPip = it }
+                        call.argument<Boolean>("muted")?.let {
+                            isMutedForPip = it
+                            CallConnectionService.setCallMuted(activeCallId, it)
                         }
+                        call.argument<String>("title")?.takeIf { it.isNotBlank() }?.let {
+                            activeCallTitle = it
+                        }
+                        call.argument<String>("callId")?.takeIf { it.isNotBlank() }?.let {
+                            activeCallId = it
+                        }
+                        val num = call.argument<Int>("numerator")
+                        val den = call.argument<Int>("denominator")
+                        if (num != null && den != null && num > 0 && den > 0) {
+                            lastPipAspect = safePipAspect(num, den)
+                        }
+                        refreshPipParams()
                         result.success(true)
                     }
 
@@ -70,26 +165,105 @@ class MainActivity : FlutterActivity() {
                             result.success(false)
                             return@setMethodCallHandler
                         }
+                        val isVideo = call.argument<Boolean>("isVideo") ?: true
+                        call.argument<Boolean>("muted")?.let { isMutedForPip = it }
+                        call.argument<String>("title")?.takeIf { it.isNotBlank() }?.let {
+                            activeCallTitle = it
+                        }
                         isCallActiveForPip = true
+                        isVideoCallForPip = isVideo
+                        if (!isVideoCallForPip) {
+                            refreshPipParams()
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
                         val numerator = (call.argument<Int>("numerator") ?: 3).coerceAtLeast(1)
                         val denominator = (call.argument<Int>("denominator") ?: 4).coerceAtLeast(1)
-                        val builder = PictureInPictureParams.Builder()
-                            .setAspectRatio(safePipAspect(numerator, denominator))
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            builder.setAutoEnterEnabled(true)
+                        lastPipAspect = safePipAspect(numerator, denominator)
+                        val entered = enterPictureInPictureMode(
+                            buildPipParams(lastPipAspect, autoEnter = true),
+                        )
+                        result.success(entered)
+                    }
+
+                    "disableAutoPip" -> {
+                        isVideoCallForPip = false
+                        isCallActiveForPip = call.argument<Boolean>("keepCallActive") ?: false
+                        refreshPipParams()
+                        result.success(true)
+                    }
+
+                    "startOngoingCall" -> {
+                        val callId = call.argument<String>("callId")
+                        val callerName = call.argument<String>("title") ?: "In Love"
+                        val statusText = call.argument<String>("status") ?: "Calling…"
+                        val connected = call.argument<Boolean>("connected") ?: false
+                        val startedAtMs = call.argument<Number>("startedAtMs")?.toLong() ?: 0L
+                        val isVideo = call.argument<Boolean>("isVideo")
+                        val muted = call.argument<Boolean>("muted")
+
+                        isCallActiveForPip = true
+                        activeCallTitle = callerName
+                        if (!callId.isNullOrBlank()) {
+                            activeCallId = callId
                         }
-                        result.success(enterPictureInPictureMode(builder.build()))
+                        if (isVideo != null) {
+                            isVideoCallForPip = isVideo
+                        }
+                        if (muted != null) {
+                            isMutedForPip = muted
+                        }
+                        refreshPipParams()
+
+                        val resolvedCallId = activeCallId ?: "ongoing_call"
+                        CallConnectionService.startOrUpdateCall(
+                            this,
+                            resolvedCallId,
+                            callerName,
+                            isVideoCallForPip,
+                            connected,
+                        )
+                        if (connected) {
+                            CallConnectionService.setCallConnected(resolvedCallId)
+                        }
+                        CallConnectionService.setCallMuted(resolvedCallId, isMutedForPip)
+
+                        val svcIntent = Intent(
+                            this,
+                            OngoingCallForegroundService::class.java,
+                        ).apply {
+                            action = OngoingCallForegroundService.ACTION_START_OR_UPDATE
+                            putExtra(OngoingCallForegroundService.EXTRA_CALLER_NAME, callerName)
+                            putExtra(OngoingCallForegroundService.EXTRA_STATUS_TEXT, statusText)
+                            putExtra(OngoingCallForegroundService.EXTRA_IS_CONNECTED, connected)
+                            putExtra(OngoingCallForegroundService.EXTRA_STARTED_AT_MS, startedAtMs)
+                        }
+                        try {
+                            ContextCompat.startForegroundService(this, svcIntent)
+                        } catch (_: Exception) {
+                            try {
+                                startService(svcIntent)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        result.success(true)
+                    }
+
+                    "stopOngoingCall" -> {
+                        stopOngoingCallService()
+                        CallConnectionService.endCall(activeCallId)
+                        result.success(true)
                     }
 
                     "endCallPip" -> {
                         isCallActiveForPip = false
+                        isVideoCallForPip = false
+                        isMutedForPip = false
+                        stopOngoingCallService()
+                        CallConnectionService.endCall(activeCallId)
+                        activeCallId = null
                         val exitPip = call.argument<Boolean>("exitPip") ?: true
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hasPipFeature()) {
-                            val params = PictureInPictureParams.Builder()
-                                .setAutoEnterEnabled(false)
-                                .build()
-                            setPictureInPictureParams(params)
-                        }
+                        refreshPipParams()
                         if (exitPip &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                             isInPictureInPictureMode
@@ -447,19 +621,133 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun stopOngoingCallService() {
+        val svcIntent = Intent(
+            this,
+            OngoingCallForegroundService::class.java,
+        ).apply {
+            action = OngoingCallForegroundService.ACTION_STOP
+        }
+        try {
+            stopService(svcIntent)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("expandCall", false)) {
+            intent.removeExtra("expandCall")
+            runOnUiThread {
+                pipChannel?.invokeMethod("expandCallFromNotification", null)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        OngoingCallForegroundService.onHangupRequested = null
+        CallConnectionService.onHangupRequested = null
+        CallConnectionService.onMuteStateChanged = null
+        if (isPipReceiverRegistered) {
+            try {
+                unregisterReceiver(pipActionReceiver)
+            } catch (_: Exception) {
+            }
+            isPipReceiverRegistered = false
+        }
+        pipChannel = null
+        super.onDestroy()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        runOnUiThread {
+            pipChannel?.invokeMethod("onPipModeChanged", isInPictureInPictureMode)
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (isCallActiveForPip &&
+            isVideoCallForPip &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
             !isInPictureInPictureMode &&
             hasPipFeature()
         ) {
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(3, 4))
-                .build()
-            enterPictureInPictureMode(params)
+            enterPictureInPictureMode(buildPipParams(lastPipAspect, autoEnter = false))
         }
+    }
+
+    private fun refreshPipParams() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasPipFeature()) {
+            try {
+                setPictureInPictureParams(
+                    buildPipParams(
+                        lastPipAspect,
+                        autoEnter = isCallActiveForPip && isVideoCallForPip,
+                    ),
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun buildPipParams(aspect: Rational, autoEnter: Boolean): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(aspect)
+
+        if (isCallActiveForPip) {
+            val muteIntent = Intent(ACTION_PIP_TOGGLE_MUTE).setPackage(packageName)
+            val mutePending = PendingIntent.getBroadcast(
+                this,
+                PIP_MUTE_REQUEST_CODE,
+                muteIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val muteTitle = if (isMutedForPip) "Unmute" else "Mute"
+            val muteIconRes = if (isMutedForPip) {
+                R.drawable.ic_pip_mic_off
+            } else {
+                R.drawable.ic_pip_mic_on
+            }
+            val muteAction = RemoteAction(
+                Icon.createWithResource(this, muteIconRes),
+                muteTitle,
+                muteTitle,
+                mutePending,
+            )
+
+            val hangupIntent = Intent(ACTION_PIP_HANGUP).setPackage(packageName)
+            val hangupPending = PendingIntent.getBroadcast(
+                this,
+                PIP_HANGUP_REQUEST_CODE,
+                hangupIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val hangupAction = RemoteAction(
+                Icon.createWithResource(this, R.drawable.ic_pip_call_end),
+                "End call",
+                "End call",
+                hangupPending,
+            )
+            builder.setActions(listOf(muteAction, hangupAction))
+        } else {
+            builder.setActions(emptyList())
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(isCallActiveForPip && isVideoCallForPip)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isCallActiveForPip) {
+            builder.setTitle(activeCallTitle)
+        }
+        return builder.build()
     }
 
     private fun hasPipFeature(): Boolean =

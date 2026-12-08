@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
@@ -50,9 +51,22 @@ class CallKitService {
   static StreamSubscription? _eventSub;
   static StreamSubscription<RemoteMessage>? _fcmForegroundSub;
 
+  /// Active native CallKit / call session identifier (`null` when no call).
+  static final ValueNotifier<String?> activeCallIdNotifier = ValueNotifier(null);
+  static String? get activeCallId => activeCallIdNotifier.value;
+  static bool get hasActiveCall =>
+      (activeCallIdNotifier.value?.isNotEmpty ?? false) ||
+      CallOverlayController.isShowing;
+
   /// Optional callback notified whenever a CallKit incoming call is dismissed,
   /// declined, timed out, or ended so providers can clear in-progress state.
   static VoidCallback? onCallDismissed;
+
+  /// Invoked when the user toggles mute via native CallKit / OS pill UI.
+  static ValueChanged<bool?>? onToggleMuteRequested;
+
+  /// Invoked when the user ends an ongoing call from native CallKit / OS UI.
+  static VoidCallback? onSystemHangupRequested;
 
   /// Broadcasts the dismissed/declined session or conversation id so any open
   /// in-app IncomingCallScreen / IncomingGroupCallScreen closes immediately.
@@ -123,12 +137,22 @@ class CallKitService {
       'New Message',
     ]);
     final isEncrypted = _isTrue(data['isEncrypted']);
+    final msgType = _firstNonEmpty([
+      data['messageType'],
+      data['type'],
+    ]).toUpperCase();
+    final encryptedFallback = msgType == 'IMAGE'
+        ? '🔒 New encrypted photo'
+        : msgType == 'VIDEO'
+            ? '🔒 New encrypted video'
+            : '🔒 New encrypted message';
     final rawBody = _firstNonEmpty([
       data['body'],
+      data['preview'],
       data['previewText'],
       if (!isEncrypted) data['content'],
       if (!isEncrypted) data['message'],
-      isEncrypted ? '🔒 New encrypted message' : 'Sent you a message',
+      isEncrypted ? encryptedFallback : 'Sent you a message',
     ]);
     final body = MessageResponse.stripMarkdownForPreview(rawBody);
     final conversationId = _firstNonEmpty([data['conversationId']]);
@@ -361,9 +385,73 @@ class CallKitService {
     }
   }
 
+  static Future<void> startOutgoingCall({
+    required String callId,
+    required String callerName,
+    required String handle,
+    required bool isVideo,
+  }) async {
+    activeCallIdNotifier.value = callId;
+    if (kIsWeb) return;
+    if (Platform.isIOS) {
+      try {
+        final params = CallKitParams(
+          id: callId,
+          nameCaller: callerName,
+          handle: handle,
+          type: isVideo ? 1 : 0,
+          ios: const IOSParams(
+            iconName: 'CallKitIcon',
+            handleType: 'generic',
+            supportsVideo: true,
+            maximumCallGroups: 1,
+            maximumCallsPerCallGroup: 1,
+            audioSessionActive: true,
+            audioSessionPreferredSampleRate: 44100.0,
+            audioSessionPreferredIOBufferDuration: 0.005,
+            supportsGrouping: false,
+            supportsUngrouping: false,
+            supportsHolding: false,
+            supportsDTMF: true,
+          ),
+        );
+        await FlutterCallkitIncoming.startCall(params);
+      } catch (e) {
+        debugPrint('[CallKit] startOutgoingCall error: $e');
+      }
+    }
+  }
+
+  static Future<void> markCallConnected(String callId) async {
+    if (callId.isNotEmpty) {
+      activeCallIdNotifier.value = callId;
+    }
+    if (kIsWeb || callId.isEmpty) return;
+    if (Platform.isIOS) {
+      try {
+        await FlutterCallkitIncoming.setCallConnected(callId);
+      } catch (e) {
+        debugPrint('[CallKit] markCallConnected error: $e');
+      }
+    }
+  }
+
+  static Future<void> setSystemMuted(bool muted, {String? callId}) async {
+    final targetId = (callId != null && callId.isNotEmpty)
+        ? callId
+        : activeCallIdNotifier.value;
+    if (kIsWeb || targetId == null || targetId.isEmpty) return;
+    try {
+      await FlutterCallkitIncoming.muteCall(targetId, isMuted: muted);
+    } catch (e) {
+      debugPrint('[CallKit] setSystemMuted error: $e');
+    }
+  }
+
   static Future<void> endAllCalls() async {
     _handledCallIds.clear();
     _acceptedSessions.clear();
+    activeCallIdNotifier.value = null;
     await CallRingtoneService.stop();
     onCallDismissed?.call();
     if (!kIsWeb) {
@@ -374,8 +462,18 @@ class CallKitService {
   }
 
   /// Dismisses the native CallKit incoming UI without firing [onCallDismissed].
-  /// Used when the user accepts from the in-app incoming call screen.
-  static Future<void> dismissIncomingUiSilently() => _endCallKitUiSilently();
+  /// Used when the user accepts from the in-app incoming call screen or
+  /// transitions from ringing to the active call on Android.
+  static Future<void> dismissIncomingUiSilently({String? keepSessionId}) async {
+    if (keepSessionId != null && keepSessionId.isNotEmpty) {
+      activeCallIdNotifier.value = keepSessionId;
+    }
+    if (!kIsWeb && Platform.isIOS && keepSessionId != null && keepSessionId.isNotEmpty) {
+      await markCallConnected(keepSessionId);
+      return;
+    }
+    await _endCallKitUiSilently();
+  }
 
   static Future<void> _endCallKitUiSilently() async {
     _suppressEnded = true;
@@ -424,8 +522,13 @@ class CallKitService {
         case Event.actionCallTimeout:
           _handledCallIds.clear();
           _acceptedSessions.clear();
+          activeCallIdNotifier.value = null;
           await CallRingtoneService.stop();
           onCallDismissed?.call();
+          break;
+        case Event.actionCallToggleMute:
+          final muted = body['isMuted'] is bool ? body['isMuted'] as bool : null;
+          onToggleMuteRequested?.call(muted);
           break;
         case Event.actionCallEnded:
           _handledCallIds.clear();
@@ -434,8 +537,10 @@ class CallKitService {
             break;
           }
           _acceptedSessions.clear();
+          activeCallIdNotifier.value = null;
           await CallRingtoneService.stop();
           onCallDismissed?.call();
+          onSystemHangupRequested?.call();
           break;
         default:
           break;
@@ -478,11 +583,16 @@ class CallKitService {
         case Event.actionCallTimeout:
           _handledCallIds.clear();
           _acceptedSessions.clear();
+          activeCallIdNotifier.value = null;
           await CallRingtoneService.stop();
           onCallDismissed?.call();
           if (!onCallDismissedStream.isClosed) {
             onCallDismissedStream.add(_sessionIdOf(extra));
           }
+          break;
+        case Event.actionCallToggleMute:
+          final muted = body['isMuted'] is bool ? body['isMuted'] as bool : null;
+          onToggleMuteRequested?.call(muted);
           break;
         case Event.actionCallEnded:
           _handledCallIds.clear();
@@ -491,8 +601,10 @@ class CallKitService {
             break;
           }
           _acceptedSessions.clear();
+          activeCallIdNotifier.value = null;
           await CallRingtoneService.stop();
           onCallDismissed?.call();
+          onSystemHangupRequested?.call();
           if (!onCallDismissedStream.isClosed) {
             onCallDismissedStream.add(_sessionIdOf(extra));
           }
@@ -675,7 +787,14 @@ class CallKitService {
     final isGroup = _isGroupCall(normalizedExtra);
 
     await CallRingtoneService.stop();
-    await _endCallKitUiSilently();
+    if (sessionId.isNotEmpty) {
+      activeCallIdNotifier.value = sessionId;
+    }
+    if (!kIsWeb && Platform.isIOS) {
+      await markCallConnected(sessionId);
+    } else {
+      await _endCallKitUiSilently();
+    }
 
     final prefs = await SharedPreferences.getInstance();
     final localUserId = prefs.getString(_kUserId) ??
@@ -739,7 +858,14 @@ class CallKitService {
     }
 
     await CallRingtoneService.stop();
-    await _endCallKitUiSilently();
+    if (sessionId.isNotEmpty) {
+      activeCallIdNotifier.value = sessionId;
+    }
+    if (!kIsWeb && Platform.isIOS) {
+      await markCallConnected(sessionId);
+    } else {
+      await _endCallKitUiSilently();
+    }
     onCallDismissed?.call();
     if (!onCallDismissedStream.isClosed) {
       onCallDismissedStream.add(sessionId);

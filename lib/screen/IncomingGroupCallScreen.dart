@@ -147,7 +147,9 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
     }
     CallRegistry().markAccepted(widget.conversationId);
     CallRingtoneService.stop();
-    CallKitService.dismissIncomingUiSilently();
+    CallKitService.dismissIncomingUiSilently(
+      keepSessionId: widget.callSessionId,
+    );
     final rootCtx = navigatorKey.currentContext ?? context;
     if (mounted) Navigator.of(context).pop();
     CallOverlayController.showGroupCall(
