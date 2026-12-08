@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +9,7 @@ import '../provider/ConversationProvider.dart';
 import '../provider/LanguageProvider.dart';
 import '../service/CallKitService.dart';
 import '../util/GoogleGLogo.dart';
+import '../util/google_sign_in_button.dart';
 
 class RegisterScreen extends StatefulWidget {
   final Function(ThemeMode) onThemeChanged;
@@ -39,6 +42,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _submittedOnce = false;
   bool _submittingRegister = false;
   bool _submittingGoogle = false;
+  bool _handledAuthSuccess = false;
+  AuthProvider? _authProvider;
   String? _inlineError;
   String? _emailServerError;
 
@@ -56,7 +61,36 @@ class _RegisterScreenState extends State<RegisterScreen> {
   };
 
   @override
+  void initState() {
+    super.initState();
+    _authProvider = context.read<AuthProvider>()..addListener(_onAuthChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _authProvider?.clearError();
+    });
+  }
+
+  void _onAuthChanged() {
+    if (!mounted || _handledAuthSuccess) return;
+    final auth = _authProvider;
+    if (auth == null || !auth.isAuthenticated) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _handledAuthSuccess) return;
+      unawaited(_completeAuthAndClose(auth));
+    });
+  }
+
+  Future<void> _completeAuthAndClose(AuthProvider authProvider) async {
+    if (_handledAuthSuccess) return;
+    await _onAuthSuccess(authProvider);
+    if (mounted) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+  }
+
+  @override
   void dispose() {
+    _authProvider?.removeListener(_onAuthChanged);
     _usernameController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
@@ -69,6 +103,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Future<void> _onAuthSuccess(AuthProvider authProvider) async {
+    if (_handledAuthSuccess) return;
+    _handledAuthSuccess = true;
     TextInput.finishAutofillContext();
     final conversationProvider = context.read<ConversationProvider>();
     conversationProvider.initSocket(authProvider);
@@ -80,6 +116,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final authProvider = context.read<AuthProvider>();
     if (authProvider.isLoading || authProvider.isInAuthCooldown) return;
     FocusScope.of(context).unfocus();
+    authProvider.clearError();
     setState(() {
       _submittedOnce = true;
       _inlineError = null;
@@ -121,6 +158,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final authProvider = context.read<AuthProvider>();
     if (authProvider.isLoading || authProvider.isInAuthCooldown) return;
     FocusScope.of(context).unfocus();
+    authProvider.clearError();
     setState(() {
       _inlineError = null;
       _submittingGoogle = true;
@@ -226,6 +264,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final busy =
         authProvider.isLoading || _submittingRegister || _submittingGoogle;
     final blocked = busy || authProvider.isInAuthCooldown;
+    final displayError = _inlineError ?? authProvider.errorMessage;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final webGoogleButton = buildWebGoogleSignInButton(
+      isDark: isDark,
+      disabled: blocked,
+      isLoading: busy,
+      isSignUp: true,
+      disabledLabel: authProvider.isInAuthCooldown
+          ? 'Wait ${authProvider.authCooldownRemainingSeconds}s'
+          : lang.tr('continue_with_google'),
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -288,7 +337,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             ),
                       ),
                       const SizedBox(height: 30),
-                      if (_inlineError != null) ...[
+                      if (displayError != null) ...[
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 14,
@@ -308,7 +357,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  _inlineError!,
+                                  displayError,
                                   style: TextStyle(
                                     fontSize: 13,
                                     color: colors.onErrorContainer,
@@ -478,39 +527,41 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       const SizedBox(height: 16),
                       SizedBox(
                         height: 52,
-                        child: OutlinedButton(
-                          onPressed: blocked ? null : _handleGoogleSignIn,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: colors.onSurface,
-                            side: BorderSide(color: colors.outlineVariant),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                          ),
-                          child: _submittingGoogle
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.2,
-                                    color: Colors.pinkAccent,
-                                  ),
-                                )
-                              : Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    const GoogleGLogo(size: 20),
-                                    const SizedBox(width: 10),
-                                    Text(
-                                      lang.tr('continue_with_google'),
-                                      style: const TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
+                        child: webGoogleButton ??
+                            OutlinedButton(
+                              onPressed: blocked ? null : _handleGoogleSignIn,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: colors.onSurface,
+                                side: BorderSide(color: colors.outlineVariant),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(16),
                                 ),
-                        ),
+                              ),
+                              child: _submittingGoogle
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                        color: Colors.pinkAccent,
+                                      ),
+                                    )
+                                  : Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        const GoogleGLogo(size: 20),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          lang.tr('continue_with_google'),
+                                          style: const TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                            ),
                       ),
                       const SizedBox(height: 18),
                       Text(

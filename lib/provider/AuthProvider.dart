@@ -38,12 +38,15 @@ class AuthProvider extends ChangeNotifier {
   bool _isLoading = false;
   bool _isInitialized = false;
   bool _tokenRefreshBound = false;
-  bool _googleSignInInitialized = false;
+  static bool _googleSignInInitialized = false;
+  static Future<void>? _googleInitFuture;
   bool _needsUsernameSetup = false;
+  bool _googleTokenExchangeInFlight = false;
   String? _errorMessage;
   Completer<bool>? _refreshing;
   DateTime? _authCooldownUntil;
   Timer? _authCooldownTimer;
+  StreamSubscription<GoogleSignInAuthenticationEvent>? _googleAuthEventsSub;
 
   String? get accessToken => _accessToken;
   bool get isLoading => _isLoading;
@@ -77,7 +80,14 @@ class AuthProvider extends ChangeNotifier {
   @override
   void dispose() {
     _authCooldownTimer?.cancel();
+    unawaited(_googleAuthEventsSub?.cancel());
     super.dispose();
+  }
+
+  void clearError() {
+    if (_errorMessage == null) return;
+    _errorMessage = null;
+    notifyListeners();
   }
 
   void clearNeedsUsernameSetup() {
@@ -494,13 +504,139 @@ class AuthProvider extends ChangeNotifier {
   static const String _googleWebClientId =
       '17738791511-f6p1erjnfnntie7qmiusmdlqaat3sk0u.apps.googleusercontent.com';
 
-  Future<void> _ensureGoogleSignInInitialized() async {
-    if (_googleSignInInitialized) return;
-    await GoogleSignIn.instance.initialize(
-      clientId: kIsWeb ? _googleWebClientId : null,
-      serverClientId: kIsWeb ? null : _googleWebClientId,
+  Future<void> ensureGoogleSignInInitialized() async {
+    if (!_googleSignInInitialized) {
+      final existing = _googleInitFuture;
+      if (existing != null) {
+        await existing;
+      } else {
+        final future = _initializeGoogleSignInPlatform();
+        _googleInitFuture = future;
+        await future;
+      }
+    }
+    _bindGoogleAuthEvents();
+  }
+
+  static Future<void> _initializeGoogleSignInPlatform() async {
+    try {
+      await GoogleSignIn.instance.initialize(
+        clientId: kIsWeb ? _googleWebClientId : null,
+        serverClientId: kIsWeb ? null : _googleWebClientId,
+      );
+      _googleSignInInitialized = true;
+    } catch (_) {
+      _googleInitFuture = null;
+      rethrow;
+    }
+  }
+
+  void _bindGoogleAuthEvents() {
+    if (_googleAuthEventsSub != null) return;
+    _googleAuthEventsSub = GoogleSignIn.instance.authenticationEvents.listen(
+      (event) => unawaited(_handleGoogleAuthEvent(event)),
+      onError: _handleGoogleAuthError,
     );
-    _googleSignInInitialized = true;
+  }
+
+  String _formatGoogleSignInException(GoogleSignInException e) {
+    final desc = e.description?.trim();
+    if (desc != null && desc.isNotEmpty) {
+      return 'Google sign-in failed (${e.code.name}): $desc';
+    }
+    return 'Google sign-in failed (${e.code.name}).';
+  }
+
+  void _handleGoogleAuthError(Object error) {
+    if (GoogleSignIn.instance.supportsAuthenticate()) return;
+    if (error is GoogleSignInException) {
+      if (error.code == GoogleSignInExceptionCode.canceled) {
+        _errorMessage = null;
+      } else {
+        _errorMessage = _formatGoogleSignInException(error);
+      }
+    } else {
+      _errorMessage = 'Google sign-in error: $error';
+    }
+    _isLoading = false;
+    notifyListeners();
+  }
+
+  Future<void> _handleGoogleAuthEvent(
+    GoogleSignInAuthenticationEvent event,
+  ) async {
+    switch (event) {
+      case GoogleSignInAuthenticationEventSignIn(:final user):
+        // Mobile triggers GoogleSignIn.instance.authenticate() directly inside
+        // loginWithGoogle(), which also broadcasts onto authenticationEvents.
+        if (GoogleSignIn.instance.supportsAuthenticate()) return;
+        if (isAuthenticated || _isLoading || _googleTokenExchangeInFlight) {
+          return;
+        }
+        if (isInAuthCooldown) {
+          _errorMessage =
+              'Too many attempts. Please wait ${authCooldownRemainingSeconds}s before trying again.';
+          notifyListeners();
+          return;
+        }
+        _isLoading = true;
+        _errorMessage = null;
+        notifyListeners();
+        try {
+          await _exchangeGoogleIdToken(user.authentication.idToken);
+        } finally {
+          _isLoading = false;
+          notifyListeners();
+        }
+      case GoogleSignInAuthenticationEventSignOut():
+        break;
+    }
+  }
+
+  Future<bool> _exchangeGoogleIdToken(
+    String? idToken, {
+    String? username,
+  }) async {
+    if (_googleTokenExchangeInFlight || isInAuthCooldown) return false;
+    if (idToken == null || idToken.isEmpty) {
+      _errorMessage =
+          'Could not obtain Google ID token. Verify your Google OAuth client configuration.';
+      return false;
+    }
+
+    _googleTokenExchangeInFlight = true;
+    try {
+      final profile = await DeviceLocationService.currentProfile();
+      final request = LoginRequest.google(
+        idToken: idToken,
+        username: username,
+        location: profile.location,
+        deviceName: profile.deviceName,
+        deviceType: profile.deviceType,
+      );
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: json.encode(request.toJson()),
+          )
+          .timeout(_timeout);
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        final auth = AuthResponse.fromJson(json.decode(response.body));
+        await _completeAuthSession(auth);
+        _errorMessage = null;
+        return true;
+      }
+      _handleAuthErrorResponse(response, 'Google sign-in failed.');
+    } on TimeoutException {
+      _errorMessage = 'Connection timed out. Please try again.';
+    } catch (e) {
+      _errorMessage = 'Google sign-in error: $e';
+    } finally {
+      _googleTokenExchangeInFlight = false;
+    }
+    return false;
   }
 
   Future<void> _completeAuthSession(AuthResponse auth) async {
@@ -516,6 +652,7 @@ class AuthProvider extends ChangeNotifier {
       ));
     }
     _needsUsernameSetup = auth.isNewUser;
+    _errorMessage = null;
   }
 
   void _handleAuthErrorResponse(http.Response response, String fallback) {
@@ -565,59 +702,38 @@ class AuthProvider extends ChangeNotifier {
     _errorMessage = null;
     notifyListeners();
     try {
-      await _ensureGoogleSignInInitialized();
+      await ensureGoogleSignInInitialized();
       GoogleSignInAccount? account;
       if (GoogleSignIn.instance.supportsAuthenticate()) {
         account = await GoogleSignIn.instance.authenticate();
       } else {
-        account = await GoogleSignIn.instance.attemptLightweightAuthentication();
+        final future =
+            GoogleSignIn.instance.attemptLightweightAuthentication();
+        if (future != null) {
+          account = await future;
+        }
       }
       if (account == null) {
-        _errorMessage =
-            'Google Sign-In was cancelled or is unavailable in this browser.';
+        _errorMessage = kIsWeb
+            ? 'Please click the Continue with Google button below to sign in.'
+            : 'Google Sign-In was cancelled or is unavailable on this device.';
         _isLoading = false;
         notifyListeners();
         return false;
       }
 
-      final idToken = account.authentication.idToken;
-      if (idToken == null || idToken.isEmpty) {
-        _errorMessage =
-            'Could not obtain Google ID token. Verify your Google OAuth client configuration.';
-        _isLoading = false;
-        notifyListeners();
-        return false;
-      }
-
-      final profile = await DeviceLocationService.currentProfile();
-      final request = LoginRequest.google(
-        idToken: idToken,
+      final success = await _exchangeGoogleIdToken(
+        account.authentication.idToken,
         username: username,
-        location: profile.location,
-        deviceName: profile.deviceName,
-        deviceType: profile.deviceType,
       );
-      final response = await http
-          .post(
-            Uri.parse('$baseUrl/login'),
-            headers: {'Content-Type': 'application/json'},
-            body: json.encode(request.toJson()),
-          )
-          .timeout(_timeout);
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        final auth = AuthResponse.fromJson(json.decode(response.body));
-        await _completeAuthSession(auth);
-        _isLoading = false;
-        notifyListeners();
-        return true;
-      }
-      _handleAuthErrorResponse(response, 'Google sign-in failed.');
+      _isLoading = false;
+      notifyListeners();
+      return success;
     } on GoogleSignInException catch (e) {
       if (e.code == GoogleSignInExceptionCode.canceled) {
         _errorMessage = null;
       } else {
-        _errorMessage = 'Google sign-in failed (${e.code.name}).';
+        _errorMessage = _formatGoogleSignInException(e);
       }
     } on TimeoutException {
       _errorMessage = 'Connection timed out. Please try again.';
@@ -714,6 +830,7 @@ class AuthProvider extends ChangeNotifier {
     await prefs.remove('username');
     _accessToken = null; _refreshToken = null; _currentUser = null;
     _needsUsernameSetup = false;
+    _errorMessage = null;
     if (_googleSignInInitialized) {
       try {
         await GoogleSignIn.instance.signOut();
@@ -826,6 +943,7 @@ class AuthProvider extends ChangeNotifier {
     _refreshToken = null;
     _currentUser = null;
     _needsUsernameSetup = false;
+    _errorMessage = null;
     notifyListeners();
   }
 }
