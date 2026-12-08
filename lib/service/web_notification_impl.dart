@@ -121,9 +121,14 @@ void showWebCallNotification({
 void closeWebNotifications({String? tag}) {
   try {
     final sw = html.window.navigator.serviceWorker;
-    sw?.controller?.postMessage(<String, dynamic>{
+    if (sw == null) return;
+    final msg = <String, dynamic>{
       'type': 'CLOSE_CALL_NOTIFICATIONS',
       if (tag != null && tag.isNotEmpty) 'tag': tag,
-    });
+    };
+    sw.controller?.postMessage(msg);
+    sw.ready.then((reg) {
+      reg.active?.postMessage(msg);
+    }).catchError((_) {});
   } catch (_) {}
 }

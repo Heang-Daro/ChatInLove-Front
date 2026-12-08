@@ -169,7 +169,27 @@ class CallKitService {
         type == 'CANCEL_RINGING' ||
         type == 'CALL_HANGUP' ||
         type == 'CALL_REJECT' ||
+        type == 'CALL_TIMEOUT' ||
+        type == 'MISSED_CALL' ||
+        type == 'END_CALL' ||
+        type == 'CALL-ENDED' ||
         type == 'CALL_ENDED') {
+      final sid = _sessionIdOf(data);
+      final convId = data['conversationId']?.toString() ?? '';
+      if (sid.isNotEmpty) {
+        CallRegistry().markSessionCancelled(sid, conversationId: convId);
+        CallRegistry().remove(sid);
+      }
+      if (convId.isNotEmpty) {
+        CallRegistry().remove(convId);
+      }
+      if (!onCallDismissedStream.isClosed) {
+        onCallDismissedStream.add(sid.isNotEmpty ? sid : convId);
+        if (convId.isNotEmpty && convId != sid) {
+          onCallDismissedStream.add(convId);
+        }
+      }
+      _signalingService?.notifyCancelRinging(data);
       await endAllCalls();
       return true;
     }
@@ -344,9 +364,12 @@ class CallKitService {
   static Future<void> endAllCalls() async {
     _handledCallIds.clear();
     _acceptedSessions.clear();
+    await CallRingtoneService.stop();
     onCallDismissed?.call();
     if (!kIsWeb) {
-      await FlutterCallkitIncoming.endAllCalls();
+      try {
+        await FlutterCallkitIncoming.endAllCalls();
+      } catch (_) {}
     }
   }
 

@@ -24,8 +24,10 @@ import '../model/Response/UserResponse.dart';
 import '../service/AccountManager.dart';
 import '../service/CacheService.dart';
 import '../service/CallDeviceIdentity.dart';
+import '../service/CallKitService.dart';
 import '../service/CallOverlayController.dart';
 import '../service/CallRegistry.dart';
+import '../service/CallRingtoneService.dart';
 import '../service/CallSignalingService.dart';
 import '../service/E2eeService.dart';
 import '../service/EncryptedMediaService.dart';
@@ -3787,7 +3789,10 @@ class ConversationProvider extends ChangeNotifier {
       notifyListeners();
     } else if (type == 'CALL_ENDED' ||
         type == 'CALL-ENDED' ||
-        type == 'CANCEL_RINGING') {
+        type == 'CANCEL_RINGING' ||
+        type == 'CALL_CANCEL' ||
+        type == 'CALL_CANCELLED' ||
+        type == 'END_CALL') {
       if (activeGroupCalls.remove(sessionId) != null) {
         notifyListeners();
       } else if (convId.isNotEmpty) {
@@ -3802,6 +3807,16 @@ class ConversationProvider extends ChangeNotifier {
           notifyListeners();
         }
       }
+      callSignaling.notifyCancelRinging(signal);
+      if (!CallKitService.onCallDismissedStream.isClosed) {
+        CallKitService.onCallDismissedStream.add(sessionId);
+        if (convId.isNotEmpty && convId != sessionId) {
+          CallKitService.onCallDismissedStream.add(convId);
+        }
+      }
+      unawaited(CallRingtoneService.stop());
+      unawaited(CallKitService.endAllCalls());
+      markCallEnded();
     } else if (type == 'JOIN_CALL' || type == 'LEAVE_CALL') {
       if (callEnded) {
         activeGroupCalls.remove(sessionId);

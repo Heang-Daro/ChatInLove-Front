@@ -19,27 +19,34 @@ class CallRingtoneService {
   static final _loopPlayer = AudioPlayer();
   static final _cuePlayer = AudioPlayer();
   static bool _playingLoop = false;
+  static int _loopEpoch = 0;
 
   // ── Caller ringback (looping while waiting for answer) ────────────────────
 
   /// Play an outgoing ringback tone (caller hears this while ringing).
   static Future<void> playRingback() async {
+    final epoch = ++_loopEpoch;
     if (!await NotificationService.isCallSoundEnabled()) return;
-    await _playLoop('sounds/ringback.wav');
+    if (epoch != _loopEpoch) return;
+    await _playLoop('sounds/ringback.wav', epoch);
   }
 
   /// Play a short "tuut.. tuut.." tone while calling an offline/connecting user.
   static Future<void> playCalling() async {
+    final epoch = ++_loopEpoch;
     if (!await NotificationService.isCallSoundEnabled()) return;
-    await _playLoop('sounds/call_calling.wav');
+    if (epoch != _loopEpoch) return;
+    await _playLoop('sounds/call_calling.wav', epoch);
   }
 
   // ── Callee ringtone (looping while incoming call rings) ───────────────────
 
   /// Play an incoming ringtone (callee hears this when a call arrives).
   static Future<void> playRingtone() async {
+    final epoch = ++_loopEpoch;
     if (!await NotificationService.isCallSoundEnabled()) return;
-    await _playLoop('sounds/ringtone.mp3');
+    if (epoch != _loopEpoch) return;
+    await _playLoop('sounds/ringtone.mp3', epoch);
   }
 
   // ── One-shot call-state cues ──────────────────────────────────────────────
@@ -66,14 +73,16 @@ class CallRingtoneService {
 
   /// Stops looping ringtone / ringback without interrupting short one-shot cues.
   static Future<void> stop() async {
+    _loopEpoch++;
     if (kIsWeb) {
       web_ringtone.stopWebRingtone();
     }
-    if (!_playingLoop) return;
+    final wasPlaying = _playingLoop;
+    _playingLoop = false;
+    if (!wasPlaying) return;
     try {
       await _loopPlayer.stop();
     } catch (_) {}
-    _playingLoop = false;
   }
 
   /// Stops both looping tones and any one-shot cue immediately.
@@ -86,7 +95,8 @@ class CallRingtoneService {
 
   // ── Internal ──────────────────────────────────────────────────────────────
 
-  static Future<void> _playLoop(String assetPath) async {
+  static Future<void> _playLoop(String assetPath, int epoch) async {
+    if (epoch != _loopEpoch) return;
     if (kIsWeb) {
       final played = web_ringtone.playWebRingtone(assetPath);
       if (played) {
@@ -96,8 +106,14 @@ class CallRingtoneService {
     }
     try {
       await _loopPlayer.stop();
+      if (epoch != _loopEpoch) return;
       await _loopPlayer.setReleaseMode(ReleaseMode.loop);
+      if (epoch != _loopEpoch) return;
       await _loopPlayer.play(AssetSource(assetPath));
+      if (epoch != _loopEpoch) {
+        await _loopPlayer.stop();
+        return;
+      }
       _playingLoop = true;
     } catch (e) {
       debugPrint('[Ringtone] could not play loop $assetPath: $e');

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:love_in_chat/config/firebase_web_config.dart';
+import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/service/CallRegistry.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
@@ -42,8 +43,26 @@ class WebCallNotificationAdapter implements CallNotificationAdapter {
           type == 'CALL_CANCEL' ||
           type == 'CANCEL_RINGING' ||
           type == 'CALL_ENDED' ||
+          type == 'CALL-ENDED' ||
+          type == 'CALL_HANGUP' ||
+          type == 'CALL_TIMEOUT' ||
+          type == 'MISSED_CALL' ||
+          type == 'END_CALL' ||
           type == 'CALL_REJECT') {
-        unawaited(endAllCalls());
+        final sid = (msg.data['callSessionId'] ?? msg.data['callId'])
+                ?.toString()
+                .trim() ??
+            '';
+        final convId = msg.data['conversationId']?.toString().trim() ?? '';
+        if (sid.isNotEmpty) {
+          CallRegistry().markSessionCancelled(sid, conversationId: convId);
+          CallRegistry().remove(sid);
+        }
+        if (convId.isNotEmpty) {
+          CallRegistry().remove(convId);
+        }
+        _signalingService?.notifyCancelRinging(msg.data);
+        unawaited(endAllCalls(tag: sid.isNotEmpty ? sid : convId));
       }
     });
   }
@@ -88,9 +107,14 @@ class WebCallNotificationAdapter implements CallNotificationAdapter {
   }
 
   @override
-  Future<void> endAllCalls() async {
-    web_notif.closeWebNotifications(tag: _lastCallTag);
+  Future<void> endAllCalls({String? tag}) async {
+    final targetTag =
+        (tag != null && tag.isNotEmpty) ? tag : (_lastCallTag ?? '');
+    web_notif.closeWebNotifications(tag: targetTag.isNotEmpty ? targetTag : null);
     await CallRingtoneService.stop();
+    if (!CallKitService.onCallDismissedStream.isClosed) {
+      CallKitService.onCallDismissedStream.add(targetTag);
+    }
     CallOverlayController.closeCall();
     _onCallDismissed?.call();
   }

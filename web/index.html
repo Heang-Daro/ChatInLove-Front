@@ -103,6 +103,7 @@
       var audioCtx = null;
       var synthTimer = null;
       var unlocked = false;
+      var ringPlayToken = 0;
 
       function ensureAudio() {
         if (!ringAudio) {
@@ -172,12 +173,14 @@
       }
 
       window.__stopWebRingtone = function () {
+        ringPlayToken++;
         if (synthTimer) {
           clearInterval(synthTimer);
           synthTimer = null;
         }
         if (ringAudio) {
           try {
+            ringAudio.muted = true;
             ringAudio.pause();
             ringAudio.currentTime = 0;
           } catch (_) {}
@@ -186,6 +189,7 @@
 
       window.__playWebRingtone = function (assetPath) {
         window.__stopWebRingtone();
+        var token = ringPlayToken;
         ensureAudio();
         var src = 'assets/assets/' + (assetPath || 'sounds/ringtone.mp3');
         try {
@@ -199,13 +203,16 @@
             var p = ringAudio.play();
             if (p && p.catch) {
               p.catch(function () {
+                if (token !== ringPlayToken) return;
                 startSynthRing();
               });
             }
             return true;
           }
         } catch (_) {}
-        startSynthRing();
+        if (token === ringPlayToken) {
+          startSynthRing();
+        }
         return true;
       };
     })();

@@ -899,6 +899,7 @@ class _SmallCallCard extends StatelessWidget {
   final RTCVideoRenderer localRenderer;
   final bool isSystemPip;
   final VoidCallback? onExpand;
+  final VoidCallback? onMinimizeToPill;
   final VoidCallback? onToggleMute;
   final VoidCallback? onHangup;
 
@@ -913,6 +914,7 @@ class _SmallCallCard extends StatelessWidget {
     required this.localRenderer,
     this.isSystemPip = false,
     this.onExpand,
+    this.onMinimizeToPill,
     this.onToggleMute,
     this.onHangup,
   });
@@ -991,6 +993,7 @@ class _SmallCallCard extends StatelessWidget {
       background: bg,
       isSystemPip: isSystemPip,
       onExpand: onExpand,
+      onMinimizeToPill: onMinimizeToPill,
       onToggleMute: onToggleMute,
       onHangup: onHangup,
     );
@@ -1032,9 +1035,10 @@ class _DraggableSmallCallBubble extends StatelessWidget {
     return FloatingCallPipShell(
       cardWidth: hasAnyVideo ? 154 : 156,
       cardHeight: hasAnyVideo ? 208 : 186,
+      statusLabel: statusLabel,
       onExpand: onExpand,
       onSystemPip: onSystemPip,
-      child: _SmallCallCard(
+      cardBuilder: (context, minimizeToPill) => _SmallCallCard(
         remoteName: remoteName,
         remoteAvatarUrl: remoteAvatarUrl,
         statusLabel: statusLabel,
@@ -1045,6 +1049,7 @@ class _DraggableSmallCallBubble extends StatelessWidget {
         localRenderer: localRenderer,
         isSystemPip: false,
         onExpand: onExpand,
+        onMinimizeToPill: minimizeToPill,
         onToggleMute: onToggleMute,
         onHangup: onHangup,
       ),

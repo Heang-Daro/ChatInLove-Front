@@ -56,8 +56,11 @@ SignalType? _parseSignalType(String? raw) {
     case 'CALL_REJECT':
       return SignalType.callReject;
     case 'CALL_CANCEL':
+    case 'CALL_CANCELLED':
       return SignalType.callCancel;
     case 'CALL_HANGUP':
+    case 'END_CALL':
+    case 'END-CALL':
       return SignalType.callHangup;
     case 'CALL_BUSY':
       return SignalType.callBusy;
@@ -345,6 +348,75 @@ class CallSignalingService {
     _stomp.subscribeToSignaling(_onSignalFrame);
   }
 
+  void notifyCancelRinging(Map<String, dynamic> msg) {
+    if (!onCancelRinging.isClosed) {
+      onCancelRinging.add(msg);
+    }
+  }
+
+  void _dismissRingingOverlays(
+    Map<String, dynamic> msg, {
+    required String sid,
+    required String convId,
+  }) {
+    if (sid.isNotEmpty) {
+      CallRegistry().remove(sid);
+      CallRegistry().markSessionCancelled(sid, conversationId: convId);
+    }
+    if (convId.isNotEmpty) {
+      CallRegistry().remove(convId);
+    }
+    notifyCancelRinging(msg);
+    if (!CallKitService.onCallDismissedStream.isClosed) {
+      if (sid.isNotEmpty) {
+        CallKitService.onCallDismissedStream.add(sid);
+      } else {
+        CallKitService.onCallDismissedStream.add(convId);
+      }
+      if (convId.isNotEmpty && convId != sid) {
+        CallKitService.onCallDismissedStream.add(convId);
+      }
+    }
+  }
+
+  Future<void> _handleRemoteEndOrCancel(
+    Map<String, dynamic> msg, {
+    required SignalType signalType,
+    String reason = '',
+  }) async {
+    final sid = (msg['callSessionId'] ?? msg['callId'])?.toString().trim() ?? '';
+    final convId = msg['conversationId']?.toString().trim() ?? '';
+
+    if (_isStaleForCurrentCall(sid)) {
+      debugPrint('[Signaling] Dismissing non-active ringing call $sid ($reason)');
+      _dismissRingingOverlays(msg, sid: sid, convId: convId);
+      return;
+    }
+
+    debugPrint('[Signaling] Call ended/cancelled remotely (${signalType.wire}, reason=$reason, sid=$sid)');
+    _dismissRingingOverlays(msg, sid: sid, convId: convId);
+    await CallRingtoneService.stop();
+    await _teardown();
+    _isBusyOrCalling = false;
+
+    final upperReason = reason.toUpperCase();
+    if (upperReason == 'OFFLINE' ||
+        upperReason == 'USER_OFFLINE' ||
+        upperReason == 'UNAVAILABLE') {
+      _setLifecycleState(CallLifecycleState.ended);
+      if (!onCalleeOffline.isClosed) {
+        onCalleeOffline.add('User is offline');
+      }
+    } else {
+      _emitCallEnded(signalType);
+    }
+    async.unawaited(CallKitService.endAllCalls());
+  }
+
+  @visibleForTesting
+  Future<void> debugProcessSignal(Map<String, dynamic> msg) =>
+      _processSignalMap(msg);
+
   void _onSignalFrame(StompFrame frame) async {
     if (frame.body == null) return;
     Map<String, dynamic> msg;
@@ -353,6 +425,10 @@ class CallSignalingService {
     } catch (_) {
       return;
     }
+    await _processSignalMap(msg);
+  }
+
+  Future<void> _processSignalMap(Map<String, dynamic> msg) async {
 
     final type = _parseSignalType(msg['type']?.toString());
     final rawType = msg['type']?.toString().toUpperCase();
@@ -446,12 +522,20 @@ class CallSignalingService {
       }
       return;
     }
-    if (rawType == 'CANCEL_RINGING') {
-      final sid = msg['callSessionId']?.toString() ?? msg['conversationId']?.toString() ?? '';
-      CallRegistry().remove(sid);
-      if (!onCancelRinging.isClosed) onCancelRinging.add(msg);
-      async.unawaited(CallRingtoneService.stop());
+    if (rawType == 'CANCEL_RINGING' ||
+        rawType == 'CALL_TIMEOUT' ||
+        rawType == 'MISSED_CALL') {
+      final sid =
+          (msg['callSessionId'] ?? msg['callId'])?.toString().trim() ?? '';
+      final convId = msg['conversationId']?.toString().trim() ?? '';
+      _dismissRingingOverlays(msg, sid: sid, convId: convId);
+      await CallRingtoneService.stop();
       async.unawaited(CallKitService.endAllCalls());
+      if (!_isOffer && _pc == null && !_isStaleForCurrentCall(sid)) {
+        _isBusyOrCalling = false;
+        await _teardown();
+        _emitCallEnded(SignalType.callCancel);
+      }
       return;
     }
     if (rawType == 'COLLISION_AUTO_ACCEPT') {
@@ -479,26 +563,11 @@ class CallSignalingService {
     }
     if (rawType == 'CALL-ENDED' || rawType == 'CALL_ENDED') {
       final reason = msg['reason']?.toString() ?? 'NORMAL';
-      final sid = msg['callSessionId']?.toString() ?? _callSessionId ?? '';
-      CallRegistry().remove(sid);
-      if (_isStaleForCurrentCall(sid)) {
-        debugPrint('[Signaling] Ignoring CALL_ENDED($reason) for other session $sid');
-        return;
-      }
-      debugPrint('[Signaling] Call ended by server: $reason');
-      await _teardown();
-      _isBusyOrCalling = false;
-      if (reason.toUpperCase() == 'OFFLINE' ||
-          reason.toUpperCase() == 'USER_OFFLINE' ||
-          reason.toUpperCase() == 'UNAVAILABLE') {
-        _setLifecycleState(CallLifecycleState.ended);
-        if (!onCalleeOffline.isClosed) {
-          onCalleeOffline.add('User is offline');
-        }
-      } else {
-        _emitCallEnded(SignalType.callHangup);
-      }
-      async.unawaited(CallKitService.endAllCalls());
+      await _handleRemoteEndOrCancel(
+        msg,
+        signalType: SignalType.callHangup,
+        reason: reason,
+      );
       return;
     }
     if (rawType == 'CALL_ANSWER_REJECTED') {
@@ -584,12 +653,11 @@ class CallSignalingService {
       case SignalType.callCancel:
       case SignalType.callHangup:
       case SignalType.callBusy:
-        final sid = msg['callSessionId']?.toString() ?? _callSessionId ?? '';
-        CallRegistry().remove(sid);
-        await _teardown();
-        _isBusyOrCalling = false;
-        _emitCallEnded(type);
-        async.unawaited(CallKitService.endAllCalls());
+        await _handleRemoteEndOrCancel(
+          msg,
+          signalType: type,
+          reason: msg['reason']?.toString() ?? rawType ?? '',
+        );
         break;
     }
   }
@@ -638,6 +706,7 @@ class CallSignalingService {
       return;
     }
     _isBusyOrCalling = true;
+    await CallDeviceIdentity.getOrCreate();
     await _teardown();
 
     _remoteUserId = remoteUserId;

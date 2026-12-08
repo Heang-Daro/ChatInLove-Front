@@ -1052,6 +1052,7 @@ class _GroupSmallCallCard extends StatelessWidget {
   final List<GroupParticipant> videoParticipants;
   final bool isSystemPip;
   final VoidCallback? onExpand;
+  final VoidCallback? onMinimizeToPill;
   final VoidCallback? onToggleMute;
   final VoidCallback? onHangup;
 
@@ -1065,6 +1066,7 @@ class _GroupSmallCallCard extends StatelessWidget {
     required this.videoParticipants,
     this.isSystemPip = false,
     this.onExpand,
+    this.onMinimizeToPill,
     this.onToggleMute,
     this.onHangup,
   });
@@ -1137,6 +1139,7 @@ class _GroupSmallCallCard extends StatelessWidget {
       background: bg,
       isSystemPip: isSystemPip,
       onExpand: onExpand,
+      onMinimizeToPill: onMinimizeToPill,
       onToggleMute: onToggleMute,
       onHangup: onHangup,
     );
@@ -1176,9 +1179,10 @@ class _DraggableGroupCallBubble extends StatelessWidget {
     return FloatingCallPipShell(
       cardWidth: hasAnyVideo ? 156 : 158,
       cardHeight: hasAnyVideo ? 208 : 186,
+      statusLabel: '$participantCount • $statusLabel',
       onExpand: onExpand,
       onSystemPip: onSystemPip,
-      child: _GroupSmallCallCard(
+      cardBuilder: (context, minimizeToPill) => _GroupSmallCallCard(
         groupName: groupName,
         statusLabel: statusLabel,
         participantCount: participantCount,
@@ -1188,6 +1192,7 @@ class _DraggableGroupCallBubble extends StatelessWidget {
         videoParticipants: videoParticipants,
         isSystemPip: false,
         onExpand: onExpand,
+        onMinimizeToPill: minimizeToPill,
         onToggleMute: onToggleMute,
         onHangup: onHangup,
       ),

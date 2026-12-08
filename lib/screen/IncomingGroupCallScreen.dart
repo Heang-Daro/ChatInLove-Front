@@ -27,6 +27,8 @@ class _C {
 /// Only after tapping Join is [GroupCallScreen] pushed (which then sends
 /// JOIN_CALL and starts the WebRTC peer connection).
 class IncomingGroupCallScreen extends StatefulWidget {
+  static bool isShowing = false;
+
   final String conversationId;
   final String groupName;
   final bool isVideo;
@@ -62,18 +64,30 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
   /// [GroupCallScreen] which owns the ringtone from that point on.
   bool _joined = false;
 
+  static const Duration _incomingRingTimeout = Duration(seconds: 50);
+
   /// Guards against double taps (Join + Decline, or Decline twice).
   bool _handled = false;
 
   late final ConversationProvider _convos;
+  Timer? _ringTimeoutTimer;
   StreamSubscription<Map<String, dynamic>>? _cancelSub;
   StreamSubscription<String>? _kitDismissSub;
 
   @override
   void initState() {
     super.initState();
+    IncomingGroupCallScreen.isShowing = true;
     _convos = context.read<ConversationProvider>();
     CallRingtoneService.playRingtone();
+    _ringTimeoutTimer = Timer(_incomingRingTimeout, () {
+      if (_handled || !mounted) return;
+      _handled = true;
+      CallRingtoneService.stop();
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    });
     CallOverlayController.showingNotifier.addListener(_onOverlayShowingChanged);
     _cancelSub = _convos.callSignaling.onCancelRinging.stream.listen((msg) {
       if (_handled || !mounted) return;
@@ -108,6 +122,8 @@ class _IncomingGroupCallScreenState extends State<IncomingGroupCallScreen> {
 
   @override
   void dispose() {
+    IncomingGroupCallScreen.isShowing = false;
+    _ringTimeoutTimer?.cancel();
     _cancelSub?.cancel();
     _kitDismissSub?.cancel();
     CallOverlayController.showingNotifier
@@ -499,28 +515,31 @@ class _CallButton extends StatefulWidget {
 
 class _CallButtonState extends State<_CallButton>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  );
+  AnimationController? _c;
 
   @override
   void initState() {
     super.initState();
-    if (widget.pulse) _c.repeat(reverse: true);
+    if (widget.pulse) {
+      _c = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 900),
+      )..repeat(reverse: true);
+    }
   }
 
   @override
   void dispose() {
-    _c.dispose();
+    _c?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final scale = widget.pulse
+    final controller = _c;
+    final scale = (widget.pulse && controller != null)
         ? Tween<double>(begin: 1.0, end: 1.08)
-        .animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut))
+            .animate(CurvedAnimation(parent: controller, curve: Curves.easeInOut))
         : const AlwaysStoppedAnimation<double>(1.0);
 
     return Semantics(

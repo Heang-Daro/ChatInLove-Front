@@ -28,6 +28,7 @@ import 'CreateGroupScreen.dart';
 import 'IncomingCallScreen.dart';
 import 'IncomingGroupCallScreen.dart';
 import 'ProfileScreen.dart';
+import '../service/notification/CallNotificationAdapter.dart';
 import '../service/notification/call_notification_factory.dart';
 import 'setting_util/SettingScreen.dart';
 import 'home_body/all.dart';
@@ -54,6 +55,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<web_notif.WebCallNotificationEvent>? _webCallNotifSub;
   AuthProvider? _authProvider;
   ConversationProvider? _conversationProvider;
+  CallNotificationAdapter? _callAdapter;
 
   late final List<Widget> _screens = [
     const AllChat(),
@@ -146,7 +148,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
 
       // Initialize CallKit / Web push listeners and check cold-start active calls
-      final callAdapter = createAdapter();
+      final callAdapter = _callAdapter ??= createAdapter();
       callAdapter.setOnCallDismissed(conversationProvider.markCallEnded);
       callAdapter.initialize(conversationProvider.callSignaling);
       if (kIsWeb) {
@@ -239,7 +241,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
       };
       conversationProvider.onCancelRinging = () {
-        CallKitService.endAllCalls();
+        unawaited(CallRingtoneService.stop());
+        if (kIsWeb) {
+          web_notif.closeWebNotifications();
+        }
+        unawaited(CallKitService.endAllCalls());
       };
       conversationProvider.onCallWaiting = (offer) {
         if (!mounted) return;
@@ -433,11 +439,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   AppLifecycleState.resumed &&
               (navigatorKey.currentState?.mounted ?? false);
           if (!appInForeground || kIsWeb) {
-            createAdapter().showIncomingCall(offerWithDetails);
+            callAdapter.showIncomingCall(offerWithDetails);
           }
 
           final nav = navigatorKey.currentState;
-          if (nav != null && nav.mounted) {
+          if (nav != null &&
+              nav.mounted &&
+              !IncomingGroupCallScreen.isShowing &&
+              !CallOverlayController.isShowing) {
             nav.push(
               MaterialPageRoute(
                 builder: (_) => IncomingGroupCallScreen(
@@ -480,11 +489,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   AppLifecycleState.resumed &&
               (navigatorKey.currentState?.mounted ?? false);
           if (!appInForeground || kIsWeb) {
-            createAdapter().showIncomingCall(offerWithDetails);
+            callAdapter.showIncomingCall(offerWithDetails);
           }
 
           final nav = navigatorKey.currentState;
-          if (nav != null && nav.mounted) {
+          if (nav != null &&
+              nav.mounted &&
+              !IncomingCallScreen.isShowing &&
+              !CallOverlayController.isShowing) {
             nav.push(
               MaterialPageRoute(
                 builder: (_) => IncomingCallScreen(

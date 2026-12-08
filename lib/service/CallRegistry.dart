@@ -39,9 +39,11 @@ class CallRegistry {
   CallRegistry._internal();
 
   final Map<String, CallRegistryEntry> _entries = {};
+  final Map<String, DateTime> _recentlyCancelledIds = {};
   Timer? _cleanupTimer;
 
   static const Duration defaultTtl = Duration(seconds: 60);
+  static const Duration _cancelledTtl = Duration(seconds: 20);
 
   Map<String, dynamic> _deepNormalizeMap(dynamic raw) {
     if (raw is Map<String, dynamic>) {
@@ -76,6 +78,27 @@ class CallRegistry {
 
     final payload = _deepNormalizeMap(rawPayload);
     final sessionId = extractSessionId(payload);
+
+    if (sessionId.isNotEmpty && isRecentlyCancelled(sessionId)) {
+      final cancelledEntry = CallRegistryEntry(
+        callSessionId: sessionId,
+        conversationId: payload['conversationId']?.toString() ?? '',
+        fromUserId:
+            (payload['fromUserId'] ?? payload['callerUserId'])?.toString() ??
+                '',
+        callerName: payload['callerName']?.toString() ?? 'Caller',
+        isGroup: payload['isGroup'] == true ||
+            payload['type']?.toString() == 'GROUP_CALL_STARTED',
+        isVideo: payload['callType']?.toString().toUpperCase() == 'VIDEO' ||
+            payload['isVideo'] == true,
+        isCallWaiting: payload['isCallWaiting'] == true ||
+            payload['isCallWaiting']?.toString() == 'true',
+        mergedPayload: payload,
+        receivedAt: DateTime.now(),
+        isRejected: true,
+      );
+      return (entry: cancelledEntry, isNewScreenNeeded: false);
+    }
 
     if (sessionId.isEmpty) {
       final fallbackEntry = CallRegistryEntry(
@@ -181,8 +204,37 @@ class CallRegistry {
     final entry = _entries[sessionId];
     if (entry != null) {
       entry.isRejected = true;
+      if (entry.callSessionId.isNotEmpty &&
+          entry.callSessionId != entry.conversationId) {
+        _recentlyCancelledIds[entry.callSessionId] = DateTime.now();
+      }
     }
     remove(sessionId);
+    return true;
+  }
+
+  /// Remembers a server-assigned session ID as cancelled for [_cancelledTtl]
+  /// so delayed duplicate FCM/STOMP offers for the cancelled session do not
+  /// re-open the incoming call screen.
+  void markSessionCancelled(String sessionId, {String? conversationId}) {
+    final sid = sessionId.trim();
+    if (sid.isEmpty || (conversationId != null && sid == conversationId.trim())) {
+      return;
+    }
+    _startCleanupTimerIfNeeded();
+    _recentlyCancelledIds[sid] = DateTime.now();
+    remove(sid);
+  }
+
+  bool isRecentlyCancelled(String sessionId) {
+    final sid = sessionId.trim();
+    if (sid.isEmpty) return false;
+    final ts = _recentlyCancelledIds[sid];
+    if (ts == null) return false;
+    if (DateTime.now().difference(ts) > _cancelledTtl) {
+      _recentlyCancelledIds.remove(sid);
+      return false;
+    }
     return true;
   }
 
@@ -197,6 +249,7 @@ class CallRegistry {
 
   void clear() {
     _entries.clear();
+    _recentlyCancelledIds.clear();
     _cleanupTimer?.cancel();
     _cleanupTimer = null;
   }
@@ -206,7 +259,9 @@ class CallRegistry {
       final now = DateTime.now();
       _entries.removeWhere(
           (_, entry) => now.difference(entry.receivedAt) > defaultTtl);
-      if (_entries.isEmpty) {
+      _recentlyCancelledIds
+          .removeWhere((_, ts) => now.difference(ts) > _cancelledTtl);
+      if (_entries.isEmpty && _recentlyCancelledIds.isEmpty) {
         _cleanupTimer?.cancel();
         _cleanupTimer = null;
       }

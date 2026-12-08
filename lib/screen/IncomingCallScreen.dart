@@ -9,6 +9,7 @@ import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/service/CallRegistry.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
 import 'package:love_in_chat/service/CallSignalingService.dart';
+import 'package:love_in_chat/service/web_notification.dart' as web_notif;
 
 class _C {
   static final Color brand = Colors.pinkAccent.shade400;
@@ -17,6 +18,8 @@ class _C {
 }
 
 class IncomingCallScreen extends StatefulWidget {
+  static bool isShowing = false;
+
   final Map<String, dynamic> offer;
   final String callerName;
   final String? callerAvatarUrl;
@@ -37,8 +40,12 @@ class IncomingCallScreen extends StatefulWidget {
 }
 
 class _IncomingCallScreenState extends State<IncomingCallScreen> {
+  static const Duration _incomingRingTimeout = Duration(seconds: 50);
+
   bool _handled = false;
+  Timer? _ringTimeoutTimer;
   StreamSubscription<void>? _cancelSub;
+  StreamSubscription<SignalType>? _callEndedSub;
   StreamSubscription<String>? _kitDismissSub;
 
   bool get _isVideo =>
@@ -62,16 +69,44 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
   @override
   void initState() {
     super.initState();
+    IncomingCallScreen.isShowing = true;
+
+    final sid = _sessionId;
+    final convId = widget.offer['conversationId']?.toString() ?? '';
+    final existingEntry = sid.isNotEmpty ? CallRegistry().get(sid) : null;
+    final alreadyEnded = (sid.isNotEmpty &&
+            CallRegistry().isRecentlyCancelled(sid)) ||
+        (existingEntry != null && existingEntry.isRejected);
+    if (alreadyEnded || CallOverlayController.isShowing) {
+      _handled = true;
+      CallRingtoneService.stop();
+      if (kIsWeb) {
+        web_notif.closeWebNotifications(tag: sid.isNotEmpty ? sid : convId);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      });
+      return;
+    }
+
     CallRingtoneService.playRingtone();
+    _ringTimeoutTimer = Timer(_incomingRingTimeout, _dismissFromExternal);
     CallOverlayController.showingNotifier.addListener(_onOverlayShowingChanged);
 
     _cancelSub = widget.cancelStream?.listen((_) {
       _dismissFromExternal();
     });
 
-    _kitDismissSub = CallKitService.onCallDismissedStream.stream.listen((sid) {
-      final myConvId = widget.offer['conversationId']?.toString() ?? '';
-      if (sid.isEmpty || sid == _sessionId || (myConvId.isNotEmpty && sid == myConvId)) {
+    _callEndedSub = widget.signalingService.onCallEnded.stream.listen((_) {
+      _dismissFromExternal();
+    });
+
+    _kitDismissSub = CallKitService.onCallDismissedStream.stream.listen((dismissedId) {
+      if (dismissedId.isEmpty ||
+          dismissedId == _sessionId ||
+          (convId.isNotEmpty && dismissedId == convId)) {
         _dismissFromExternal();
       }
     });
@@ -87,13 +122,24 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
   void _dismissFromExternal() {
     if (_handled || !mounted) return;
     _handled = true;
+    _ringTimeoutTimer?.cancel();
     CallRingtoneService.stop();
-    Navigator.of(context).pop();
+    if (kIsWeb) {
+      final convId = widget.offer['conversationId']?.toString() ?? '';
+      final tag = _sessionId.isNotEmpty ? _sessionId : convId;
+      web_notif.closeWebNotifications(tag: tag.isNotEmpty ? tag : null);
+    }
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
   void dispose() {
+    IncomingCallScreen.isShowing = false;
+    _ringTimeoutTimer?.cancel();
     _cancelSub?.cancel();
+    _callEndedSub?.cancel();
     _kitDismissSub?.cancel();
     CallOverlayController.showingNotifier
         .removeListener(_onOverlayShowingChanged);
@@ -413,28 +459,31 @@ class _CallButton extends StatefulWidget {
 
 class _CallButtonState extends State<_CallButton>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  );
+  AnimationController? _c;
 
   @override
   void initState() {
     super.initState();
-    if (widget.pulse) _c.repeat(reverse: true);
+    if (widget.pulse) {
+      _c = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 900),
+      )..repeat(reverse: true);
+    }
   }
 
   @override
   void dispose() {
-    _c.dispose();
+    _c?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final scale = widget.pulse
+    final controller = _c;
+    final scale = (widget.pulse && controller != null)
         ? Tween<double>(begin: 1.0, end: 1.08)
-        .animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut))
+            .animate(CurvedAnimation(parent: controller, curve: Curves.easeInOut))
         : const AlwaysStoppedAnimation<double>(1.0);
 
     return Semantics(

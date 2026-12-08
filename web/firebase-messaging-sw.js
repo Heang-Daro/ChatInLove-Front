@@ -99,11 +99,22 @@ async function showCallNotificationWithActions(title, body, callTag, data) {
 async function closeCallNotifications(tag) {
   await clearPendingCallAction();
   try {
-    const list = await self.registration.getNotifications(
-      tag ? { tag } : undefined
-    );
+    const list = await self.registration.getNotifications();
     list.forEach((n) => {
-      if (tag || (n.data && (n.data.callSessionId || n.data.callId))) {
+      const d = n.data || {};
+      const isCallNotification = Boolean(
+        d.callSessionId || d.callId || (n.tag && n.tag.indexOf('call') !== -1)
+      );
+      if (tag) {
+        if (
+          n.tag === tag ||
+          d.callSessionId === tag ||
+          d.callId === tag ||
+          d.conversationId === tag
+        ) {
+          n.close();
+        }
+      } else if (isCallNotification) {
         n.close();
       }
     });
@@ -156,6 +167,11 @@ messaging.onBackgroundMessage((payload) => {
     payloadType === 'CALL_CANCEL' ||
     payloadType === 'CANCEL_RINGING' ||
     payloadType === 'CALL_ENDED' ||
+    payloadType === 'CALL-ENDED' ||
+    payloadType === 'CALL_HANGUP' ||
+    payloadType === 'CALL_TIMEOUT' ||
+    payloadType === 'MISSED_CALL' ||
+    payloadType === 'END_CALL' ||
     payloadType === 'CALL_REJECT'
   ) {
     return closeCallNotifications(callTag);
