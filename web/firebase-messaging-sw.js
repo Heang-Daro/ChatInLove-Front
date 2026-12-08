@@ -13,6 +13,8 @@ firebase.initializeApp({
 });
 
 const messaging = firebase.messaging();
+const CALL_CACHE_NAME = 'inlove-pending-call-v1';
+const PENDING_CALL_URL = '/__pending_call.json';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -30,8 +32,114 @@ function stripMarkdownPreview(raw) {
     .trim();
 }
 
+async function savePendingCallAction(action, payload) {
+  try {
+    const cache = await caches.open(CALL_CACHE_NAME);
+    await cache.put(
+      PENDING_CALL_URL,
+      new Response(
+        JSON.stringify({ action, payload, savedAt: Date.now() }),
+        { headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+  } catch (_) {}
+}
+
+async function consumePendingCallAction() {
+  try {
+    const cache = await caches.open(CALL_CACHE_NAME);
+    const match = await cache.match(PENDING_CALL_URL);
+    if (!match) return null;
+    await cache.delete(PENDING_CALL_URL);
+    const parsed = await match.json();
+    // Ignore stale calls older than 60s
+    if (!parsed || !parsed.savedAt || Date.now() - parsed.savedAt > 60000) {
+      return null;
+    }
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function clearPendingCallAction() {
+  try {
+    const cache = await caches.open(CALL_CACHE_NAME);
+    await cache.delete(PENDING_CALL_URL);
+  } catch (_) {}
+}
+
+async function showCallNotificationWithActions(title, body, callTag, data) {
+  const baseOptions = {
+    body,
+    icon: '/icons/Icon-192.png',
+    badge: '/icons/Icon-192.png',
+    tag: callTag || 'in-love-call',
+    renotify: true,
+    silent: false,
+    vibrate: [500, 250, 500, 250, 500, 250, 500],
+    requireInteraction: true,
+    data: data || {},
+  };
+
+  try {
+    return await self.registration.showNotification(title, {
+      ...baseOptions,
+      actions: [
+        { action: 'accept', title: 'Accept' },
+        { action: 'decline', title: 'Decline' },
+      ],
+    });
+  } catch (_) {
+    // Fallback for browsers (e.g., strict iOS WebKit variants) that reject `actions`
+    return self.registration.showNotification(title, baseOptions);
+  }
+}
+
+async function closeCallNotifications(tag) {
+  await clearPendingCallAction();
+  try {
+    const list = await self.registration.getNotifications(
+      tag ? { tag } : undefined
+    );
+    list.forEach((n) => {
+      if (tag || (n.data && (n.data.callSessionId || n.data.callId))) {
+        n.close();
+      }
+    });
+  } catch (_) {}
+}
+
+// Handles messages sent from Flutter Web client (foreground call banner or cold-start query)
+self.addEventListener('message', (event) => {
+  const msg = event.data || {};
+  if (msg.type === 'SHOW_INCOMING_CALL_NOTIFICATION') {
+    event.waitUntil(
+      showCallNotificationWithActions(
+        msg.title || 'Incoming Call',
+        msg.body || 'Incoming call...',
+        msg.tag || 'in-love-call',
+        msg.payload || {}
+      )
+    );
+  } else if (msg.type === 'CLOSE_CALL_NOTIFICATIONS') {
+    event.waitUntil(closeCallNotifications(msg.tag || null));
+  } else if (msg.type === 'CONSUME_PENDING_CALL') {
+    event.waitUntil(
+      consumePendingCallAction().then((pending) => {
+        if (pending && event.source && 'postMessage' in event.source) {
+          event.source.postMessage({
+            type: 'PENDING_CALL_RESULT',
+            action: pending.action,
+            payload: pending.payload,
+          });
+        }
+      })
+    );
+  }
+});
+
 // Handles data-only FCM payloads when the PWA is closed or in the background.
-// (Payloads containing a `notification` block are shown automatically by Firebase SDK.)
 messaging.onBackgroundMessage((payload) => {
   const data = payload.data || {};
   const payloadType = (
@@ -41,7 +149,7 @@ messaging.onBackgroundMessage((payload) => {
     ''
   ).toUpperCase().trim();
 
-  const callTag = data.callSessionId || data.callId || data.conversationId || 'in-love-chat';
+  const callTag = data.callSessionId || data.callId || data.conversationId || 'in-love-call';
 
   if (
     payloadType === 'CALL_CANCELLED' ||
@@ -50,9 +158,7 @@ messaging.onBackgroundMessage((payload) => {
     payloadType === 'CALL_ENDED' ||
     payloadType === 'CALL_REJECT'
   ) {
-    return self.registration.getNotifications({ tag: callTag }).then((notifications) => {
-      notifications.forEach((n) => n.close());
-    });
+    return closeCallNotifications(callTag);
   }
 
   const isCall =
@@ -81,21 +187,7 @@ messaging.onBackgroundMessage((payload) => {
       ? `${callerName} started a ${isVideo ? 'video' : 'voice'} call`
       : `Incoming ${isVideo ? 'video' : 'voice'} call...`;
 
-    return self.registration.showNotification(title, {
-      body,
-      icon: '/icons/Icon-192.png',
-      badge: '/icons/Icon-192.png',
-      tag: callTag,
-      renotify: true,
-      silent: false,
-      vibrate: [500, 250, 500, 250, 500, 250, 500],
-      requireInteraction: true,
-      data,
-      actions: [
-        { action: 'open', title: 'Answer / View' },
-        { action: 'dismiss', title: 'Decline' },
-      ],
-    });
+    return showCallNotificationWithActions(title, body, callTag, data);
   }
 
   // Standard data-only chat message notification
@@ -128,28 +220,58 @@ messaging.onBackgroundMessage((payload) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  if (event.action === 'dismiss') {
+  const data = event.notification.data || {};
+  const action = (event.action || '').toLowerCase();
+
+  if (action === 'decline' || action === 'dismiss') {
+    event.waitUntil(
+      (async () => {
+        await clearPendingCallAction();
+        const clientList = await clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        });
+        for (const client of clientList) {
+          if (client.url.includes(location.origin) && 'postMessage' in client) {
+            client.postMessage({
+              type: 'CALL_NOTIFICATION_ACTION',
+              action: 'decline',
+              payload: data,
+            });
+          }
+        }
+      })()
+    );
     return;
   }
 
-  const url = '/';
+  const normalizedAction = action === 'accept' ? 'accept' : 'open';
 
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+    (async () => {
+      const clientList = await clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
       for (const client of clientList) {
         if (client.url.includes(location.origin) && 'focus' in client) {
           if ('postMessage' in client) {
             client.postMessage({
-              type: 'NOTIFICATION_CLICKED',
-              payload: event.notification.data || {},
+              type: 'CALL_NOTIFICATION_ACTION',
+              action: normalizedAction,
+              payload: data,
             });
           }
           return client.focus();
         }
       }
+
+      // Cold-start launch (common on iOS Home Screen PWA): store payload in Cache
+      // Storage so Flutter consumes it immediately on startup.
+      await savePendingCallAction(normalizedAction, data);
       if (clients.openWindow) {
-        return clients.openWindow(url);
+        return clients.openWindow('/?callAction=' + encodeURIComponent(normalizedAction));
       }
-    })
+    })()
   );
 });

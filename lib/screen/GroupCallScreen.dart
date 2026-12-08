@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' show FontFeature, ImageFilter;
 
 import 'package:floating/floating.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -142,6 +144,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   }
 
   Future<void> _setupAutoPip() async {
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       final available = await _floating.isPipAvailable;
       if (available && !_leaving && mounted) {
@@ -153,6 +156,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   }
 
   Future<void> _enterSystemPip() async {
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       final available = await _floating.isPipAvailable;
       if (available && !_leaving && mounted) {
@@ -304,10 +308,12 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
 
   Future<void> _start() async {
     unawaited(_setupAutoPip());
-    try {
-      await Helper.setSpeakerphoneOn(true);
-    } catch (e) {
-      debugPrint('[GroupCallScreen] setSpeakerphoneOn error: $e');
+    if (!kIsWeb) {
+      try {
+        await Helper.setSpeakerphoneOn(true);
+      } catch (e) {
+        debugPrint('[GroupCallScreen] setSpeakerphoneOn error: $e');
+      }
     }
 
     // Wait briefly for STOMP connection (critical on cold-start CallKit accept).

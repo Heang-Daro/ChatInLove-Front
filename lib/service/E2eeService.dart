@@ -973,7 +973,10 @@ class E2eeService {
     MessageResponse message, {
     ConversationResponse? conversation,
   }) async {
-    if (!message.isEncrypted || message.type != MessageType.TEXT) {
+    final supportsE2ee = message.type == MessageType.TEXT ||
+        message.type == MessageType.IMAGE ||
+        message.type == MessageType.VIDEO;
+    if (!message.isEncrypted || !supportsE2ee) {
       return message;
     }
     final myUserId = authProvider.currentUserId?.trim() ?? '';

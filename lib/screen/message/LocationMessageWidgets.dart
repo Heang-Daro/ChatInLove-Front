@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geocoding/geocoding.dart';
@@ -12,6 +13,98 @@ import '../../provider/AuthProvider.dart';
 import '../../provider/ConversationProvider.dart';
 import '../../service/DeviceLocationService.dart';
 import '../../util/DateTimeHelper.dart';
+
+/// Guides the user directly to enable GPS / Location permission when missing.
+/// Returns `true` if the user chose an action and we should retry location lookup.
+Future<bool> promptEnableLocationIfNeeded(
+  BuildContext context,
+  LocationFailureReason reason,
+) async {
+  if (!context.mounted) return false;
+
+  final String title;
+  final String body;
+  final String actionLabel;
+  final bool opensLocationSettings;
+  final bool opensAppSettings;
+
+  switch (reason) {
+    case LocationFailureReason.serviceDisabled:
+      title = 'Turn On Location (GPS)';
+      body = kIsWeb
+          ? 'Location Services are turned off. Enable Location in your device/browser settings (e.g., iOS Settings > Privacy & Security > Location Services > Safari Websites), then tap Try Again.'
+          : 'GPS / Location Services are turned off on this device. Open Location Settings to turn them on, then try sending your location again.';
+      actionLabel = kIsWeb ? 'Try Again' : 'Open Location Settings';
+      opensLocationSettings = !kIsWeb;
+      opensAppSettings = false;
+      break;
+    case LocationFailureReason.permissionDeniedForever:
+      title = 'Location Permission Required';
+      body = kIsWeb
+          ? 'Location access is blocked for this site. Enable Location permission in your browser/iOS Safari site settings, then reload or tap Try Again.'
+          : 'Location permission was permanently denied. Open App Settings to allow Location access, then try again.';
+      actionLabel = kIsWeb ? 'Try Again' : 'Open App Settings';
+      opensLocationSettings = false;
+      opensAppSettings = !kIsWeb;
+      break;
+    case LocationFailureReason.permissionDenied:
+      title = 'Allow Location Access';
+      body = 'In Love needs Location permission to share your current position.';
+      actionLabel = 'Allow Location';
+      opensLocationSettings = false;
+      opensAppSettings = false;
+      break;
+    case LocationFailureReason.unavailable:
+      title = 'Location Unavailable';
+      body = kIsWeb
+          ? 'Could not read your GPS position. Make sure Location Services are enabled for your browser/PWA.'
+          : 'Could not determine your GPS position. Make sure Location Services are enabled and try again.';
+      actionLabel = kIsWeb ? 'Try Again' : 'Location Settings';
+      opensLocationSettings = !kIsWeb;
+      opensAppSettings = false;
+      break;
+  }
+
+  final actionTriggered = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      title: Row(
+        children: [
+          const Icon(Icons.location_on_rounded, color: Colors.pinkAccent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+      content: Text(body, style: const TextStyle(fontSize: 13.5, height: 1.4)),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: Colors.pinkAccent),
+          onPressed: () async {
+            if (opensLocationSettings) {
+              await DeviceLocationService.openLocationSettings();
+            } else if (opensAppSettings) {
+              await DeviceLocationService.openAppSettings();
+            }
+            if (ctx.mounted) Navigator.of(ctx).pop(true);
+          },
+          child: Text(actionLabel),
+        ),
+      ],
+    ),
+  );
+
+  return actionTriggered == true;
+}
 
 class LocationMessageData {
   final double latitude;
@@ -308,12 +401,13 @@ class _LocationPickerPageState extends State<LocationPickerPage> {
     _locateMe();
   }
 
-  Future<void> _locateMe() async {
+  Future<void> _locateMe({bool allowPrompt = true}) async {
     setState(() => _isLocating = true);
-    final loc = await DeviceLocationService.requestLocation(
+    final outcome = await DeviceLocationService.requestLocationWithStatus(
       askPermission: true,
     );
     if (!mounted) return;
+    final loc = outcome.location;
     if (loc != null && loc.mapX != null && loc.mapY != null) {
       final next = LatLng(loc.mapX!, loc.mapY!);
       final labelParts = [
@@ -334,6 +428,15 @@ class _LocationPickerPageState extends State<LocationPickerPage> {
         _addressLabel = 'Pinned Location';
         _isLocating = false;
       });
+      if (allowPrompt && outcome.failureReason != null) {
+        final retry = await promptEnableLocationIfNeeded(
+          context,
+          outcome.failureReason!,
+        );
+        if (retry && mounted) {
+          unawaited(_locateMe(allowPrompt: false));
+        }
+      }
     }
   }
 

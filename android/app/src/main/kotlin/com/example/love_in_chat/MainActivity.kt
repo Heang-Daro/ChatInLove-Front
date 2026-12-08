@@ -8,9 +8,22 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Rational
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -23,6 +36,7 @@ class MainActivity : FlutterActivity() {
         private const val PIP_CHANNEL = "com.example.love_in_chat/pip"
         private const val FILE_PICKER_CHANNEL = "com.example.love_in_chat/file_picker"
         private const val VIDEO_THUMB_CHANNEL = "com.example.love_in_chat/video_thumb"
+        private const val MEDIA_COMPRESS_CHANNEL = "com.example.love_in_chat/media_compress"
         private const val LIVE_LOCATION_CHANNEL = "com.example.love_in_chat/live_location"
         private const val PICK_FILE_REQUEST_CODE = 4102
     }
@@ -116,19 +130,39 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 if (call.method == "getVideoThumbnail") {
                     val url = call.argument<String>("url")
+                    val filePath = call.argument<String>("filePath")
                     val headers = call.argument<Map<String, String>>("headers") ?: emptyMap()
-                    if (url.isNullOrBlank()) {
+                    if (url.isNullOrBlank() && filePath.isNullOrBlank()) {
                         result.success(null)
                         return@setMethodCallHandler
                     }
                     Thread {
                         try {
-                            val data = extractOrGetCachedThumbnail(url, headers)
+                            val data = extractOrGetCachedThumbnail(
+                                url = url,
+                                filePath = filePath,
+                                headers = headers,
+                            )
                             runOnUiThread { result.success(data) }
                         } catch (_: Exception) {
                             runOnUiThread { result.success(null) }
                         }
                     }.start()
+                } else {
+                    result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_COMPRESS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "compressVideo") {
+                    val inputPath = call.argument<String>("inputPath")
+                    val outputPath = call.argument<String>("outputPath")
+                    if (inputPath.isNullOrBlank() || outputPath.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "inputPath and outputPath are required", null)
+                        return@setMethodCallHandler
+                    }
+                    compressVideoWithMedia3(inputPath, outputPath, result)
                 } else {
                     result.notImplemented()
                 }
@@ -262,11 +296,13 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun extractOrGetCachedThumbnail(
-        url: String,
+        url: String?,
+        filePath: String?,
         headers: Map<String, String>,
     ): Map<String, Any>? {
+        val cacheKey = if (!filePath.isNullOrBlank()) "file:$filePath" else "url:$url"
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(url.toByteArray(Charsets.UTF_8))
+            .digest(cacheKey.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
             .take(24)
 
@@ -288,7 +324,13 @@ class MainActivity : FlutterActivity() {
 
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(url, headers)
+            if (!filePath.isNullOrBlank()) {
+                retriever.setDataSource(filePath)
+            } else if (!url.isNullOrBlank()) {
+                retriever.setDataSource(url, headers)
+            } else {
+                return null
+            }
             val durationMs = retriever
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L
@@ -328,6 +370,80 @@ class MainActivity : FlutterActivity() {
                 retriever.release()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun compressVideoWithMedia3(
+        inputPath: String,
+        outputPath: String,
+        result: MethodChannel.Result,
+    ) {
+        val inputFile = File(inputPath)
+        if (!inputFile.exists()) {
+            result.error("MISSING_INPUT", "Input video not found", null)
+            return
+        }
+        val outFile = File(outputPath)
+        outFile.parentFile?.mkdirs()
+        if (outFile.exists()) outFile.delete()
+
+        var shortSide = 0
+        val probe = MediaMetadataRetriever()
+        try {
+            probe.setDataSource(inputPath)
+            val w = probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            if (w > 0 && h > 0) shortSide = minOf(w, h)
+        } catch (_: Exception) {
+        } finally {
+            try {
+                probe.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        val videoEffects = if (shortSide > 720) {
+            listOf(Presentation.createForShortSide(720))
+        } else {
+            emptyList()
+        }
+
+        val mediaItem = MediaItem.fromUri(Uri.fromFile(inputFile))
+        val editedMediaItem = EditedMediaItem.Builder(mediaItem)
+            .setEffects(Effects(emptyList(), videoEffects))
+            .build()
+
+        Handler(Looper.getMainLooper()).post {
+            var completed = false
+            val transformer = Transformer.Builder(this)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (completed) return
+                        completed = true
+                        result.success(outputPath)
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException,
+                    ) {
+                        if (completed) return
+                        completed = true
+                        if (outFile.exists()) outFile.delete()
+                        result.error(
+                            "VIDEO_COMPRESS_FAILED",
+                            exportException.message ?: "Media3 compression failed",
+                            null,
+                        )
+                    }
+                })
+                .build()
+
+            transformer.start(editedMediaItem, outputPath)
         }
     }
 

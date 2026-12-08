@@ -7,7 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 import 'package:love_in_chat/api/api.dart';
+import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'package:love_in_chat/service/EncryptedMediaService.dart';
+import 'package:love_in_chat/service/media_blob_url.dart';
 import '../../util/AnimatedComponents.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -34,24 +37,27 @@ class _VideoThumbCache {
 
   static Future<_VideoThumbInfo?> fetch(
     String resolvedUrl, {
+    String? filePath,
     String? token,
   }) {
-    if (_cache.containsKey(resolvedUrl)) {
-      return Future.value(_cache[resolvedUrl]);
+    final hasFile = filePath != null && filePath.isNotEmpty;
+    final cacheKey = hasFile ? 'file:$filePath' : resolvedUrl;
+    if (_cache.containsKey(cacheKey)) {
+      return Future.value(_cache[cacheKey]);
     }
-    final existing = _inflight[resolvedUrl];
+    final existing = _inflight[cacheKey];
     if (existing != null) return existing;
 
     final future = () async {
-      if (kIsWeb || !Platform.isAndroid) {
-        _cache[resolvedUrl] = null;
+      if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) {
+        _cache[cacheKey] = null;
         return null;
       }
       try {
         final raw = await _channel.invokeMapMethod<String, dynamic>(
           'getVideoThumbnail',
           {
-            'url': resolvedUrl,
+            if (hasFile) 'filePath': filePath else 'url': resolvedUrl,
             'headers': <String, String>{
               if (token != null && token.isNotEmpty)
                 'Authorization': 'Bearer $token',
@@ -65,24 +71,29 @@ class _VideoThumbCache {
             path: path,
             duration: Duration(milliseconds: durationMs),
           );
-          _cache[resolvedUrl] = info;
+          _cache[cacheKey] = info;
           return info;
         }
       } catch (_) {}
-      _cache[resolvedUrl] = null;
+      _cache[cacheKey] = null;
       return null;
     }();
 
-    _inflight[resolvedUrl] = future;
-    future.whenComplete(() => _inflight.remove(resolvedUrl));
+    _inflight[cacheKey] = future;
+    future.whenComplete(() => _inflight.remove(cacheKey));
     return future;
   }
 }
 
-/// Creates a network controller that sends the JWT in the request headers.
-/// (`Range` requests are added by the platform player itself - `Accept-Ranges`
-/// is a *response* header and must not be sent.)
-VideoPlayerController _createAuthedController(BuildContext context, String url) {
+/// Creates a network or local-file controller depending on encryption/cache.
+VideoPlayerController _createAuthedController(
+  BuildContext context,
+  String url, {
+  File? localFile,
+}) {
+  if (!kIsWeb && localFile != null) {
+    return VideoPlayerController.file(localFile);
+  }
   final token = Provider.of<AuthProvider>(context, listen: false).accessToken;
   return VideoPlayerController.networkUrl(
     Uri.parse(resolveFileUrl(url)),
@@ -166,6 +177,7 @@ class _TapIcon extends StatelessWidget {
 ///  - Error state with retry
 class VideoMessageBubble extends StatefulWidget {
   final String videoUrl;
+  final MessageResponse? message;
   final bool isMe;
   final double width;
   final double height;
@@ -173,6 +185,7 @@ class VideoMessageBubble extends StatefulWidget {
   const VideoMessageBubble({
     super.key,
     required this.videoUrl,
+    this.message,
     required this.isMe,
     this.width = 250,
     this.height = 170,
@@ -188,6 +201,10 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
   static _VideoMessageBubbleState? _playing;
 
   VideoPlayerController? _controller;
+  File? _decryptedFile;
+  String? _webBlobUrl;
+  String? _errorMessage;
+  int _startEpoch = 0;
   bool _initializing = false;
   bool _failed = false;
   bool _isPlaying = false;
@@ -209,6 +226,27 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
   }
 
   void _loadThumbnail() {
+    final msg = widget.message;
+    if (msg != null && msg.isEncrypted) {
+      final desc = msg.encryptedMediaDescriptor;
+      if (desc == null || kIsWeb) return;
+      final auth = Provider.of<AuthProvider>(context, listen: false);
+      final userId = auth.currentUserId?.trim() ?? '';
+      if (userId.isEmpty) return;
+      EncryptedMediaService.instance
+          .getCachedDecryptedFile(userId: userId, descriptor: desc)
+          .then((cached) {
+            if (!mounted || cached == null) return;
+            _decryptedFile = cached;
+            _VideoThumbCache.fetch('', filePath: cached.path).then((info) {
+              if (mounted && info != null) {
+                setState(() => _thumb = info);
+              }
+            });
+          });
+      return;
+    }
+
     final resolved = resolveFileUrl(widget.videoUrl);
     final cached = _VideoThumbCache.getSync(resolved);
     if (cached != null) {
@@ -228,8 +266,12 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
     super.didUpdateWidget(oldWidget);
     // The bubble was reused for another message: drop the old player.
     // (No setState needed - a rebuild follows.)
-    if (oldWidget.videoUrl != widget.videoUrl) {
+    if (oldWidget.videoUrl != widget.videoUrl ||
+        oldWidget.message?.id != widget.message?.id ||
+        oldWidget.message?.decryptedContent !=
+            widget.message?.decryptedContent) {
       _release(clearError: true);
+      _decryptedFile = null;
       _thumb = null;
       _loadThumbnail();
     }
@@ -265,15 +307,21 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
 
   /// Drops the player and resets the state fields. Does NOT call setState.
   void _release({bool clearError = false}) {
+    _startEpoch++;
     if (_playing == this) _playing = null;
     _disposeController();
+    revokeMediaBlobUrl(_webBlobUrl);
+    _webBlobUrl = null;
     _initializing = false;
     _isPlaying = false;
     _buffering = false;
     _scrubFraction = null;
     _position = Duration.zero;
     _duration = Duration.zero;
-    if (clearError) _failed = false;
+    if (clearError) {
+      _failed = false;
+      _errorMessage = null;
+    }
   }
 
   void _onTick() {
@@ -303,7 +351,7 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
 
   // ── Actions ────────────────────────────────────────────────────────────────
 
-  /// Loads and starts the video.
+  /// Loads, decrypts (if E2EE), and starts the video.
   Future<void> _start() async {
     if (_initializing || _hasPlayer) return;
 
@@ -311,20 +359,101 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
     final other = _playing;
     if (other != null && other != this) other._stop();
 
-    final VideoPlayerController controller;
-    try {
-      controller = _createAuthedController(context, widget.videoUrl);
-    } catch (_) {
-      // e.g. malformed URL
-      setState(() => _failed = true);
-      return;
-    }
-
+    final epoch = ++_startEpoch;
     final speed = _playbackSpeed;
     setState(() {
       _initializing = true;
       _failed = false;
+      _errorMessage = null;
     });
+
+    final msg = widget.message;
+    String playbackUrl = widget.videoUrl;
+    File? localVideoFile;
+
+    if (msg != null && msg.isEncrypted) {
+      final desc = msg.encryptedMediaDescriptor;
+      if (desc == null) {
+        if (mounted && epoch == _startEpoch) {
+          setState(() {
+            _initializing = false;
+            _failed = true;
+            _errorMessage = 'Awaiting key';
+          });
+        }
+        return;
+      }
+
+      final auth = Provider.of<AuthProvider>(context, listen: false);
+      try {
+        if (kIsWeb) {
+          final bytes = await EncryptedMediaService.instance
+              .resolveDecryptedBytesForWeb(auth, desc);
+          if (!mounted || epoch != _startEpoch) return;
+          if (bytes == null) {
+            throw StateError('Failed to download encrypted video');
+          }
+          revokeMediaBlobUrl(_webBlobUrl);
+          final blobUrl = createMediaBlobUrl(bytes, desc.mimeType);
+          if (blobUrl == null) {
+            throw StateError('Unable to create Web playback URL');
+          }
+          _webBlobUrl = blobUrl;
+          playbackUrl = blobUrl;
+        } else {
+          final resolved = await EncryptedMediaService.instance
+              .resolveDecryptedFile(auth, desc);
+          if (!mounted || epoch != _startEpoch) return;
+          if (resolved == null) {
+            throw StateError('Failed to download encrypted video');
+          }
+          _decryptedFile = resolved;
+          localVideoFile = resolved;
+          unawaited(
+            _VideoThumbCache.fetch('', filePath: resolved.path).then((info) {
+              if (mounted && info != null) setState(() => _thumb = info);
+            }),
+          );
+        }
+      } on MediaIntegrityException catch (e) {
+        if (mounted && epoch == _startEpoch) {
+          setState(() {
+            _initializing = false;
+            _failed = true;
+            _errorMessage = e.message;
+          });
+        }
+        return;
+      } catch (_) {
+        if (mounted && epoch == _startEpoch) {
+          setState(() {
+            _initializing = false;
+            _failed = true;
+            _errorMessage = 'Tap to retry';
+          });
+        }
+        return;
+      }
+    }
+
+    final VideoPlayerController controller;
+    try {
+      controller = _createAuthedController(
+        context,
+        playbackUrl,
+        localFile: localVideoFile,
+      );
+    } catch (_) {
+      // e.g. malformed URL
+      if (mounted && epoch == _startEpoch) {
+        setState(() {
+          _initializing = false;
+          _failed = true;
+        });
+      }
+      return;
+    }
+
     _controller = controller;
     controller.addListener(_onTick);
 
@@ -416,7 +545,8 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
     AnimatedDialog.show(
       context: context,
       builder: (_) => FullScreenVideoViewer(
-        videoUrl: widget.videoUrl,
+        videoUrl: _webBlobUrl ?? widget.videoUrl,
+        localFile: _decryptedFile,
         // Share the already loaded controller - no second download, and the
         // inline bubble continues exactly where fullscreen leaves off.
         controller: controller,
@@ -524,6 +654,14 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (widget.message?.isEncrypted == true) ...[
+                    const Icon(
+                      Icons.lock_outline_rounded,
+                      color: Colors.white70,
+                      size: 12,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   const Icon(
                     Icons.videocam_rounded,
                     color: Colors.white,
@@ -566,9 +704,10 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
                 ),
                 if (_failed) ...[
                   const SizedBox(height: 6),
-                  const Text(
-                    'Tap to retry',
-                    style: TextStyle(
+                  Text(
+                    _errorMessage ?? 'Tap to retry',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
                       color: Colors.redAccent,
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -793,6 +932,7 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
 /// from [videoUrl].
 class FullScreenVideoViewer extends StatefulWidget {
   final String videoUrl;
+  final File? localFile;
   final VideoPlayerController? controller;
   final Duration initialPosition; // only used when the viewer owns the player
   final double initialSpeed; // only used when the viewer owns the player
@@ -801,6 +941,7 @@ class FullScreenVideoViewer extends StatefulWidget {
   const FullScreenVideoViewer({
     super.key,
     required this.videoUrl,
+    this.localFile,
     this.controller,
     this.initialPosition = Duration.zero,
     this.initialSpeed = 1.0,
@@ -862,7 +1003,11 @@ class _FullScreenVideoViewerState extends State<FullScreenVideoViewer> {
 
     final VideoPlayerController controller;
     try {
-      controller = _createAuthedController(context, widget.videoUrl);
+      controller = _createAuthedController(
+        context,
+        widget.videoUrl,
+        localFile: widget.localFile,
+      );
     } catch (_) {
       if (mounted) {
         setState(() {

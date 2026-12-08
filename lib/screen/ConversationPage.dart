@@ -16,6 +16,7 @@ import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import '../service/ChatAppearanceService.dart';
 import '../service/DeviceLocationService.dart';
+import '../service/web_file_picker.dart';
 import '../util/ConversationBackgroundTemplates.dart';
 import 'message/ConversationBody.dart';
 import 'message/ConversationHeader.dart';
@@ -266,47 +267,109 @@ class _ConversationPageState extends State<ConversationPage>
     required MessageType type,
   }) async {
     final file = type == MessageType.IMAGE
-        ? await _picker.pickImage(source: source, imageQuality: 80)
+        ? await _picker.pickImage(source: source)
         : await _picker.pickVideo(source: source);
     if (file == null) return;
 
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(type == MessageType.IMAGE ? 'Uploading image…' : 'Uploading video…')),
+      SnackBar(
+        content: Text(
+          type == MessageType.IMAGE
+              ? 'Encrypting & uploading image…'
+              : 'Compressing, encrypting & uploading video…',
+        ),
+      ),
     );
 
+    final provider = context.read<ConversationProvider>();
+    final auth = context.read<AuthProvider>();
     bool success;
-    if (type == MessageType.IMAGE || kIsWeb) {
+    if (kIsWeb) {
       final bytes = await file.readAsBytes();
-      success = await context.read<ConversationProvider>().uploadAndSendMessage(
-            context.read<AuthProvider>(),
-            widget.conversationId,
-            bytes,
-            file.name,
-            overrideType: type,
-          );
+      success = await provider.uploadAndSendEncryptedMediaBytes(
+        auth,
+        widget.conversationId,
+        bytes,
+        file.name,
+        mediaType: type,
+      );
     } else {
-      success = await context.read<ConversationProvider>().uploadResumableMedia(
-            context.read<AuthProvider>(),
-            widget.conversationId,
-            File(file.path),
-            overrideType: type,
-          );
+      success = await provider.uploadAndSendEncryptedMedia(
+        auth,
+        widget.conversationId,
+        File(file.path),
+        mediaType: type,
+      );
     }
 
     if (!mounted || success) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Failed to upload ${type == MessageType.IMAGE ? 'image' : 'video'}.')),
+      SnackBar(
+        content: Text(
+          'Failed to upload ${type == MessageType.IMAGE ? 'image' : 'video'}.',
+        ),
+      ),
     );
   }
 
   // ── File attachment helper ────────────────────────────────────────────────
   Future<void> _pickAndSendFile() async {
-    if (kIsWeb || !Platform.isAndroid) {
+    if (kIsWeb) {
+      try {
+        final picked = await pickWebFile();
+        if (picked == null || !mounted) return;
+        if (picked.bytes.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Selected file is empty.'),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+          return;
+        }
+
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text('Uploading ${picked.name}…')));
+
+        final success = await context
+            .read<ConversationProvider>()
+            .uploadAndSendMessage(
+              context.read<AuthProvider>(),
+              widget.conversationId,
+              picked.bytes,
+              picked.name,
+              overrideType: MessageType.FILE,
+            );
+
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        if (!success) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to upload ${picked.name}.'),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+        }
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not pick file.'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!Platform.isAndroid) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('File picking is currently supported on Android devices.'),
+          content: Text('File picking is currently supported on Android and Web/PWA.'),
         ),
       );
       return;
@@ -355,7 +418,7 @@ class _ConversationPageState extends State<ConversationPage>
   }
 
   // ── Location helpers ──────────────────────────────────────────────────────
-  Future<void> _sendCurrentLocation() async {
+  Future<void> _sendCurrentLocation({bool allowPrompt = true}) async {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -366,14 +429,28 @@ class _ConversationPageState extends State<ConversationPage>
         ),
       );
 
-    final loc = await DeviceLocationService.requestLocation(
+    final outcome = await DeviceLocationService.requestLocationWithStatus(
       askPermission: true,
     );
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
 
+    final loc = outcome.location;
     if (loc == null || !loc.hasPosition) {
+      if (allowPrompt && outcome.failureReason != null) {
+        final retry = await promptEnableLocationIfNeeded(
+          context,
+          outcome.failureReason!,
+        );
+        if (retry &&
+            mounted &&
+            (kIsWeb ||
+                outcome.failureReason == LocationFailureReason.permissionDenied)) {
+          await _sendCurrentLocation(allowPrompt: false);
+        }
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -436,7 +513,10 @@ class _ConversationPageState extends State<ConversationPage>
     );
   }
 
-  Future<void> _startLiveLocation(Duration duration) async {
+  Future<void> _startLiveLocation(
+    Duration duration, {
+    bool allowPrompt = true,
+  }) async {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -447,13 +527,27 @@ class _ConversationPageState extends State<ConversationPage>
         ),
       );
 
-    final loc = await DeviceLocationService.requestLocation(
+    final outcome = await DeviceLocationService.requestLocationWithStatus(
       askPermission: true,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
 
+    final loc = outcome.location;
     if (loc == null || !loc.hasPosition) {
+      if (allowPrompt && outcome.failureReason != null) {
+        final retry = await promptEnableLocationIfNeeded(
+          context,
+          outcome.failureReason!,
+        );
+        if (retry &&
+            mounted &&
+            (kIsWeb ||
+                outcome.failureReason == LocationFailureReason.permissionDenied)) {
+          await _startLiveLocation(duration, allowPrompt: false);
+        }
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(

@@ -160,7 +160,11 @@ class _ConversationBodyState extends State<ConversationBody> {
         return VoiceMessageBubble(audioUrl: message.mediaUrl, isMe: isMe);
 
       case MessageType.VIDEO:
-        return VideoMessageBubble(videoUrl: message.mediaUrl, isMe: isMe);
+        return VideoMessageBubble(
+          videoUrl: message.mediaUrl,
+          message: message,
+          isMe: isMe,
+        );
 
       case MessageType.FILE:
         return FileMessageBubble(message: message, isMe: isMe);

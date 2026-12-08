@@ -41,21 +41,22 @@ class MessageOptionsSheet {
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
-              // Copy message option
-              ListTile(
-                leading: const Icon(Icons.copy_rounded, color: Colors.pinkAccent),
-                title: const Text("Copy Text"),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  Clipboard.setData(ClipboardData(text: message.displayContent));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text("Copied to clipboard"),
-                      duration: Duration(seconds: 1),
-                    ),
-                  );
-                },
-              ),
+              // Copy message option (disabled for media to avoid leaking encrypted keys)
+              if (isText)
+                ListTile(
+                  leading: const Icon(Icons.copy_rounded, color: Colors.pinkAccent),
+                  title: const Text("Copy Text"),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Clipboard.setData(ClipboardData(text: message.displayContent));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text("Copied to clipboard"),
+                        duration: Duration(seconds: 1),
+                      ),
+                    );
+                  },
+                ),
               // Edit option (Only for sender and text messages)
               if (isMe && isText)
                 ListTile(

@@ -11,6 +11,7 @@ import '../provider/AuthProvider.dart';
 import '../provider/ConversationProvider.dart';
 import '../service/CallKitService.dart';
 import '../service/CallOverlayController.dart';
+import '../service/CallRingtoneService.dart';
 import '../provider/LanguageProvider.dart';
 import '../service/CallRegistry.dart';
 import '../service/E2eeService.dart';
@@ -18,6 +19,7 @@ import '../service/NotificationService.dart';
 import '../service/PresenceService.dart';
 import '../service/StompService.dart';
 import '../service/pwa_install_service.dart';
+import '../service/web_notification.dart' as web_notif;
 import '../util/PwaInstallHelper.dart';
 import '../util/AppBarStyle.dart';
 import 'ChatRequestScreen.dart';
@@ -49,6 +51,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _notificationsEnabled = true;
   bool _pwaBannerDismissed = false;
   StreamSubscription<RemoteMessage>? _fcmOpenedSub;
+  StreamSubscription<web_notif.WebCallNotificationEvent>? _webCallNotifSub;
   AuthProvider? _authProvider;
   ConversationProvider? _conversationProvider;
 
@@ -146,6 +149,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final callAdapter = createAdapter();
       callAdapter.setOnCallDismissed(conversationProvider.markCallEnded);
       callAdapter.initialize(conversationProvider.callSignaling);
+      if (kIsWeb) {
+        _webCallNotifSub?.cancel();
+        _webCallNotifSub =
+            web_notif.onWebCallNotificationAction.listen((event) {
+          if (!mounted) return;
+          final payload = _deepNormalizeMap(event.payload);
+          final sid = (payload['callSessionId'] ??
+                  payload['callId'] ??
+                  payload['conversationId'])
+              ?.toString() ??
+              '';
+          if (event.action == 'decline') {
+            unawaited(CallRingtoneService.stop());
+            if (sid.isNotEmpty) {
+              CallRegistry().markRejected(sid);
+              CallKitService.onCallDismissedStream.add(sid);
+              unawaited(() async {
+                final ok = await CallKitService.postCallAction('reject', sid);
+                if (!ok) {
+                  conversationProvider.callSignaling.rejectCall(payload);
+                }
+              }());
+            } else {
+              conversationProvider.callSignaling.rejectCall(payload);
+            }
+          } else {
+            // 'accept' or 'open': bring up IncomingCallScreen cleanly so
+            // iOS Safari/PWA always obtains mic permission under user gesture.
+            if (!CallOverlayController.isShowing) {
+              conversationProvider.callSignaling.emitIncomingOfferFromPush(
+                payload,
+                bypassRegistryGate: true,
+              );
+            }
+          }
+        });
+      }
+
       if (!kIsWeb) {
         CallKitService.checkActiveCallsOnLaunch(
           conversationProvider.callSignaling,
@@ -391,7 +432,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final appInForeground = WidgetsBinding.instance.lifecycleState ==
                   AppLifecycleState.resumed &&
               (navigatorKey.currentState?.mounted ?? false);
-          if (!appInForeground) {
+          if (!appInForeground || kIsWeb) {
             createAdapter().showIncomingCall(offerWithDetails);
           }
 
@@ -438,7 +479,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final appInForeground = WidgetsBinding.instance.lifecycleState ==
                   AppLifecycleState.resumed &&
               (navigatorKey.currentState?.mounted ?? false);
-          if (!appInForeground) {
+          if (!appInForeground || kIsWeb) {
             createAdapter().showIncomingCall(offerWithDetails);
           }
 
@@ -492,6 +533,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _fcmOpenedSub?.cancel();
+    _webCallNotifSub?.cancel();
     super.dispose();
   }
 

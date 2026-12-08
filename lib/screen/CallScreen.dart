@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' show FontFeature;
 
 import 'package:floating/floating.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -173,6 +175,7 @@ class _CallScreenState extends State<CallScreen> {
   // ── Minimize / System PiP / Expand ───────────────────────────────────────
 
   Future<void> _setupAutoPip() async {
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       final available = await _floating.isPipAvailable;
       if (available && !_leaving && mounted) {
@@ -184,6 +187,7 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   Future<void> _enterSystemPip() async {
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       final available = await _floating.isPipAvailable;
       if (available && !_leaving && mounted) {
@@ -350,10 +354,12 @@ class _CallScreenState extends State<CallScreen> {
       await _onRemoteStreamReady(sig.latestRemoteStream!);
     }
 
-    try {
-      await Helper.setSpeakerphoneOn(true);
-    } catch (e) {
-      debugPrint('[CallScreen] setSpeakerphoneOn error: $e');
+    if (!kIsWeb) {
+      try {
+        await Helper.setSpeakerphoneOn(true);
+      } catch (e) {
+        debugPrint('[CallScreen] setSpeakerphoneOn error: $e');
+      }
     }
     if (!mounted) return;
 
@@ -862,6 +868,17 @@ class _CallScreenState extends State<CallScreen> {
             ),
           ),
         ),
+        // Keep an attached DOM <video> renderer on Web/iOS PWA during audio-only
+        // calls so WebKit plays remote audio tracks reliably.
+        if (kIsWeb && _remoteRenderer.srcObject != null)
+          Positioned(
+            width: 1,
+            height: 1,
+            child: Opacity(
+              opacity: 0.01,
+              child: RTCVideoView(_remoteRenderer),
+            ),
+          ),
       ],
     );
   }

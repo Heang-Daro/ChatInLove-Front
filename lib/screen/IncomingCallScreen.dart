@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -125,6 +126,11 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
   void _accept() {
     if (_handled) return;
     _handled = true;
+    // Capture WebRTC microphone/camera synchronously inside user gesture before
+    // any await or route transition so iOS Safari PWA allows getUserMedia.
+    if (kIsWeb) {
+      widget.signalingService.prewarmLocalMediaForAnswer(video: _isVideo);
+    }
     HapticFeedback.mediumImpact();
     CallRingtoneService.stop();
 

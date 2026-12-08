@@ -1,5 +1,6 @@
 import '../emun/MessageType.dart';
 import '../../api/api.dart';
+import '../../service/EncryptedMediaService.dart';
 import '../../service/ProfileShareService.dart';
 import '../../util/DateTimeHelper.dart';
 
@@ -130,8 +131,18 @@ class MessageResponse {
     this.metadata,
   });
 
+  EncryptedMediaDescriptor? get encryptedMediaDescriptor {
+    if (!isEncrypted ||
+        (type != MessageType.IMAGE && type != MessageType.VIDEO)) {
+      return null;
+    }
+    return EncryptedMediaDescriptor.tryParse(decryptedContent);
+  }
+
   String get displayContent {
     if (!isEncrypted) return content;
+    if (type == MessageType.IMAGE) return '📷 Encrypted photo';
+    if (type == MessageType.VIDEO) return '🎥 Encrypted video';
     final plain = decryptedContent;
     if (plain != null) return plain;
     return '🔒 Encrypted message';
@@ -236,7 +247,15 @@ class MessageResponse {
 
   /// Absolute URL of the media, always rebuilt from the currently configured
   /// server address so changing the network/domain keeps old media working.
-  String get mediaUrl => resolveFileUrl(content);
+  String get mediaUrl {
+    if (isEncrypted &&
+        (type == MessageType.IMAGE || type == MessageType.VIDEO)) {
+      final desc = encryptedMediaDescriptor;
+      if (desc != null) return resolveFileUrl(desc.mediaUrl);
+      return '';
+    }
+    return resolveFileUrl(content);
+  }
 
   factory MessageResponse.fromJson(Map<String, dynamic> json) {
     // Safely parse String type into MessageType enum

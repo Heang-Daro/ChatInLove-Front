@@ -128,7 +128,12 @@ class CallSignalingService {
 
   // Bounded reconnection timer
   async.Timer? _reconnectTimer;
+  async.Timer? _iceRestartDelayTimer;
   static const Duration _maxReconnectDuration = Duration(seconds: 15);
+
+  // Pre-warmed local stream captured synchronously inside user gesture on Web/iOS PWA.
+  async.Future<MediaStream?>? _prewarmFuture;
+  MediaStream? _prewarmedStream;
 
   // Tells the server this side is still alive while a call is up (CALL_HEARTBEAT).
   async.Timer? _heartbeatTimer;
@@ -298,6 +303,36 @@ class CallSignalingService {
     if (result.isNewScreenNeeded) {
       if (!onIncomingCall.isClosed) onIncomingCall.add(result.entry.mergedPayload);
     }
+  }
+
+  /// Surfaces a push-delivered incoming offer to the ringing UI (never auto-answering).
+  void emitIncomingOfferFromPush(
+    Map<String, dynamic> msg, {
+    bool bypassRegistryGate = false,
+  }) {
+    if (bypassRegistryGate) {
+      if (!onIncomingCall.isClosed) onIncomingCall.add(msg);
+      return;
+    }
+    _emitIncomingCall(msg);
+  }
+
+  /// Begins capturing microphone/camera inside the user's Accept tap gesture
+  /// so iOS Safari / WebKit PWA does not reject `getUserMedia` after async
+  /// Navigator / STOMP hops.
+  void prewarmLocalMediaForAnswer({bool video = false}) {
+    if (!kIsWeb) return;
+    if (_prewarmFuture != null) return;
+    _prewarmFuture = () async {
+      try {
+        final s = await _getUserMedia(video: video);
+        _prewarmedStream = s;
+        return s;
+      } catch (e) {
+        debugPrint('[WebRTC] Prewarm getUserMedia error: $e');
+        return null;
+      }
+    }();
   }
 
   void _emitCallEnded(SignalType type) {
@@ -669,6 +704,11 @@ class CallSignalingService {
       return;
     }
 
+    final pendingPrewarmFuture = _prewarmFuture;
+    final cachedPrewarmStream = _prewarmedStream;
+    _prewarmFuture = null;
+    _prewarmedStream = null;
+
     final savedCandidates = List<RTCIceCandidate>.from(_pendingCandidates);
     await _teardown();
     _pendingCandidates.addAll(savedCandidates);
@@ -678,15 +718,24 @@ class CallSignalingService {
     _conversationId = offerMsg['conversationId']?.toString();
     _isOffer = false;
     _isBusyOrCalling = true;
+    _isVideoCall = video;
     _setLifecycleState(CallLifecycleState.connecting);
 
-    final stream = await _getUserMedia(video: video);
+    final MediaStream stream = cachedPrewarmStream ??
+        (pendingPrewarmFuture != null ? await pendingPrewarmFuture : null) ??
+        await _getUserMedia(video: video);
     _emitLocalStream(stream);
 
     await _createPeerConnection();
     _localStream!.getTracks().forEach((t) => _pc!.addTrack(t, _localStream!));
 
     Map<String, dynamic>? sdpMap = _extractSdpMap(offerMsg);
+    if (sdpMap == null || sdpMap['sdp'] == null) {
+      final regEntry = CallRegistry().get(sessionId);
+      if (regEntry != null) {
+        sdpMap = _extractSdpMap(regEntry.mergedPayload);
+      }
+    }
 
     if (sdpMap == null || sdpMap['sdp'] == null) {
       // Cold-start FCM notifications omit SDP due to the 4KB FCM payload cap;
@@ -695,7 +744,7 @@ class CallSignalingService {
       _pendingOfferSdpCompleter = completer;
       try {
         final arrived = await completer.future
-            .timeout(const Duration(seconds: 6));
+            .timeout(const Duration(seconds: 10));
         sdpMap = _extractSdpMap(arrived);
       } catch (_) {
         sdpMap = null;
@@ -894,6 +943,8 @@ class CallSignalingService {
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _reconnectTimer?.cancel();
         _reconnectTimer = null;
+        _iceRestartDelayTimer?.cancel();
+        _iceRestartDelayTimer = null;
         _setLifecycleState(CallLifecycleState.connected);
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
         _handleTemporaryDisconnection();
@@ -908,9 +959,16 @@ class CallSignalingService {
   void _handleTemporaryDisconnection() {
     _setLifecycleState(CallLifecycleState.reconnecting);
     _reconnectTimer?.cancel();
+    _iceRestartDelayTimer?.cancel();
 
-    // Trigger ICE restart attempt
-    _attemptIceRestart();
+    // Give iOS WebKit / Safari a brief 2.5s window to settle audio route
+    // changes (ringtone playback -> PlayAndRecord mic) before sending an ICE
+    // restart renegotiation offer.
+    _iceRestartDelayTimer = async.Timer(const Duration(milliseconds: 2500), () {
+      if (_lifecycleState == CallLifecycleState.reconnecting && _pc != null) {
+        _attemptIceRestart();
+      }
+    });
 
     // Set bounded 15-second timeout
     _reconnectTimer = async.Timer(_maxReconnectDuration, () {
@@ -1116,26 +1174,50 @@ class CallSignalingService {
   }
 
   Future<MediaStream> _getUserMedia({required bool video}) async {
-    final constraints = {
-      'audio': {
-        'echoCancellation': true,
-        'noiseSuppression': true,
-        'autoGainControl': true,
-      },
-      'video': video
-          ? {
-        'facingMode': 'user',
-        'width': {'ideal': 1280},
-        'height': {'ideal': 720},
-      }
-          : false,
+    final audioConstraints = {
+      'echoCancellation': true,
+      'noiseSuppression': true,
+      'autoGainControl': true,
     };
-    return await navigator.mediaDevices.getUserMedia(constraints);
+    if (video) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          'audio': audioConstraints,
+          'video': {
+            'facingMode': 'user',
+            'width': {'ideal': 1280},
+            'height': {'ideal': 720},
+          },
+        });
+      } catch (e) {
+        debugPrint(
+          '[WebRTC] Camera getUserMedia failed ($e); falling back to audio.',
+        );
+      }
+    }
+
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        'audio': audioConstraints,
+        'video': false,
+      });
+    } catch (e) {
+      if (kIsWeb) {
+        // Fallback for iOS Safari WebKit constraints rejection.
+        return await navigator.mediaDevices.getUserMedia({
+          'audio': true,
+          'video': false,
+        });
+      }
+      rethrow;
+    }
   }
 
   Future<void> _teardown() async {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _iceRestartDelayTimer?.cancel();
+    _iceRestartDelayTimer = null;
     _stopHeartbeat();
     _makingOffer = false;
     _pendingCandidates.clear();

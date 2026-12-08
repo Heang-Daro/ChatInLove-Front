@@ -81,14 +81,20 @@ class ResumableUploadManager {
     required MessageType messageType,
     required String accessToken,
     String? customMimeType,
+    String? overrideFileName,
+    String? precomputedSha256,
+    bool isEncrypted = false,
     Function(double progress)? onProgress,
   }) async {
     final totalSize = await file.length();
-    final fileName = file.uri.pathSegments.last;
-    final mimeType = customMimeType ?? _detectMimeType(fileName, messageType);
+    final fileName = overrideFileName ?? file.uri.pathSegments.last;
+    final mimeType = customMimeType ??
+        (isEncrypted
+            ? 'application/octet-stream'
+            : _detectMimeType(fileName, messageType));
 
     final prefs = await SharedPreferences.getInstance();
-    final storageKey = '$_storagePrefix${file.path.hashCode}';
+    final storageKey = '$_storagePrefix${file.path.hashCode}_${isEncrypted ? 1 : 0}';
 
     String? uploadId;
     int currentOffset = 0;
@@ -113,12 +119,13 @@ class ResumableUploadManager {
 
     // Initialize new session if not resumed
     if (uploadId == null) {
-      final sha256Hash = await computeSha256(file);
+      final sha256Hash = precomputedSha256 ?? await computeSha256(file);
       final initResult = await _initSession(
         fileName: fileName,
         mimeType: mimeType,
         totalSize: totalSize,
         fileHash: sha256Hash,
+        isEncrypted: isEncrypted,
         accessToken: accessToken,
       );
       if (initResult == null) {
@@ -184,6 +191,7 @@ class ResumableUploadManager {
     required String mimeType,
     required int totalSize,
     required String fileHash,
+    bool isEncrypted = false,
     required String accessToken,
   }) async {
     try {
@@ -198,6 +206,7 @@ class ResumableUploadManager {
           'mimeType': mimeType,
           'totalSize': totalSize,
           'fileHash': fileHash,
+          if (isEncrypted) 'isEncrypted': true,
         },
       );
       if (response.statusCode == 201 && response.data != null) {

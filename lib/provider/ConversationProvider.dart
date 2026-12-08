@@ -28,8 +28,10 @@ import '../service/CallOverlayController.dart';
 import '../service/CallRegistry.dart';
 import '../service/CallSignalingService.dart';
 import '../service/E2eeService.dart';
+import '../service/EncryptedMediaService.dart';
 import '../service/IceServersProvider.dart';
 import '../service/LiveLocationBackgroundService.dart';
+import '../service/MediaCompressionService.dart';
 import '../service/PresenceService.dart';
 import '../service/StompService.dart';
 import '../service/ResumableUploadManager.dart';
@@ -46,6 +48,7 @@ class _PendingOutgoingPayload {
   final String? fileName;
   final File? file;
   final MessageType? overrideType;
+  String? decryptedContentOverride;
   MessageResponse snapshot;
 
   _PendingOutgoingPayload({
@@ -415,6 +418,11 @@ class ConversationProvider extends ChangeNotifier {
   // 0. WebSocket Initialization & Realtime hooks
   // ---------------------------------------------------------------------------
 
+  bool _isE2eeDecryptableType(MessageType type) =>
+      type == MessageType.TEXT ||
+      type == MessageType.IMAGE ||
+      type == MessageType.VIDEO;
+
   Future<void> _decryptConversationLastMessages(
     AuthProvider authProvider,
   ) async {
@@ -450,7 +458,7 @@ class ConversationProvider extends ChangeNotifier {
           );
           anyUpdated = true;
         }
-      } else if (last.type == MessageType.TEXT) {
+      } else if (_isE2eeDecryptableType(last.type)) {
         anyFailed = true;
       }
     }
@@ -501,7 +509,7 @@ class ConversationProvider extends ChangeNotifier {
           _currentMessages[idx] = decrypted;
           anyUpdated = true;
         }
-      } else if (msg.type == MessageType.TEXT) {
+      } else if (_isE2eeDecryptableType(msg.type)) {
         anyFailed = true;
       }
     }
@@ -540,7 +548,7 @@ class ConversationProvider extends ChangeNotifier {
       return;
     }
     if (decrypted.decryptedContent == null) {
-      if (msg.type == MessageType.TEXT) {
+      if (_isE2eeDecryptableType(msg.type)) {
         unawaited(_requestE2eeKeySyncIfAllowed(authProvider));
       }
       return;
@@ -676,7 +684,7 @@ class ConversationProvider extends ChangeNotifier {
         final last = conv.lastMessage;
         if (last == null ||
             !last.isEncrypted ||
-            last.type != MessageType.TEXT ||
+            !_isE2eeDecryptableType(last.type) ||
             last.decryptedContent != null) {
           continue;
         }
@@ -713,7 +721,7 @@ class ConversationProvider extends ChangeNotifier {
             break;
           }
           if (!msg.isEncrypted ||
-              msg.type != MessageType.TEXT ||
+              !_isE2eeDecryptableType(msg.type) ||
               msg.decryptedContent != null) {
             continue;
           }
@@ -1689,6 +1697,16 @@ class ConversationProvider extends ChangeNotifier {
     if (pending == null) return false;
 
     if (pending.file != null) {
+      final mediaType = pending.overrideType ?? pending.type;
+      if (mediaType == MessageType.IMAGE || mediaType == MessageType.VIDEO) {
+        return await uploadAndSendEncryptedMedia(
+          authProvider,
+          pending.conversationId,
+          pending.file!,
+          mediaType: mediaType,
+          existingTempId: messageId,
+        );
+      }
       return await uploadResumableMedia(
         authProvider,
         pending.conversationId,
@@ -1699,6 +1717,17 @@ class ConversationProvider extends ChangeNotifier {
     }
 
     if (pending.bytes != null && pending.fileName != null) {
+      final mediaType = pending.overrideType ?? pending.type;
+      if (mediaType == MessageType.IMAGE || mediaType == MessageType.VIDEO) {
+        return await uploadAndSendEncryptedMediaBytes(
+          authProvider,
+          pending.conversationId,
+          Uint8List.fromList(pending.bytes!),
+          pending.fileName!,
+          mediaType: mediaType,
+          existingTempId: messageId,
+        );
+      }
       return await uploadAndSendMessage(
         authProvider,
         pending.conversationId,
@@ -1725,6 +1754,7 @@ class ConversationProvider extends ChangeNotifier {
     MessageType type = MessageType.TEXT,
     String? existingTempId,
     String? callbackData,
+    bool forceE2eeEncrypt = false,
   }) async {
     _errorMessage = null;
     _authProviderRef = authProvider;
@@ -1747,7 +1777,8 @@ class ConversationProvider extends ChangeNotifier {
       };
 
       EncryptedMessagePayload? encryptedPayload;
-      if (type == MessageType.TEXT && callbackData == null) {
+      if ((type == MessageType.TEXT && callbackData == null) ||
+          forceE2eeEncrypt) {
         final conv = _conversations
             .where((c) => c.id == conversationId)
             .firstOrNull;
@@ -1766,6 +1797,7 @@ class ConversationProvider extends ChangeNotifier {
                 encryptedPayload.encryptionAlgorithm;
             bodyPayload["senderKeyVersion"] = encryptedPayload.senderKeyVersion;
             bodyPayload["encryptionIv"] = encryptedPayload.encryptionIv;
+            _pendingPayloads[tempId]?.decryptedContentOverride = content;
           }
         }
       }
@@ -1852,6 +1884,230 @@ class ConversationProvider extends ChangeNotifier {
     return false;
   }
 
+  /// "Compress-then-Encrypt" E2EE sender flow for images & videos (mobile/desktop):
+  /// 1) Compress & strip EXIF/GPS metadata
+  /// 2) Stream-encrypt chunks with fresh 256-bit AES-GCM key + 12-byte IV
+  /// 3) Compute single-pass SHA-256 checksum over encrypted blob
+  /// 4) Upload opaque `.bin` blob via resumable chunks
+  /// 5) Pre-cache sender copy & send descriptor inside E2EE message envelope.
+  Future<bool> uploadAndSendEncryptedMedia(
+    AuthProvider authProvider,
+    String conversationId,
+    File file, {
+    required MessageType mediaType,
+    Function(double progress)? onProgress,
+    String? existingTempId,
+  }) async {
+    final conv = _conversations.where((c) => c.id == conversationId).firstOrNull;
+    final hasBotMember = conv != null && conv.members.any((m) => m.isBot);
+    if (hasBotMember) {
+      if (mediaType == MessageType.IMAGE) {
+        final compressed =
+            await MediaCompressionService.instance.compressAndStripImageFile(file);
+        try {
+          final bytes = await (compressed.file ?? file).readAsBytes();
+          return await uploadAndSendMessage(
+            authProvider,
+            conversationId,
+            bytes,
+            file.path.split(RegExp(r'[/\\]')).last,
+            overrideType: mediaType,
+            existingTempId: existingTempId,
+          );
+        } finally {
+          await compressed.disposeTemp();
+        }
+      }
+      return await uploadResumableMedia(
+        authProvider,
+        conversationId,
+        file,
+        overrideType: mediaType,
+        onProgress: onProgress,
+        existingTempId: existingTempId,
+      );
+    }
+
+    _errorMessage = null;
+    final fileName = file.path.split(RegExp(r'[/\\]')).last;
+    final tempId = _ensureOptimisticMessage(
+      authProvider: authProvider,
+      conversationId: conversationId,
+      content: fileName,
+      type: mediaType,
+      existingTempId: existingTempId,
+      file: file,
+      overrideType: mediaType,
+    );
+
+    final token = authProvider.accessToken;
+    if (token == null || token.isEmpty) {
+      _errorMessage = "Not authenticated.";
+      _markOptimisticFailed(tempId, _errorMessage!);
+      return false;
+    }
+
+    CompressedMediaFile? compressed;
+    EncryptedBlobResult? encryptedBlob;
+    try {
+      compressed = mediaType == MessageType.IMAGE
+          ? await MediaCompressionService.instance.compressAndStripImageFile(file)
+          : await MediaCompressionService.instance.compressAndStripVideoFile(file);
+
+      final plainFile = compressed.file ?? file;
+      encryptedBlob = await EncryptedMediaService.instance.encryptFileToTempBlob(
+        plainFile,
+        mimeType: compressed.mimeType,
+      );
+
+      final opaqueName = 'enc_${const Uuid().v4()}.bin';
+      final encFile = encryptedBlob.encryptedFile!;
+      String? remoteUrl = await ResumableUploadManager().uploadFile(
+        file: encFile,
+        conversationId: conversationId,
+        messageType: mediaType,
+        accessToken: token,
+        overrideFileName: opaqueName,
+        customMimeType: 'application/octet-stream',
+        precomputedSha256: encryptedBlob.sha256Checksum,
+        isEncrypted: true,
+        onProgress: onProgress,
+      );
+
+      // Fallback to multipart endpoint if chunked upload endpoint is unavailable
+      // for small blobs.
+      if (remoteUrl == null && encryptedBlob.encryptedSize <= 10 * 1024 * 1024) {
+        final encBytes = await encFile.readAsBytes();
+        final data = await _uploadFileRaw(
+          authProvider,
+          encBytes,
+          opaqueName,
+          isEncrypted: true,
+          sha256Checksum: encryptedBlob.sha256Checksum,
+        );
+        remoteUrl = (data?['url'] ?? data?['fileUrl'])?.toString().trim();
+      }
+
+      if (remoteUrl == null || remoteUrl.isEmpty) {
+        _errorMessage = "Encrypted media upload failed. Tap to retry.";
+        _markOptimisticFailed(tempId, _errorMessage!);
+        return false;
+      }
+
+      final descriptor = encryptedBlob.buildDescriptor(remoteUrl);
+      final myUserId = authProvider.currentUserId?.trim() ?? '';
+      await EncryptedMediaService.instance.precacheSenderPlainFile(
+        userId: myUserId,
+        compressedPlainFile: plainFile,
+        descriptor: descriptor,
+      );
+
+      return await sendMessage(
+        authProvider,
+        conversationId,
+        descriptor.toJsonString(),
+        type: mediaType,
+        existingTempId: tempId,
+        forceE2eeEncrypt: true,
+      );
+    } catch (e) {
+      debugPrint('[E2EE Media] Sender pipeline error: $e');
+      _errorMessage = "Encrypted media upload failed. Tap to retry.";
+      _markOptimisticFailed(tempId, _errorMessage!);
+      return false;
+    } finally {
+      await encryptedBlob?.disposeTempEncryptedFile();
+      await compressed?.disposeTemp();
+    }
+  }
+
+  /// "Compress-then-Encrypt" E2EE sender flow for Flutter Web / byte uploads.
+  Future<bool> uploadAndSendEncryptedMediaBytes(
+    AuthProvider authProvider,
+    String conversationId,
+    Uint8List bytes,
+    String fileName, {
+    required MessageType mediaType,
+    String? existingTempId,
+  }) async {
+    final conv = _conversations.where((c) => c.id == conversationId).firstOrNull;
+    final hasBotMember = conv != null && conv.members.any((m) => m.isBot);
+    if (hasBotMember) {
+      return await uploadAndSendMessage(
+        authProvider,
+        conversationId,
+        bytes,
+        fileName,
+        overrideType: mediaType,
+        existingTempId: existingTempId,
+      );
+    }
+
+    _errorMessage = null;
+    final tempId = _ensureOptimisticMessage(
+      authProvider: authProvider,
+      conversationId: conversationId,
+      content: fileName,
+      type: mediaType,
+      existingTempId: existingTempId,
+      bytes: bytes,
+      fileName: fileName,
+      overrideType: mediaType,
+    );
+
+    try {
+      Uint8List plainBytes = bytes;
+      String mimeType = mediaType == MessageType.VIDEO ? 'video/mp4' : 'image/jpeg';
+      if (mediaType == MessageType.IMAGE) {
+        final cmp = await MediaCompressionService.instance
+            .compressAndStripImageBytes(bytes, fileName: fileName);
+        if (cmp.bytes != null && cmp.bytes!.isNotEmpty) {
+          plainBytes = cmp.bytes!;
+        }
+        mimeType = cmp.mimeType;
+      }
+
+      final encryptedBlob = await EncryptedMediaService.instance
+          .encryptBytesChunked(plainBytes, mimeType: mimeType);
+
+      final opaqueName = 'enc_${const Uuid().v4()}.bin';
+      final data = await _uploadFileRaw(
+        authProvider,
+        encryptedBlob.encryptedBytes!,
+        opaqueName,
+        isEncrypted: true,
+        sha256Checksum: encryptedBlob.sha256Checksum,
+      );
+      final remoteUrl = (data?['url'] ?? data?['fileUrl'])?.toString().trim();
+      if (remoteUrl == null || remoteUrl.isEmpty) {
+        _errorMessage = "Encrypted media upload failed. Tap to retry.";
+        _markOptimisticFailed(tempId, _errorMessage!);
+        return false;
+      }
+
+      final descriptor = encryptedBlob.buildDescriptor(remoteUrl);
+      EncryptedMediaService.instance.precacheSenderWebBytes(
+        userId: authProvider.currentUserId?.trim() ?? '',
+        plainBytes: plainBytes,
+        descriptor: descriptor,
+      );
+
+      return await sendMessage(
+        authProvider,
+        conversationId,
+        descriptor.toJsonString(),
+        type: mediaType,
+        existingTempId: tempId,
+        forceE2eeEncrypt: true,
+      );
+    } catch (e) {
+      debugPrint('[E2EE Media Web] Sender pipeline error: $e');
+      _errorMessage = "Encrypted media upload failed. Tap to retry.";
+      _markOptimisticFailed(tempId, _errorMessage!);
+      return false;
+    }
+  }
+
   /// Resumable chunked upload with low memory usage and automatic resume.
   Future<bool> uploadResumableMedia(
     AuthProvider authProvider,
@@ -1908,16 +2164,31 @@ class ConversationProvider extends ChangeNotifier {
   Future<Map<String, dynamic>?> _uploadFileRaw(
     AuthProvider authProvider,
     List<int> bytes,
-    String fileName,
-  ) async {
+    String fileName, {
+    bool isEncrypted = false,
+    String? sha256Checksum,
+  }) async {
     try {
       final uri = Uri.parse('$REST_URL/api/files/upload');
       final response = await authProvider
           .authorizedRequest((token) async {
             final request = http.MultipartRequest('POST', uri);
             request.headers['Authorization'] = 'Bearer $token';
+            if (isEncrypted) {
+              request.fields['isEncrypted'] = 'true';
+            }
+            if (sha256Checksum != null && sha256Checksum.isNotEmpty) {
+              request.fields['fileHash'] = sha256Checksum;
+            }
             request.files.add(
-              http.MultipartFile.fromBytes('file', bytes, filename: fileName),
+              http.MultipartFile.fromBytes(
+                'file',
+                bytes,
+                filename: fileName,
+                contentType: isEncrypted
+                    ? MediaType('application', 'octet-stream')
+                    : null,
+              ),
             );
             final streamedResponse = await request.send();
             return await http.Response.fromStream(streamedResponse);
@@ -3188,11 +3459,13 @@ class ConversationProvider extends ChangeNotifier {
               final localMsg = _currentMessages[localMatchIdx];
               final pending = _pendingPayloads[localMsg.id];
               if (pending != null &&
-                  pending.type == MessageType.TEXT &&
+                  _isE2eeDecryptableType(pending.type) &&
                   m.isEncrypted &&
                   m.decryptedContent == null) {
-                E2eeService.instance.rememberPlaintext(myId, m, pending.content);
-                m = m.copyWith(decryptedContent: pending.content);
+                final plainForEcho =
+                    pending.decryptedContentOverride ?? pending.content;
+                E2eeService.instance.rememberPlaintext(myId, m, plainForEcho);
+                m = m.copyWith(decryptedContent: plainForEcho);
               }
               m = m.copyWith(clientKey: localMsg.clientKey ?? localMsg.id);
               _currentMessages[localMatchIdx] = m;
@@ -3414,6 +3687,7 @@ class ConversationProvider extends ChangeNotifier {
     _callSignaling?.dispose();
     _callSignaling = null;
     E2eeService.instance.clearMemoryCaches();
+    EncryptedMediaService.instance.clearMemoryCaches();
     PresenceService().clear();
     CallRegistry().clear();
     if (notify) {

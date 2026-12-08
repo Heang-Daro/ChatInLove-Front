@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:love_in_chat/config/firebase_web_config.dart';
-import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/service/CallRegistry.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
@@ -14,6 +13,11 @@ class WebCallNotificationAdapter implements CallNotificationAdapter {
   CallSignalingService? _signalingService;
   VoidCallback? _onCallDismissed;
   StreamSubscription<RemoteMessage>? _fcmSub;
+  String? _lastCallTag;
+
+  @visibleForTesting
+  set debugSignalingService(CallSignalingService? service) =>
+      _signalingService = service;
 
   @override
   void initialize(CallSignalingService signalingService) {
@@ -47,51 +51,45 @@ class WebCallNotificationAdapter implements CallNotificationAdapter {
   @override
   Future<void> showIncomingCall(Map<String, dynamic> data) async {
     final result = CallRegistry().registerOrMerge(data);
-    if (!result.isNewScreenNeeded) return;
-
     final entry = result.entry;
     final payload = entry.mergedPayload;
     final callerName = entry.callerName;
     final isVideo = entry.isVideo;
     final isGroup = entry.isGroup;
+    final callTag = entry.callSessionId.isNotEmpty
+        ? entry.callSessionId
+        : entry.conversationId;
+    _lastCallTag = callTag;
 
-    final nav = navigatorKey.currentState;
-    final context = nav?.context ?? navigatorKey.currentContext;
-
-    // Show browser web notification
-    web_notif.showWebNotification(
-      isGroup ? 'Incoming Group Call' : 'Incoming Call',
-      '$callerName is calling you (${isVideo ? 'Video' : 'Voice'})...',
+    // Show Service Worker notification (renders Accept/Decline action buttons on
+    // supported browsers, and brings PWA to IncomingCallScreen on iOS Safari).
+    web_notif.showWebCallNotification(
+      title: isGroup
+          ? (payload['groupName']?.toString() ?? 'Incoming Group Call')
+          : callerName,
+      body: isGroup
+          ? '$callerName started a ${isVideo ? 'video' : 'voice'} call'
+          : 'Incoming ${isVideo ? 'video' : 'voice'} call (${isVideo ? 'Video' : 'Voice'})...',
+      tag: callTag,
+      payload: payload,
     );
+
+    if (!result.isNewScreenNeeded) return;
 
     await CallRingtoneService.playRingtone();
 
-    if (isGroup) {
-      CallOverlayController.showGroupCall(
-        context: context,
-        conversationId: entry.conversationId,
-        groupName: payload['groupName']?.toString() ?? 'Group Call',
-        isVideo: isVideo,
-        localUserId: payload['localUserId']?.toString() ?? '',
-        callerUserId: entry.fromUserId,
-        callerUsername: callerName,
-        callSessionId: entry.callSessionId,
-      );
-    } else if (_signalingService != null) {
-      CallOverlayController.showCall(
-        context: context,
-        remoteUserId: entry.fromUserId,
-        remoteName: callerName,
-        conversationId: entry.conversationId,
-        isVideo: isVideo,
-        incomingOffer: payload,
-        signalingService: _signalingService!,
-      );
-    }
+    // Present IncomingCallScreen / IncomingGroupCallScreen cleanly so the user's
+    // Accept tap triggers WebRTC getUserMedia under an active iOS Safari gesture
+    // (never auto-mounting CallScreen & auto-answering without a user tap).
+    _signalingService?.emitIncomingOfferFromPush(
+      payload,
+      bypassRegistryGate: true,
+    );
   }
 
   @override
   Future<void> endAllCalls() async {
+    web_notif.closeWebNotifications(tag: _lastCallTag);
     await CallRingtoneService.stop();
     CallOverlayController.closeCall();
     _onCallDismissed?.call();

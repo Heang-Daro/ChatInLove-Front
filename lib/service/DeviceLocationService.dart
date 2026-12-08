@@ -16,6 +16,22 @@ import '../model/Request/DeviceLocationRequest.dart';
 /// The location is only requested when the user allows it. The service never
 /// throws: when the permission is missing or the position can not be read,
 /// `null` is returned and the app works exactly as before.
+enum LocationFailureReason {
+  serviceDisabled,
+  permissionDenied,
+  permissionDeniedForever,
+  unavailable,
+}
+
+class LocationFetchOutcome {
+  final DeviceLocationRequest? location;
+  final LocationFailureReason? failureReason;
+
+  const LocationFetchOutcome({this.location, this.failureReason});
+
+  bool get isSuccess => location != null && location!.hasPosition;
+}
+
 class DeviceLocationService {
   DeviceLocationService._();
 
@@ -47,17 +63,35 @@ class DeviceLocationService {
   // Location
   // ---------------------------------------------------------------------------
 
-  /// Asks for the permission (the first time) and reads the current position.
-  ///
-  /// Returns `null` when the permission was denied, the location service is
-  /// switched off or the position could not be determined.
-  static Future<DeviceLocationRequest?> requestLocation({
+  static Future<bool> openLocationSettings() async {
+    if (kIsWeb) return false;
+    try {
+      return await Geolocator.openLocationSettings();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> openAppSettings() async {
+    if (kIsWeb) return false;
+    try {
+      return await Geolocator.openAppSettings();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Requests permission & reads current position, returning the exact failure
+  /// reason when location services or permissions are disabled.
+  static Future<LocationFetchOutcome> requestLocationWithStatus({
     bool askPermission = true,
   }) async {
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
         debugPrint('DeviceLocationService: location service is disabled');
-        return null;
+        return const LocationFetchOutcome(
+          failureReason: LocationFailureReason.serviceDisabled,
+        );
       }
 
       var permission = await Geolocator.checkPermission();
@@ -66,10 +100,18 @@ class DeviceLocationService {
         permission = await Geolocator.requestPermission();
       }
 
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
+      if (permission == LocationPermission.deniedForever) {
+        debugPrint('DeviceLocationService: location permission deniedForever');
+        return const LocationFetchOutcome(
+          failureReason: LocationFailureReason.permissionDeniedForever,
+        );
+      }
+
+      if (permission == LocationPermission.denied) {
         debugPrint('DeviceLocationService: location permission denied');
-        return null;
+        return const LocationFetchOutcome(
+          failureReason: LocationFailureReason.permissionDenied,
+        );
       }
 
       final position = await Geolocator.getCurrentPosition(
@@ -82,16 +124,41 @@ class DeviceLocationService {
       // The backend expects latitude in "mapX" and longitude in "mapY".
       final place = await _placemarkOf(position.latitude, position.longitude);
 
-      return DeviceLocationRequest(
-        mapX: position.latitude,
-        mapY: position.longitude,
-        city: place.city,
-        country: place.country,
+      return LocationFetchOutcome(
+        location: DeviceLocationRequest(
+          mapX: position.latitude,
+          mapY: position.longitude,
+          city: place.city,
+          country: place.country,
+        ),
+      );
+    } on LocationServiceDisabledException {
+      return const LocationFetchOutcome(
+        failureReason: LocationFailureReason.serviceDisabled,
+      );
+    } on PermissionDeniedException {
+      return const LocationFetchOutcome(
+        failureReason: LocationFailureReason.permissionDenied,
       );
     } catch (e) {
       debugPrint('DeviceLocationService: could not read the position: $e');
-      return null;
+      return const LocationFetchOutcome(
+        failureReason: LocationFailureReason.unavailable,
+      );
     }
+  }
+
+  /// Asks for the permission (the first time) and reads the current position.
+  ///
+  /// Returns `null` when the permission was denied, the location service is
+  /// switched off or the position could not be determined.
+  static Future<DeviceLocationRequest?> requestLocation({
+    bool askPermission = true,
+  }) async {
+    final outcome = await requestLocationWithStatus(
+      askPermission: askPermission,
+    );
+    return outcome.location;
   }
 
   /// Reverse geocoding: the city and the country of a position.

@@ -22,13 +22,15 @@ class ResumableDownloader {
   Future<File?> download({
     required String fileUrl,
     required String fileName,
+    File? targetFileOverride,
     String? accessToken,
     Function(double progress)? onProgress,
   }) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final finalFile = File('${dir.path}/$fileName');
-      final partFile = File('${dir.path}/$fileName.part');
+      final finalFile = targetFileOverride ??
+          File('${(await getApplicationDocumentsDirectory()).path}/$fileName');
+      await finalFile.parent.create(recursive: true);
+      final partFile = File('${finalFile.path}.part');
 
       if (await finalFile.exists()) {
         onProgress?.call(1.0);

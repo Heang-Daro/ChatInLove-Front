@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/util/DateTimeHelper.dart';
+import 'ImageMessageBubble.dart';
+import 'VideoMessageBubble.dart';
 
 class MessageBubble extends StatelessWidget {
   final MessageResponse message;
@@ -123,21 +125,7 @@ class MessageBubble extends StatelessWidget {
 
     switch (message.type) {
       case MessageType.IMAGE:
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: Image.network(
-            message.content,
-            width: 220,
-            height: 160,
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => Container(
-              width: 220,
-              height: 100,
-              color: Colors.grey.shade300,
-              child: const Icon(Icons.broken_image, color: Colors.grey),
-            ),
-          ),
-        );
+        return ImageMessageBubble(message: message, isMe: isMe);
 
       case MessageType.VOICE:
         return Row(
@@ -153,23 +141,10 @@ class MessageBubble extends StatelessWidget {
         );
 
       case MessageType.VIDEO:
-        return Stack(
-          alignment: Alignment.center,
-          children: [
-            Container(
-              width: 220,
-              height: 140,
-              decoration: BoxDecoration(
-                color: Colors.black87,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: const Icon(
-                Icons.play_circle_fill,
-                size: 48,
-                color: Colors.white,
-              ),
-            ),
-          ],
+        return VideoMessageBubble(
+          videoUrl: message.mediaUrl,
+          message: message,
+          isMe: isMe,
         );
 
       case MessageType.FILE:

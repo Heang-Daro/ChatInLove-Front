@@ -296,12 +296,16 @@ class _CacheScreenState extends State<CacheScreen> {
                           itemCount: media.length,
                           itemBuilder: (context, index) {
                             final message = media[index];
-                            final url = resolveFileUrl(message.content);
+                            final url = message.isEncrypted
+                                ? ''
+                                : resolveFileUrl(message.content);
                             return _MediaTile(
                               message: message,
                               url: url,
                               onTap: () => _previewImage(message, url),
-                              onCopy: () => _copyLink(url),
+                              onCopy: () {
+                                if (url.isNotEmpty) _copyLink(url);
+                              },
                             );
                           },
                         ),
@@ -615,7 +619,9 @@ class _MediaTile extends StatelessWidget {
         child: SizedBox(
           width: 44,
           height: 44,
-          child: message.type == MessageType.IMAGE
+          child: (message.type == MessageType.IMAGE &&
+                  !message.isEncrypted &&
+                  url.isNotEmpty)
               ? Image.network(
                   url,
                   fit: BoxFit.cover,
@@ -625,8 +631,11 @@ class _MediaTile extends StatelessWidget {
                   ),
                 )
               : Container(
-                  color: Colors.pinkAccent.withOpacity(0.12),
-                  child: Icon(_icon, color: Colors.pinkAccent),
+                  color: Colors.pinkAccent.withValues(alpha: 0.12),
+                  child: Icon(
+                    message.isEncrypted ? Icons.lock_outline_rounded : _icon,
+                    color: Colors.pinkAccent,
+                  ),
                 ),
         ),
       ),
@@ -637,7 +646,7 @@ class _MediaTile extends StatelessWidget {
         style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
       ),
       subtitle: Text(
-        url,
+        message.isEncrypted ? 'End-to-end encrypted' : url,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
