@@ -33,6 +33,7 @@ class ConversationBody extends StatefulWidget {
 
 class _ConversationBodyState extends State<ConversationBody> {
   String? _editingMessageId;
+  bool _dismissedLockedKeyBanner = false;
   final TextEditingController _editController = TextEditingController();
 
   @override
@@ -318,6 +319,132 @@ class _ConversationBodyState extends State<ConversationBody> {
     }
   }
 
+  Widget _buildLockedKeyBanner(
+    BuildContext context,
+    AuthProvider authProvider,
+    ConversationProvider convoProvider,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final syncing = convoProvider.e2eeKeySyncInProgress;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.amber.withValues(alpha: 0.14)
+            : Colors.amber.shade50,
+        border: Border(
+          bottom: BorderSide(
+            color: Colors.amber.withValues(alpha: 0.35),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.vpn_key_outlined,
+            size: 18,
+            color: isDark ? Colors.amber.shade300 : Colors.amber.shade800,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Some incoming media/messages were encrypted for another device session.',
+              style: TextStyle(
+                fontSize: 12,
+                color: isDark ? Colors.amber.shade100 : Colors.amber.shade900,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: syncing
+                ? null
+                : () async {
+                    await convoProvider.retryDecryptMessage(authProvider);
+                    if (!context.mounted) return;
+                    if (convoProvider.hasMissingServerE2eeKey) {
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Still waiting for key sync. Keep your other device online or tap Use Phone for new messages.',
+                            ),
+                          ),
+                        );
+                    }
+                  },
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: syncing
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('Sync', style: TextStyle(fontSize: 12)),
+          ),
+          TextButton(
+            onPressed: syncing
+                ? null
+                : () async {
+                    final confirmed = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Use this phone for new messages?'),
+                        content: const Text(
+                          'Contacts will encrypt all new incoming photos and messages for this phone. Older messages locked on another device stay locked until that device connects online to sync.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: const Text('Cancel'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: const Text('Use This Phone'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirmed != true || !context.mounted) return;
+                    final ok = await convoProvider
+                        .activateCurrentDeviceE2eeKey(authProvider);
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'Updated! New incoming messages will decrypt on this phone.'
+                                : 'Could not update encryption key. Check connection.',
+                          ),
+                        ),
+                      );
+                  },
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Use Phone', style: TextStyle(fontSize: 12)),
+          ),
+          InkWell(
+            onTap: () => setState(() => _dismissedLockedKeyBanner = true),
+            child: const Padding(
+              padding: EdgeInsets.all(2),
+              child: Icon(Icons.close, size: 16, color: Colors.grey),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildUnreadDivider(BuildContext context, int unreadCount) {
     final label = unreadCount > 1
         ? '$unreadCount Unread Messages'
@@ -397,12 +524,19 @@ class _ConversationBodyState extends State<ConversationBody> {
               .firstOrNull;
           final firstUnreadId = convoProvider.firstUnreadIncomingMessageId;
           final unreadCount = convoProvider.unreadDividerCount;
+          final hasLockedIncoming = convoProvider.hasMissingServerE2eeKey &&
+              messages.any(
+                (m) =>
+                    m.isEncrypted &&
+                    m.decryptedContent == null &&
+                    m.senderId != currentUserId,
+              );
           final totalItemCount =
               messages.length +
               (typingUser != null ? 1 : 0) +
               (convoProvider.isLoadingMoreMessages ? 1 : 0);
 
-          return ListView.builder(
+          final listView = ListView.builder(
             controller: widget.scrollController,
             reverse: true,
             padding: const EdgeInsets.all(12),
@@ -804,6 +938,15 @@ class _ConversationBodyState extends State<ConversationBody> {
               }
               return messageWidget;
             },
+          );
+          if (!hasLockedIncoming || _dismissedLockedKeyBanner) {
+            return listView;
+          }
+          return Column(
+            children: [
+              _buildLockedKeyBanner(context, authProvider, convoProvider),
+              Expanded(child: listView),
+            ],
           );
         },
       ),

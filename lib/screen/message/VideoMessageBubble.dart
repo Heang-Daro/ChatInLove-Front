@@ -9,6 +9,7 @@ import 'package:video_player/video_player.dart';
 import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/service/EncryptedMediaService.dart';
 import 'package:love_in_chat/service/media_blob_url.dart';
 import '../../util/AnimatedComponents.dart';
@@ -372,13 +373,21 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
     File? localVideoFile;
 
     if (msg != null && msg.isEncrypted) {
-      final desc = msg.encryptedMediaDescriptor;
+      var desc = msg.encryptedMediaDescriptor;
+      if (desc == null) {
+        final auth = Provider.of<AuthProvider>(context, listen: false);
+        await context
+            .read<ConversationProvider>()
+            .retryDecryptMessage(auth, messageId: msg.id);
+        if (!mounted || epoch != _startEpoch) return;
+        desc = widget.message?.encryptedMediaDescriptor;
+      }
       if (desc == null) {
         if (mounted && epoch == _startEpoch) {
           setState(() {
             _initializing = false;
             _failed = true;
-            _errorMessage = 'Awaiting key';
+            _errorMessage = 'Tap to sync & retry';
           });
         }
         return;
@@ -617,16 +626,99 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
   }
 
   Widget _centerButton() {
-    if (_initializing) {
+    final msg = widget.message;
+    final lockedMedia = msg != null &&
+        msg.isEncrypted &&
+        msg.encryptedMediaDescriptor == null;
+    final decryptState = lockedMedia
+        ? context.select<ConversationProvider,
+            ({bool decrypting, bool failed, bool missingServerKey})>(
+            (p) => (
+              decrypting: p.isMessageDecrypting(msg.id),
+              failed: p.isMessageDecryptionFailed(msg.id),
+              missingServerKey: p.hasMissingServerE2eeKey,
+            ),
+          )
+        : (decrypting: false, failed: false, missingServerKey: false);
+
+    if (_initializing || decryptState.decrypting) {
       return Container(
         color: Colors.black.withValues(alpha: 0.35),
         alignment: Alignment.center,
-        child: const SizedBox(
-          width: 30,
-          height: 30,
-          child: CircularProgressIndicator(
-            strokeWidth: 2.5,
-            color: Colors.white,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 30,
+              height: 30,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: Colors.white,
+              ),
+            ),
+            if (decryptState.decrypting) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Decrypting video…',
+                style: TextStyle(color: Colors.white70, fontSize: 11.5),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    if (lockedMedia && decryptState.failed) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          final auth = Provider.of<AuthProvider>(context, listen: false);
+          context
+              .read<ConversationProvider>()
+              .retryDecryptMessage(auth, messageId: msg.id);
+        },
+        child: Container(
+          color: Colors.black.withValues(alpha: 0.35),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.lock_outline_rounded,
+                color: Colors.white,
+                size: 30,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                decryptState.missingServerKey
+                    ? 'Encrypted on another device'
+                    : 'Unable to decrypt video',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Text(
+                  'Tap to sync & retry',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       );

@@ -25,6 +25,7 @@ class StompService {
   /// Extra listeners (e.g. the offline repository) that want to see every
   /// incoming message without replacing the primary callback.
   final List<Function(MessageResponse message)> _incomingMessageListeners = [];
+  final List<VoidCallback> _onConnectListeners = [];
 
   final Map<String, Function(MessageResponse)> _activeConversationSubscriptions = {};
   final Map<String, Function(Map<String, dynamic>)> _activeTypingSubscriptions = {};
@@ -49,6 +50,21 @@ class StompService {
   void removeIncomingMessageListener(
       Function(MessageResponse message) listener) {
     _incomingMessageListeners.remove(listener);
+  }
+
+  /// Registers a callback invoked each time STOMP finishes connecting (including
+  /// reconnects). Fires immediately if already connected.
+  void addOnConnectListener(VoidCallback listener) {
+    if (!_onConnectListeners.contains(listener)) {
+      _onConnectListeners.add(listener);
+    }
+    if (_isConnected && _stompClient != null) {
+      listener();
+    }
+  }
+
+  void removeOnConnectListener(VoidCallback listener) {
+    _onConnectListeners.remove(listener);
   }
 
   /// Forwards a message to the primary callback and to every extra listener.
@@ -172,6 +188,14 @@ class StompService {
       _liveGroupCallSubscriptions.clear();
           for (final sigCb in List.of(_signalingCallbacks)) {
             _subscribeSignal(sigCb);
+          }
+
+          for (final cb in List.of(_onConnectListeners)) {
+            try {
+              cb();
+            } catch (e) {
+              debugPrint('Error in STOMP onConnect listener: $e');
+            }
           }
         },
         onWebSocketError: (error) {
@@ -450,6 +474,7 @@ class StompService {
     _onPrivateMessageReceived = null;
     _pendingSubscriptions.clear();
     _pendingSignals.clear();
+    _onConnectListeners.clear();
     _activeConversationSubscriptions.clear();
     _activeTypingSubscriptions.clear();
     _activeLiveLocationSubscriptions.clear();

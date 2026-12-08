@@ -1,13 +1,31 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import '../service/pwa_install_detector.dart';
 import '../service/pwa_install_service.dart';
+import '../widget/pwa_onboarding_overlay.dart';
 
 Future<void> triggerPwaInstallFlow(
   BuildContext context, {
   VoidCallback? onInstalled,
 }) async {
-  if (!kIsWeb || PwaInstallService.isStandalone) return;
+  final env = PwaInstallDetector.detect();
+  if (!kIsWeb || env.isStandalone) return;
+
+  if (env.isIos) {
+    if (env.isInAppBrowser) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => IosInAppBrowserOverlay(
+          environment: env,
+          onDismiss: () => Navigator.of(ctx).pop(),
+        ),
+      );
+      return;
+    }
+    await showIosSafariInstallSheet(context);
+    return;
+  }
 
   if (PwaInstallService.canNativeInstall) {
     final installed = await PwaInstallService.promptNativeInstall();
@@ -26,6 +44,11 @@ Future<void> triggerPwaInstallFlow(
 }
 
 Future<void> showPwaInstallGuideDialog(BuildContext context) async {
+  final env = PwaInstallDetector.detect();
+  if (env.isIos) {
+    await showIosSafariInstallSheet(context);
+    return;
+  }
   final platform = PwaInstallService.platform;
   final isIos = platform == 'ios';
   final steps = isIos
@@ -154,7 +177,9 @@ class PwaInstallBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!kIsWeb || PwaInstallService.isStandalone) {
+    final env = PwaInstallDetector.detect();
+    // iOS Safari & in-app browsers use the dedicated two-stage root overlay.
+    if (!kIsWeb || env.isStandalone || env.isIos) {
       return const SizedBox.shrink();
     }
 

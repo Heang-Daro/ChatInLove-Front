@@ -337,14 +337,21 @@ class E2eeService {
 
   /// Ensures this device has an X25519 key pair in secure storage and its
   /// public key is registered with `PUT /api/e2ee/keys/me` when needed.
-  Future<void> ensureIdentityKeyUploaded(AuthProvider authProvider) async {
+  ///
+  /// When [forceReclaim] is true, explicitly re-registers this device's active
+  /// public key on the server (used when another session's key is missing/lost
+  /// and the user wants new incoming messages encrypted for this device).
+  Future<void> ensureIdentityKeyUploaded(
+    AuthProvider authProvider, {
+    bool forceReclaim = false,
+  }) async {
     final userId = authProvider.currentUserId?.trim() ?? '';
     if (userId.isEmpty || authProvider.accessToken == null) return;
 
     final inFlight = _inFlightUploads[userId];
     if (inFlight != null) {
       await inFlight;
-      return;
+      if (!forceReclaim) return;
     }
 
     final future = () async {
@@ -385,12 +392,12 @@ class E2eeService {
         // Another device already owns this server key; remember it as a sibling
         // device key so messages from us wrap for that device as well.
         await _rememberSiblingPublicKey(userId, serverKey.identityPublicKey);
-        if (uploadedPub == identity.publicKeyBase64) {
+        if (!forceReclaim && uploadedPub == identity.publicKeyBase64) {
           // Wait for device-to-device sync rather than overwriting the newer
           // device's key on the server.
           return;
         }
-      } else if (uploadedPub == identity.publicKeyBase64) {
+      } else if (!forceReclaim && uploadedPub == identity.publicKeyBase64) {
         return;
       }
 
@@ -435,12 +442,18 @@ class E2eeService {
             keyVersion: version,
           );
           await _persistKeyring(userId, keyring, active: updated);
-          _peerKeyCache[userId] = PeerE2eeKey(
+          final selfKey = PeerE2eeKey(
             userId: userId,
             identityPublicKey: updated.publicKeyBase64,
             keyVersion: version,
             algorithm: algorithmName,
             fetchedAt: DateTime.now(),
+          );
+          _peerKeyCache[userId] = selfKey;
+          _missingPeerKeysAt.remove(userId);
+          await prefs.setString(
+            _peerCachePrefsKey(userId),
+            jsonEncode(selfKey.toJson()),
           );
           debugPrint('[E2EE] Uploaded identity public key (v$version).');
         } else {
@@ -459,6 +472,51 @@ class E2eeService {
     } finally {
       _inFlightUploads.remove(userId);
     }
+  }
+
+  /// Reports whether the server's active public key for the signed-in account
+  /// matches any private key currently stored in this device's keyring.
+  Future<({bool hasMissingServerKey, int serverVersion, int localVersion})>
+      getServerKeySyncStatus(
+    AuthProvider authProvider, {
+    bool forceRefresh = false,
+  }) async {
+    final userId = authProvider.currentUserId?.trim() ?? '';
+    if (userId.isEmpty) {
+      return (hasMissingServerKey: false, serverVersion: 0, localVersion: 0);
+    }
+    final keyring = await _loadOrCreateKeyring(userId);
+    final localVer = keyring.isEmpty ? 0 : keyring.first.keyVersion;
+    final serverKey = await getPeerKey(
+      authProvider,
+      userId,
+      forceRefresh: forceRefresh,
+    );
+    if (serverKey == null || serverKey.identityPublicKey.isEmpty) {
+      return (
+        hasMissingServerKey: false,
+        serverVersion: localVer,
+        localVersion: localVer,
+      );
+    }
+    final hasKeyLocally =
+        keyring.any((r) => r.publicKeyBase64 == serverKey.identityPublicKey);
+    return (
+      hasMissingServerKey: !hasKeyLocally,
+      serverVersion: serverKey.keyVersion,
+      localVersion: localVer,
+    );
+  }
+
+  /// Re-registers this device's active public key on the server so all new
+  /// incoming messages from contacts are encrypted for this device.
+  Future<bool> reclaimActiveKeyOnServer(AuthProvider authProvider) async {
+    await ensureIdentityKeyUploaded(authProvider, forceReclaim: true);
+    final status = await getServerKeySyncStatus(
+      authProvider,
+      forceRefresh: true,
+    );
+    return !status.hasMissingServerKey;
   }
 
   // ---------------------------------------------------------------------------

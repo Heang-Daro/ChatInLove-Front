@@ -3,8 +3,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/service/EncryptedMediaService.dart';
 import 'package:love_in_chat/util/DateTimeHelper.dart';
 import '../../util/AnimatedComponents.dart';
@@ -231,21 +233,117 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
 
     final desc = widget.message.encryptedMediaDescriptor;
     if (desc == null) {
+      final rawPlain = widget.message.decryptedContent?.trim();
+      if (rawPlain != null &&
+          (rawPlain.startsWith('/') ||
+              rawPlain.startsWith('http://') ||
+              rawPlain.startsWith('https://'))) {
+        return GestureDetector(
+          onTap: () => _openFullscreen(headers),
+          child: Image.network(
+            resolveFileUrl(rawPlain),
+            headers: headers,
+            width: 250,
+            height: 200,
+            fit: BoxFit.cover,
+          ),
+        );
+      }
+
+      final decryptState = context.select<
+          ConversationProvider,
+          ({bool decrypting, bool failed, bool missingServerKey})>(
+        (p) => (
+          decrypting: p.isMessageDecrypting(widget.message.id),
+          failed: p.isMessageDecryptionFailed(widget.message.id),
+          missingServerKey: p.hasMissingServerE2eeKey,
+        ),
+      );
+
+      final fgColor = widget.isMe ? Colors.white : Colors.black54;
+      if (decryptState.failed && !decryptState.decrypting) {
+        return GestureDetector(
+          onTap: () {
+            final auth = Provider.of<AuthProvider>(context, listen: false);
+            context
+                .read<ConversationProvider>()
+                .retryDecryptMessage(auth, messageId: widget.message.id);
+          },
+          child: _buildPlaceholderBox(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.lock_outline_rounded, color: fgColor, size: 28),
+                  const SizedBox(height: 6),
+                  Text(
+                    decryptState.missingServerKey
+                        ? 'Encrypted on another device'
+                        : 'Unable to decrypt photo',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: fgColor,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: (widget.isMe ? Colors.white : Colors.black)
+                          .withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.sync_rounded, size: 14, color: fgColor),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            'Tap to sync & retry',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: fgColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+
       return _buildPlaceholderBox(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
-              Icons.lock_outline_rounded,
-              color: widget.isMe ? Colors.white : Colors.black54,
-              size: 28,
+            SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                color: fgColor,
+                strokeWidth: 2,
+              ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Text(
               'Decrypting photo…',
               style: TextStyle(
                 fontSize: 12,
-                color: widget.isMe ? Colors.white : Colors.black54,
+                color: fgColor,
               ),
             ),
           ],

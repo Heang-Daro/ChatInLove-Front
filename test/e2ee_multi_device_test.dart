@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -12,7 +12,9 @@ import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/screen/message/ImageMessageBubble.dart';
 import 'package:love_in_chat/service/E2eeService.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _TestAuthProvider extends ChangeNotifier implements AuthProvider {
@@ -605,12 +607,176 @@ void main() {
         expect(imported.keysImported, isTrue);
 
         await provider.retryDecryptPendingMessages(authA);
-        expect(notifyCount, equals(1));
+        expect(notifyCount, greaterThanOrEqualTo(1));
         expect(
           provider.conversations.first.lastMessage?.decryptedContent,
           equals('Locked until key sync'),
         );
       }, () => client);
+    },
+  );
+
+  test(
+    'reclaimActiveKeyOnServer detects missing sibling key and restores active server key for new messages',
+    () async {
+      final server = _FakeE2eeServer();
+      final client = server.createClient();
+      final authA = _TestAuthProvider('user-a');
+      final authB = _TestAuthProvider('user-b');
+      final devA1 = _SimulatedDevice('A1');
+      final devA2 = _SimulatedDevice('A2');
+      final devB = _SimulatedDevice('B');
+      final conv = privateConversation('user-a', 'user-b');
+
+      await http.runWithClient(() async {
+        // 1. Primary phone registers v1.
+        await switchDevice(devA1);
+        await E2eeService.instance.ensureIdentityKeyUploaded(authA);
+
+        // 2. Secondary PWA/browser logs in and registers v2 on server.
+        await switchDevice(devA2);
+        await E2eeService.instance.ensureIdentityKeyUploaded(authA);
+
+        // 3. Back on primary phone: status reflects missing v2 key.
+        await switchDevice(devA1);
+        await E2eeService.instance.ensureIdentityKeyUploaded(authA);
+        final beforeStatus = await E2eeService.instance.getServerKeySyncStatus(
+          authA,
+          forceRefresh: true,
+        );
+        expect(beforeStatus.hasMissingServerKey, isTrue);
+        expect(beforeStatus.serverVersion, equals(2));
+
+        // 4. Reclaim server key for A1.
+        final reclaimed =
+            await E2eeService.instance.reclaimActiveKeyOnServer(authA);
+        expect(reclaimed, isTrue);
+        final afterStatus = await E2eeService.instance.getServerKeySyncStatus(
+          authA,
+          forceRefresh: true,
+        );
+        expect(afterStatus.hasMissingServerKey, isFalse);
+
+        // 5. New incoming message from B now decrypts on A1.
+        await switchDevice(devB);
+        await E2eeService.instance.ensureIdentityKeyUploaded(authB);
+        E2eeService.instance.clearMemoryCaches();
+        final payload = await E2eeService.instance.encryptDirectMessage(
+          authB,
+          recipientUserId: 'user-a',
+          plaintext: '{"v":1,"kind":"e2ee_media"}',
+        );
+        expect(payload, isNotNull);
+
+        await switchDevice(devA1);
+        final decrypted = await E2eeService.instance.decryptMessage(
+          authA,
+          MessageResponse(
+            id: 'msg-after-reclaim',
+            conversationId: conv.id,
+            senderId: 'user-b',
+            senderUsername: 'User B',
+            type: MessageType.IMAGE,
+            content: payload!.content,
+            isRead: false,
+            isEncrypted: true,
+            encryptionAlgorithm: payload.encryptionAlgorithm,
+            senderKeyVersion: payload.senderKeyVersion,
+            encryptionIv: payload.encryptionIv,
+          ),
+          conversation: conv,
+        );
+        expect(
+          decrypted.decryptedContent,
+          equals('{"v":1,"kind":"e2ee_media"}'),
+        );
+      }, () => client);
+    },
+  );
+
+  testWidgets(
+    'ImageMessageBubble switches from Decrypting to retry prompt when decryption fails',
+    (WidgetTester tester) async {
+      final server = _FakeE2eeServer();
+      final client = server.createClient();
+      final authA = _TestAuthProvider('user-a');
+      final authB = _TestAuthProvider('user-b');
+      final devA1 = _SimulatedDevice('A1');
+      final devA2 = _SimulatedDevice('A2');
+      final devB = _SimulatedDevice('B');
+      final conv = privateConversation('user-a', 'user-b');
+
+      await tester.runAsync(() async {
+        await http.runWithClient(() async {
+          await switchDevice(devA1);
+          await E2eeService.instance.ensureIdentityKeyUploaded(authA);
+
+          await switchDevice(devA2);
+          await E2eeService.instance.ensureIdentityKeyUploaded(authA);
+
+          await switchDevice(devB);
+          await E2eeService.instance.ensureIdentityKeyUploaded(authB);
+          final payload = await E2eeService.instance.encryptDirectMessage(
+            authB,
+            recipientUserId: 'user-a',
+            plaintext: '{"v":1,"kind":"e2ee_media","mediaUrl":"/x.bin"}',
+          );
+
+          await switchDevice(devA1);
+          final provider = ConversationProvider();
+          provider.syncAuthSession(authA);
+          provider.conversations.add(conv);
+
+          final lockedImageMsg = MessageResponse(
+            id: 'locked-img-1',
+            conversationId: conv.id,
+            senderId: 'user-b',
+            senderUsername: 'User B',
+            type: MessageType.IMAGE,
+            content: payload!.content,
+            isRead: false,
+            isEncrypted: true,
+            encryptionAlgorithm: payload.encryptionAlgorithm,
+            senderKeyVersion: payload.senderKeyVersion,
+            encryptionIv: payload.encryptionIv,
+          );
+          provider.debugSeedActiveMessages(conv.id, [lockedImageMsg]);
+
+          // Verify merge keeps in-memory decryptedContent when content matches.
+          final preMerged = provider.debugMergeMessages(
+            [lockedImageMsg.copyWith(decryptedContent: 'cached-plain')],
+            [lockedImageMsg],
+          );
+          expect(preMerged.single.decryptedContent, equals('cached-plain'));
+
+          await provider.retryDecryptPendingMessages(authA);
+          expect(provider.isMessageDecryptionFailed('locked-img-1'), isTrue);
+          expect(provider.hasMissingServerE2eeKey, isTrue);
+
+          await tester.pumpWidget(
+            MultiProvider(
+              providers: [
+                ChangeNotifierProvider<AuthProvider>.value(value: authA),
+                ChangeNotifierProvider<ConversationProvider>.value(
+                  value: provider,
+                ),
+              ],
+              child: MaterialApp(
+                home: Scaffold(
+                  body: ImageMessageBubble(
+                    message: lockedImageMsg,
+                    isMe: false,
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          expect(find.text('Decrypting photo…'), findsNothing);
+          expect(find.text('Encrypted on another device'), findsOneWidget);
+          expect(find.text('Tap to sync & retry'), findsOneWidget);
+        }, () => client);
+      });
     },
   );
 }

@@ -18,7 +18,7 @@ import '../service/E2eeService.dart';
 import '../service/NotificationService.dart';
 import '../service/PresenceService.dart';
 import '../service/StompService.dart';
-import '../service/pwa_install_service.dart';
+import '../service/pwa_install_detector.dart';
 import '../service/web_notification.dart' as web_notif;
 import '../util/PwaInstallHelper.dart';
 import '../util/AppBarStyle.dart';
@@ -832,7 +832,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       Text(lang.tr('notification_mode'))
                     ]),
                   ),
-                  if (kIsWeb && !PwaInstallService.isStandalone)
+                  if (kIsWeb && !PwaInstallDetector.detect().isStandalone)
                     PopupMenuItem<String>(
                       value: 'install_app',
                       child: Row(children: [
@@ -849,7 +849,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       body: Column(
         children: [
-          if (kIsWeb && !PwaInstallService.isStandalone && !_pwaBannerDismissed)
+          if (kIsWeb &&
+              !PwaInstallDetector.detect().isStandalone &&
+              !PwaInstallDetector.detect().isIos &&
+              !_pwaBannerDismissed)
             _buildPwaInstallBanner(),
           Expanded(child: _screens[_selectedIndex]),
         ],

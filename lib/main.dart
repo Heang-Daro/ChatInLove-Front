@@ -20,6 +20,7 @@ import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/ChatAppearanceService.dart';
 import 'package:love_in_chat/service/DeepLinkService.dart';
 import 'package:love_in_chat/service/NotificationService.dart';
+import 'package:love_in_chat/widget/pwa_onboarding_overlay.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -270,13 +271,16 @@ class _AppRootGateState extends State<_AppRootGate> {
           }
         }
 
-        return AnimatedSwitcher(
-          duration: const Duration(milliseconds: 480),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
-          transitionBuilder: (child, anim) =>
-              FadeTransition(opacity: anim, child: child),
-          child: target,
+        return PwaOnboardingOverlay(
+          enabled: kIsWeb && !showSplash,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 480),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, anim) =>
+                FadeTransition(opacity: anim, child: child),
+            child: target,
+          ),
         );
       },
     );

@@ -79,9 +79,37 @@ class ConversationProvider extends ChangeNotifier {
   StreamSubscription? _callEndedSub;
   StreamSubscription? _takeoverRequestSub;
   Function(StompFrame)? _keySyncSignalCallback;
+  VoidCallback? _stompConnectCallback;
   DateTime? _lastKeySyncRequestAt;
   bool _retryingPendingDecrypt = false;
+  final Set<String> _decryptingMessageIds = {};
+  final Set<String> _failedDecryptMessageIds = {};
+  bool _hasMissingServerE2eeKey = false;
+  bool _e2eeKeySyncInProgress = false;
   bool _callInProgress = false; // guard: prevent duplicate popups
+
+  bool isMessageDecrypting(String messageId) =>
+      _decryptingMessageIds.contains(messageId);
+  bool isMessageDecryptionFailed(String messageId) =>
+      _failedDecryptMessageIds.contains(messageId);
+  bool get hasMissingServerE2eeKey => _hasMissingServerE2eeKey;
+  bool get e2eeKeySyncInProgress => _e2eeKeySyncInProgress;
+
+  @visibleForTesting
+  void debugSeedActiveMessages(
+    String conversationId,
+    List<MessageResponse> messages,
+  ) {
+    _activeConversationId = conversationId;
+    _currentMessages = List<MessageResponse>.from(messages);
+  }
+
+  @visibleForTesting
+  List<MessageResponse> debugMergeMessages(
+    List<MessageResponse> cached,
+    List<MessageResponse> server,
+  ) =>
+      _mergeMessages(cached, server);
   bool _activeCallOnAnotherDevice = false;
   AuthProvider? _authProviderRef;
   String? _sessionUserId;
@@ -355,7 +383,15 @@ class ConversationProvider extends ChangeNotifier {
 
     final byId = <String, MessageResponse>{for (final m in cached) m.id: m};
     for (final s in server) {
-      byId[s.id] = s;
+      final existing = byId[s.id];
+      if (existing != null &&
+          s.decryptedContent == null &&
+          existing.decryptedContent != null &&
+          existing.content == s.content) {
+        byId[s.id] = s.copyWith(decryptedContent: existing.decryptedContent);
+      } else {
+        byId[s.id] = s;
+      }
     }
 
     final merged = byId.values.toList()
@@ -475,6 +511,30 @@ class ConversationProvider extends ChangeNotifier {
     }
   }
 
+  Future<bool> _refreshMissingServerKeyStatus(
+    AuthProvider authProvider, {
+    bool forceRefresh = false,
+  }) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return false;
+    final epoch = _sessionEpoch;
+    try {
+      final status = await E2eeService.instance.getServerKeySyncStatus(
+        authProvider,
+        forceRefresh: forceRefresh,
+      );
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return false;
+      }
+      if (_hasMissingServerE2eeKey != status.hasMissingServerKey) {
+        _hasMissingServerE2eeKey = status.hasMissingServerKey;
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   Future<void> _decryptCurrentMessages(
     AuthProvider authProvider,
     String conversationId,
@@ -490,27 +550,60 @@ class ConversationProvider extends ChangeNotifier {
         .firstOrNull;
     bool anyUpdated = false;
     bool anyFailed = false;
+    bool stateChanged = false;
     final snapshot = List<MessageResponse>.from(_currentMessages);
-    for (final msg in snapshot) {
-      if (!msg.isEncrypted || msg.decryptedContent != null) continue;
-      final decrypted = await E2eeService.instance.decryptMessage(
-        authProvider,
-        msg,
-        conversation: conv,
-      );
-      if (epoch != _sessionEpoch ||
-          _validCacheUserId(authProvider) != expectedUserId ||
-          _activeConversationId != conversationId) {
-        return;
+    final pendingTargets = snapshot
+        .where(
+          (m) =>
+              m.isEncrypted &&
+              m.decryptedContent == null &&
+              _isE2eeDecryptableType(m.type),
+        )
+        .toList();
+    if (pendingTargets.isEmpty) return;
+
+    for (final msg in pendingTargets) {
+      if (_failedDecryptMessageIds.remove(msg.id) |
+          _decryptingMessageIds.add(msg.id)) {
+        stateChanged = true;
       }
-      if (decrypted.decryptedContent != null) {
-        final idx = _currentMessages.indexWhere((m) => m.id == msg.id);
-        if (idx != -1) {
-          _currentMessages[idx] = decrypted;
-          anyUpdated = true;
+    }
+    if (stateChanged) {
+      notifyListeners();
+      stateChanged = false;
+    }
+
+    for (final msg in pendingTargets) {
+      try {
+        final decrypted = await E2eeService.instance.decryptMessage(
+          authProvider,
+          msg,
+          conversation: conv,
+        );
+        if (epoch != _sessionEpoch ||
+            _validCacheUserId(authProvider) != expectedUserId ||
+            _activeConversationId != conversationId) {
+          return;
         }
-      } else if (_isE2eeDecryptableType(msg.type)) {
+        _decryptingMessageIds.remove(msg.id);
+        if (decrypted.decryptedContent != null) {
+          _failedDecryptMessageIds.remove(msg.id);
+          final idx = _currentMessages.indexWhere((m) => m.id == msg.id);
+          if (idx != -1) {
+            _currentMessages[idx] = decrypted;
+            anyUpdated = true;
+          }
+          stateChanged = true;
+        } else {
+          _failedDecryptMessageIds.add(msg.id);
+          anyFailed = true;
+          stateChanged = true;
+        }
+      } catch (_) {
+        _decryptingMessageIds.remove(msg.id);
+        _failedDecryptMessageIds.add(msg.id);
         anyFailed = true;
+        stateChanged = true;
       }
     }
     if (epoch != _sessionEpoch ||
@@ -520,10 +613,22 @@ class ConversationProvider extends ChangeNotifier {
     }
     if (anyUpdated) {
       _scheduleMessageCacheSave(authProvider, conversationId);
-      notifyListeners();
     }
     if (anyFailed) {
+      if (await _refreshMissingServerKeyStatus(
+        authProvider,
+        forceRefresh: true,
+      )) {
+        stateChanged = true;
+      }
       unawaited(_requestE2eeKeySyncIfAllowed(authProvider));
+    } else if (_hasMissingServerE2eeKey) {
+      if (await _refreshMissingServerKeyStatus(authProvider)) {
+        stateChanged = true;
+      }
+    }
+    if (anyUpdated || anyFailed || stateChanged) {
+      notifyListeners();
     }
   }
 
@@ -535,6 +640,13 @@ class ConversationProvider extends ChangeNotifier {
     if (expectedUserId == null) return;
     final epoch = _sessionEpoch;
     if (!msg.isEncrypted || msg.decryptedContent != null) return;
+    if (_isE2eeDecryptableType(msg.type)) {
+      final changedBefore = _failedDecryptMessageIds.remove(msg.id) |
+          _decryptingMessageIds.add(msg.id);
+      if (changedBefore) {
+        notifyListeners();
+      }
+    }
     final conv = _conversations
         .where((c) => c.id == msg.conversationId)
         .firstOrNull;
@@ -543,17 +655,22 @@ class ConversationProvider extends ChangeNotifier {
       msg,
       conversation: conv,
     );
+    _decryptingMessageIds.remove(msg.id);
     if (epoch != _sessionEpoch ||
         _validCacheUserId(authProvider) != expectedUserId) {
       return;
     }
     if (decrypted.decryptedContent == null) {
       if (_isE2eeDecryptableType(msg.type)) {
+        _failedDecryptMessageIds.add(msg.id);
+        await _refreshMissingServerKeyStatus(authProvider, forceRefresh: true);
+        notifyListeners();
         unawaited(_requestE2eeKeySyncIfAllowed(authProvider));
       }
       return;
     }
 
+    _failedDecryptMessageIds.remove(msg.id);
     bool changed = false;
     if (_activeConversationId == msg.conversationId) {
       final idx = _currentMessages.indexWhere((m) => m.id == msg.id);
@@ -571,7 +688,7 @@ class ConversationProvider extends ChangeNotifier {
       );
       changed = true;
     }
-    if (changed) notifyListeners();
+    if (changed || _decryptingMessageIds.isEmpty) notifyListeners();
   }
 
   Future<void> _initE2eeKeySync(AuthProvider authProvider) async {
@@ -584,7 +701,11 @@ class ConversationProvider extends ChangeNotifier {
         _validCacheUserId(authProvider) != expectedUserId) {
       return;
     }
-    await _requestE2eeKeySyncIfAllowed(authProvider, force: true);
+    final missingChanged = await _refreshMissingServerKeyStatus(authProvider);
+    if (missingChanged) {
+      notifyListeners();
+    }
+    await _requestE2eeKeySyncIfAllowed(authProvider);
   }
 
   Future<void> _requestE2eeKeySyncIfAllowed(
@@ -658,11 +779,12 @@ class ConversationProvider extends ChangeNotifier {
       _stompService.sendSignal(expectedUserId, reply);
     }
     if (result.keysImported) {
+      await _refreshMissingServerKeyStatus(auth, forceRefresh: true);
       unawaited(retryDecryptPendingMessages(auth));
     }
   }
 
-  /// Re-attempts decryption for any encrypted text messages in memory that are
+  /// Re-attempts decryption for any encrypted messages in memory that are
   /// still locked (e.g. immediately after receiving synced keys from a sibling
   /// device over STOMP).
   Future<void> retryDecryptPendingMessages(AuthProvider authProvider) async {
@@ -674,6 +796,7 @@ class ConversationProvider extends ChangeNotifier {
     try {
       bool anyConvUpdated = false;
       bool anyMsgUpdated = false;
+      bool stateChanged = false;
 
       final convSnapshot = List<ConversationResponse>.from(_conversations);
       for (final conv in convSnapshot) {
@@ -713,17 +836,29 @@ class ConversationProvider extends ChangeNotifier {
         final activeConv = _conversations
             .where((c) => c.id == activeConvId)
             .firstOrNull;
-        final msgSnapshot = List<MessageResponse>.from(_currentMessages);
+        final msgSnapshot = List<MessageResponse>.from(_currentMessages)
+            .where(
+              (msg) =>
+                  msg.isEncrypted &&
+                  _isE2eeDecryptableType(msg.type) &&
+                  msg.decryptedContent == null,
+            )
+            .toList();
+        for (final msg in msgSnapshot) {
+          if (_failedDecryptMessageIds.remove(msg.id) |
+              _decryptingMessageIds.add(msg.id)) {
+            stateChanged = true;
+          }
+        }
+        if (stateChanged && epoch == _sessionEpoch) {
+          notifyListeners();
+          stateChanged = false;
+        }
         for (final msg in msgSnapshot) {
           if (epoch != _sessionEpoch ||
               _validCacheUserId(authProvider) != expectedUserId ||
               _activeConversationId != activeConvId) {
             break;
-          }
-          if (!msg.isEncrypted ||
-              !_isE2eeDecryptableType(msg.type) ||
-              msg.decryptedContent != null) {
-            continue;
           }
           final decrypted = await E2eeService.instance.decryptMessage(
             authProvider,
@@ -735,12 +870,18 @@ class ConversationProvider extends ChangeNotifier {
               _activeConversationId != activeConvId) {
             break;
           }
+          _decryptingMessageIds.remove(msg.id);
           if (decrypted.decryptedContent != null) {
+            _failedDecryptMessageIds.remove(msg.id);
             final idx = _currentMessages.indexWhere((m) => m.id == msg.id);
             if (idx != -1) {
               _currentMessages[idx] = decrypted;
               anyMsgUpdated = true;
             }
+            stateChanged = true;
+          } else {
+            _failedDecryptMessageIds.add(msg.id);
+            stateChanged = true;
           }
         }
       }
@@ -748,6 +889,12 @@ class ConversationProvider extends ChangeNotifier {
       if (epoch != _sessionEpoch ||
           _validCacheUserId(authProvider) != expectedUserId) {
         return;
+      }
+      if (await _refreshMissingServerKeyStatus(
+        authProvider,
+        forceRefresh: _failedDecryptMessageIds.isNotEmpty,
+      )) {
+        stateChanged = true;
       }
       if (anyConvUpdated) {
         _scheduleConversationCacheSave(authProvider);
@@ -757,11 +904,72 @@ class ConversationProvider extends ChangeNotifier {
           _activeConversationId == activeConvId) {
         _scheduleMessageCacheSave(authProvider, activeConvId);
       }
-      if (anyConvUpdated || anyMsgUpdated) {
+      if (anyConvUpdated || anyMsgUpdated || stateChanged) {
         notifyListeners();
       }
     } finally {
       _retryingPendingDecrypt = false;
+    }
+  }
+
+  /// Requests key sync from sibling devices and retries decrypting pending
+  /// messages (optionally focused on [messageId]).
+  Future<bool> retryDecryptMessage(
+    AuthProvider authProvider, {
+    String? messageId,
+  }) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return false;
+    final epoch = _sessionEpoch;
+    _e2eeKeySyncInProgress = true;
+    if (messageId != null && messageId.isNotEmpty) {
+      _failedDecryptMessageIds.remove(messageId);
+      _decryptingMessageIds.add(messageId);
+    }
+    notifyListeners();
+
+    try {
+      await E2eeService.instance.ensureIdentityKeyUploaded(authProvider);
+      await _requestE2eeKeySyncIfAllowed(authProvider, force: true);
+      await retryDecryptPendingMessages(authProvider);
+      await _refreshMissingServerKeyStatus(authProvider, forceRefresh: true);
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return false;
+      }
+      if (messageId == null || messageId.isEmpty) {
+        return true;
+      }
+      final updated =
+          _currentMessages.where((m) => m.id == messageId).firstOrNull;
+      return updated?.decryptedContent != null;
+    } finally {
+      if (messageId != null && messageId.isNotEmpty) {
+        _decryptingMessageIds.remove(messageId);
+      }
+      _e2eeKeySyncInProgress = false;
+      notifyListeners();
+    }
+  }
+
+  /// Switches the server's active public key back to this device's key so all
+  /// new incoming messages are encrypted for this device.
+  Future<bool> activateCurrentDeviceE2eeKey(AuthProvider authProvider) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return false;
+    _e2eeKeySyncInProgress = true;
+    notifyListeners();
+    try {
+      final ok =
+          await E2eeService.instance.reclaimActiveKeyOnServer(authProvider);
+      _hasMissingServerE2eeKey = !ok;
+      if (ok) {
+        await retryDecryptPendingMessages(authProvider);
+      }
+      return ok;
+    } finally {
+      _e2eeKeySyncInProgress = false;
+      notifyListeners();
     }
   }
 
@@ -852,7 +1060,16 @@ class ConversationProvider extends ChangeNotifier {
       unawaited(_handleKeySyncFrame(frame));
     };
     _stompService.subscribeToSignaling(_keySyncSignalCallback!);
-    unawaited(_initE2eeKeySync(authProvider));
+    if (_stompConnectCallback != null) {
+      _stompService.removeOnConnectListener(_stompConnectCallback!);
+    }
+    _stompConnectCallback = () {
+      final auth = _authProviderRef;
+      if (auth != null) {
+        unawaited(_initE2eeKeySync(auth));
+      }
+    };
+    _stompService.addOnConnectListener(_stompConnectCallback!);
   }
 
   /// Called by the UI when a call is fully dismissed (answered, rejected, or ended).
@@ -3681,8 +3898,16 @@ class ConversationProvider extends ChangeNotifier {
       _stompService.unsubscribeFromSignaling(_keySyncSignalCallback!);
       _keySyncSignalCallback = null;
     }
+    if (_stompConnectCallback != null) {
+      _stompService.removeOnConnectListener(_stompConnectCallback!);
+      _stompConnectCallback = null;
+    }
     _lastKeySyncRequestAt = null;
     _retryingPendingDecrypt = false;
+    _decryptingMessageIds.clear();
+    _failedDecryptMessageIds.clear();
+    _hasMissingServerE2eeKey = false;
+    _e2eeKeySyncInProgress = false;
     _stompService.disconnect();
     _callSignaling?.dispose();
     _callSignaling = null;
