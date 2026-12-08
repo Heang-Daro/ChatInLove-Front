@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:stomp_dart_client/stomp_frame.dart';
 import 'package:uuid/uuid.dart';
 import 'package:love_in_chat/model/Response/ConversationMemberResponse.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
@@ -22,6 +23,7 @@ import '../model/Response/ChatEventType.dart';
 import '../model/Response/UserResponse.dart';
 import '../service/AccountManager.dart';
 import '../service/CacheService.dart';
+import '../service/CallDeviceIdentity.dart';
 import '../service/CallOverlayController.dart';
 import '../service/CallRegistry.dart';
 import '../service/CallSignalingService.dart';
@@ -73,6 +75,9 @@ class ConversationProvider extends ChangeNotifier {
   StreamSubscription? _cancelRingingSub;
   StreamSubscription? _callEndedSub;
   StreamSubscription? _takeoverRequestSub;
+  Function(StompFrame)? _keySyncSignalCallback;
+  DateTime? _lastKeySyncRequestAt;
+  bool _retryingPendingDecrypt = false;
   bool _callInProgress = false; // guard: prevent duplicate popups
   bool _activeCallOnAnotherDevice = false;
   AuthProvider? _authProviderRef;
@@ -417,6 +422,7 @@ class ConversationProvider extends ChangeNotifier {
     if (expectedUserId == null) return;
     final epoch = _sessionEpoch;
     bool anyUpdated = false;
+    bool anyFailed = false;
     final snapshot = List<ConversationResponse>.from(_conversations);
     for (final conv in snapshot) {
       if (epoch != _sessionEpoch ||
@@ -444,12 +450,20 @@ class ConversationProvider extends ChangeNotifier {
           );
           anyUpdated = true;
         }
+      } else if (last.type == MessageType.TEXT) {
+        anyFailed = true;
       }
     }
-    if (anyUpdated &&
-        epoch == _sessionEpoch &&
-        _validCacheUserId(authProvider) == expectedUserId) {
+    if (epoch != _sessionEpoch ||
+        _validCacheUserId(authProvider) != expectedUserId) {
+      return;
+    }
+    if (anyUpdated) {
+      _scheduleConversationCacheSave(authProvider);
       notifyListeners();
+    }
+    if (anyFailed) {
+      unawaited(_requestE2eeKeySyncIfAllowed(authProvider));
     }
   }
 
@@ -467,6 +481,7 @@ class ConversationProvider extends ChangeNotifier {
         .where((c) => c.id == conversationId)
         .firstOrNull;
     bool anyUpdated = false;
+    bool anyFailed = false;
     final snapshot = List<MessageResponse>.from(_currentMessages);
     for (final msg in snapshot) {
       if (!msg.isEncrypted || msg.decryptedContent != null) continue;
@@ -486,13 +501,21 @@ class ConversationProvider extends ChangeNotifier {
           _currentMessages[idx] = decrypted;
           anyUpdated = true;
         }
+      } else if (msg.type == MessageType.TEXT) {
+        anyFailed = true;
       }
     }
-    if (anyUpdated &&
-        epoch == _sessionEpoch &&
-        _validCacheUserId(authProvider) == expectedUserId &&
-        _activeConversationId == conversationId) {
+    if (epoch != _sessionEpoch ||
+        _validCacheUserId(authProvider) != expectedUserId ||
+        _activeConversationId != conversationId) {
+      return;
+    }
+    if (anyUpdated) {
+      _scheduleMessageCacheSave(authProvider, conversationId);
       notifyListeners();
+    }
+    if (anyFailed) {
+      unawaited(_requestE2eeKeySyncIfAllowed(authProvider));
     }
   }
 
@@ -516,7 +539,12 @@ class ConversationProvider extends ChangeNotifier {
         _validCacheUserId(authProvider) != expectedUserId) {
       return;
     }
-    if (decrypted.decryptedContent == null) return;
+    if (decrypted.decryptedContent == null) {
+      if (msg.type == MessageType.TEXT) {
+        unawaited(_requestE2eeKeySyncIfAllowed(authProvider));
+      }
+      return;
+    }
 
     bool changed = false;
     if (_activeConversationId == msg.conversationId) {
@@ -536,6 +564,197 @@ class ConversationProvider extends ChangeNotifier {
       changed = true;
     }
     if (changed) notifyListeners();
+  }
+
+  Future<void> _initE2eeKeySync(AuthProvider authProvider) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
+    await CallDeviceIdentity.getOrCreate();
+    await E2eeService.instance.ensureIdentityKeyUploaded(authProvider);
+    if (epoch != _sessionEpoch ||
+        _validCacheUserId(authProvider) != expectedUserId) {
+      return;
+    }
+    await _requestE2eeKeySyncIfAllowed(authProvider, force: true);
+  }
+
+  Future<void> _requestE2eeKeySyncIfAllowed(
+    AuthProvider authProvider, {
+    bool force = false,
+  }) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final now = DateTime.now();
+    if (!force &&
+        _lastKeySyncRequestAt != null &&
+        now.difference(_lastKeySyncRequestAt!) < const Duration(seconds: 30)) {
+      return;
+    }
+    _lastKeySyncRequestAt = now;
+
+    final epoch = _sessionEpoch;
+    final deviceId = await CallDeviceIdentity.getOrCreate();
+    final req = await E2eeService.instance.buildKeySyncRequest(
+      authProvider,
+      deviceId: deviceId,
+    );
+    if (req == null ||
+        epoch != _sessionEpoch ||
+        _validCacheUserId(authProvider) != expectedUserId) {
+      return;
+    }
+    _stompService.sendSignal(expectedUserId, req);
+  }
+
+  Future<void> _handleKeySyncFrame(StompFrame frame) async {
+    final body = frame.body;
+    if (body == null || body.isEmpty) return;
+
+    Map<String, dynamic> decoded;
+    try {
+      final raw = jsonDecode(body);
+      if (raw is! Map) return;
+      decoded = Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return;
+    }
+
+    final type = decoded['type']?.toString().toUpperCase() ?? '';
+    if (type != 'E2EE_KEY_SYNC_REQUEST' && type != 'E2EE_KEY_SYNC_BUNDLE') {
+      return;
+    }
+
+    final auth = _authProviderRef;
+    if (auth == null) return;
+    final expectedUserId = _validCacheUserId(auth);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
+
+    final deviceId = await CallDeviceIdentity.getOrCreate();
+    if (epoch != _sessionEpoch || _validCacheUserId(auth) != expectedUserId) {
+      return;
+    }
+
+    final result = await E2eeService.instance.handleKeySyncSignal(
+      auth,
+      decoded,
+      myDeviceId: deviceId,
+    );
+    if (epoch != _sessionEpoch || _validCacheUserId(auth) != expectedUserId) {
+      return;
+    }
+
+    final reply = result.replyPayload;
+    if (reply != null) {
+      _stompService.sendSignal(expectedUserId, reply);
+    }
+    if (result.keysImported) {
+      unawaited(retryDecryptPendingMessages(auth));
+    }
+  }
+
+  /// Re-attempts decryption for any encrypted text messages in memory that are
+  /// still locked (e.g. immediately after receiving synced keys from a sibling
+  /// device over STOMP).
+  Future<void> retryDecryptPendingMessages(AuthProvider authProvider) async {
+    if (_retryingPendingDecrypt) return;
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
+    _retryingPendingDecrypt = true;
+    try {
+      bool anyConvUpdated = false;
+      bool anyMsgUpdated = false;
+
+      final convSnapshot = List<ConversationResponse>.from(_conversations);
+      for (final conv in convSnapshot) {
+        if (epoch != _sessionEpoch ||
+            _validCacheUserId(authProvider) != expectedUserId) {
+          return;
+        }
+        final last = conv.lastMessage;
+        if (last == null ||
+            !last.isEncrypted ||
+            last.type != MessageType.TEXT ||
+            last.decryptedContent != null) {
+          continue;
+        }
+        final decrypted = await E2eeService.instance.decryptMessage(
+          authProvider,
+          last,
+          conversation: conv,
+        );
+        if (epoch != _sessionEpoch ||
+            _validCacheUserId(authProvider) != expectedUserId) {
+          return;
+        }
+        if (decrypted.decryptedContent != null) {
+          final idx = _conversations.indexWhere((c) => c.id == conv.id);
+          if (idx != -1 && _conversations[idx].lastMessage?.id == last.id) {
+            _conversations[idx] = _conversations[idx].copyWith(
+              lastMessage: decrypted,
+            );
+            anyConvUpdated = true;
+          }
+        }
+      }
+
+      final activeConvId = _activeConversationId;
+      if (activeConvId != null && _currentMessages.isNotEmpty) {
+        final activeConv = _conversations
+            .where((c) => c.id == activeConvId)
+            .firstOrNull;
+        final msgSnapshot = List<MessageResponse>.from(_currentMessages);
+        for (final msg in msgSnapshot) {
+          if (epoch != _sessionEpoch ||
+              _validCacheUserId(authProvider) != expectedUserId ||
+              _activeConversationId != activeConvId) {
+            break;
+          }
+          if (!msg.isEncrypted ||
+              msg.type != MessageType.TEXT ||
+              msg.decryptedContent != null) {
+            continue;
+          }
+          final decrypted = await E2eeService.instance.decryptMessage(
+            authProvider,
+            msg,
+            conversation: activeConv,
+          );
+          if (epoch != _sessionEpoch ||
+              _validCacheUserId(authProvider) != expectedUserId ||
+              _activeConversationId != activeConvId) {
+            break;
+          }
+          if (decrypted.decryptedContent != null) {
+            final idx = _currentMessages.indexWhere((m) => m.id == msg.id);
+            if (idx != -1) {
+              _currentMessages[idx] = decrypted;
+              anyMsgUpdated = true;
+            }
+          }
+        }
+      }
+
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return;
+      }
+      if (anyConvUpdated) {
+        _scheduleConversationCacheSave(authProvider);
+      }
+      if (anyMsgUpdated &&
+          activeConvId != null &&
+          _activeConversationId == activeConvId) {
+        _scheduleMessageCacheSave(authProvider, activeConvId);
+      }
+      if (anyConvUpdated || anyMsgUpdated) {
+        notifyListeners();
+      }
+    } finally {
+      _retryingPendingDecrypt = false;
+    }
   }
 
   void initSocket(AuthProvider authProvider) {
@@ -618,6 +837,14 @@ class ConversationProvider extends ChangeNotifier {
     _takeoverRequestSub = callSignaling.onTakeoverRequest.stream.listen((msg) {
       CallOverlayController.showTakeoverRequestDialog(msg);
     });
+    if (_keySyncSignalCallback != null) {
+      _stompService.unsubscribeFromSignaling(_keySyncSignalCallback!);
+    }
+    _keySyncSignalCallback = (frame) {
+      unawaited(_handleKeySyncFrame(frame));
+    };
+    _stompService.subscribeToSignaling(_keySyncSignalCallback!);
+    unawaited(_initE2eeKeySync(authProvider));
   }
 
   /// Called by the UI when a call is fully dismissed (answered, rejected, or ended).
@@ -3177,6 +3404,12 @@ class ConversationProvider extends ChangeNotifier {
     onCallBusy = null;
     onActiveCallOnAnotherDevice = null;
     onCancelRinging = null;
+    if (_keySyncSignalCallback != null) {
+      _stompService.unsubscribeFromSignaling(_keySyncSignalCallback!);
+      _keySyncSignalCallback = null;
+    }
+    _lastKeySyncRequestAt = null;
+    _retryingPendingDecrypt = false;
     _stompService.disconnect();
     _callSignaling?.dispose();
     _callSignaling = null;

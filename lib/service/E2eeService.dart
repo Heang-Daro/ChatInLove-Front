@@ -18,18 +18,24 @@ class PeerE2eeKey {
   final String identityPublicKey;
   final int keyVersion;
   final String algorithm;
+  final DateTime? fetchedAt;
 
   const PeerE2eeKey({
     required this.userId,
     required this.identityPublicKey,
     required this.keyVersion,
     required this.algorithm,
+    this.fetchedAt,
   });
 
   factory PeerE2eeKey.fromJson(
     Map<String, dynamic> json, {
     String? fallbackUserId,
+    DateTime? fetchedAt,
   }) {
+    final cachedAtRaw = json['cachedAt']?.toString();
+    final parsedCachedAt =
+        fetchedAt ?? (cachedAtRaw != null ? DateTime.tryParse(cachedAtRaw) : null);
     return PeerE2eeKey(
       userId: (json['userId'] ?? fallbackUserId ?? '').toString(),
       identityPublicKey: (json['identityPublicKey'] ?? '').toString(),
@@ -38,6 +44,7 @@ class PeerE2eeKey {
           : int.tryParse(json['keyVersion']?.toString() ?? '') ?? 1,
       algorithm:
           (json['algorithm'] ?? E2eeService.algorithmName).toString(),
+      fetchedAt: parsedCachedAt,
     );
   }
 
@@ -46,6 +53,8 @@ class PeerE2eeKey {
         'identityPublicKey': identityPublicKey,
         'keyVersion': keyVersion,
         'algorithm': algorithm,
+        if (fetchedAt != null)
+          'cachedAt': fetchedAt!.toUtc().toIso8601String(),
       };
 }
 
@@ -86,6 +95,7 @@ class E2eeService {
   static const int _gcmTagLength = 16;
   static const Duration _timeout = Duration(seconds: 12);
   static const Duration _missingKeyRetryCooldown = Duration(seconds: 60);
+  static const Duration _peerKeyCacheTtl = Duration(minutes: 2);
 
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
 
@@ -94,6 +104,8 @@ class E2eeService {
   final Hkdf _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
 
   final Map<String, _DeviceKeyRecord> _identityCache = {};
+  final Map<String, List<_DeviceKeyRecord>> _keyringCache = {};
+  final Map<String, Set<String>> _siblingPublicKeysCache = {};
   final Map<String, Future<void>> _inFlightUploads = {};
   final Map<String, PeerE2eeKey> _peerKeyCache = {};
   final Map<String, DateTime> _missingPeerKeysAt = {};
@@ -103,17 +115,29 @@ class E2eeService {
 
   static String _privStorageKey(String userId) => 'e2ee_x25519_priv_$userId';
   static String _pubStorageKey(String userId) => 'e2ee_x25519_pub_$userId';
+  static String _keyringStorageKey(String userId) =>
+      'e2ee_x25519_keyring_$userId';
   static String _verPrefsKey(String userId) => 'e2ee_key_version_$userId';
   static String _uploadedPubPrefsKey(String userId) =>
       'e2ee_uploaded_pub_$userId';
+  static String _siblingPubsPrefsKey(String userId) =>
+      'e2ee_sibling_pubs_$userId';
   static String _peerCachePrefsKey(String userId) => 'e2ee_peer_key_$userId';
 
   void clearMemoryCaches() {
     _identityCache.clear();
+    _keyringCache.clear();
+    _siblingPublicKeysCache.clear();
     _peerKeyCache.clear();
     _missingPeerKeysAt.clear();
     _derivedKeyCache.clear();
     _decryptedTextCache.clear();
+  }
+
+  bool _isPeerKeyFresh(PeerE2eeKey key) {
+    final ts = key.fetchedAt;
+    if (ts == null) return false;
+    return DateTime.now().difference(ts) < _peerKeyCacheTtl;
   }
 
   String? getCachedPlaintext(String userId, MessageResponse message) {
@@ -135,10 +159,32 @@ class E2eeService {
   // 1. Device Identity Key Pair & Public Key Upload
   // ---------------------------------------------------------------------------
 
-  Future<_DeviceKeyRecord?> _loadOrCreateIdentityKey(String userId) async {
-    if (userId.isEmpty) return null;
-    final cached = _identityCache[userId];
-    if (cached != null) return cached;
+  _DeviceKeyRecord _recordFromBase64({
+    required String privB64,
+    required String pubB64,
+    required int keyVersion,
+  }) {
+    final privBytes = base64Decode(privB64);
+    final pubBytes = base64Decode(pubB64);
+    final keyPair = SimpleKeyPairData(
+      privBytes,
+      publicKey: SimplePublicKey(pubBytes, type: KeyPairType.x25519),
+      type: KeyPairType.x25519,
+    );
+    return _DeviceKeyRecord(
+      keyPair: keyPair,
+      publicKeyBase64: pubB64,
+      keyVersion: keyVersion,
+    );
+  }
+
+  Future<List<_DeviceKeyRecord>> _loadOrCreateKeyring(String userId) async {
+    if (userId.isEmpty) return const [];
+    final cachedRing = _keyringCache[userId];
+    if (cachedRing != null && cachedRing.isNotEmpty) {
+      _identityCache[userId] = cachedRing.first;
+      return cachedRing;
+    }
 
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -146,67 +192,151 @@ class E2eeService {
 
       String? privB64;
       String? pubB64;
+      String? keyringRaw;
       try {
         privB64 = await _secureStorage.read(key: _privStorageKey(userId));
         pubB64 = await _secureStorage.read(key: _pubStorageKey(userId));
+        keyringRaw = await _secureStorage.read(key: _keyringStorageKey(userId));
       } catch (e) {
         debugPrint('[E2EE] SecureStorage read fallback error: $e');
       }
 
-      if (privB64 != null &&
-          privB64.isNotEmpty &&
-          pubB64 != null &&
-          pubB64.isNotEmpty) {
-        final privBytes = base64Decode(privB64);
-        final pubBytes = base64Decode(pubB64);
-        final keyPair = SimpleKeyPairData(
-          privBytes,
-          publicKey: SimplePublicKey(pubBytes, type: KeyPairType.x25519),
-          type: KeyPairType.x25519,
-        );
-        final record = _DeviceKeyRecord(
+      final records = <_DeviceKeyRecord>[];
+      final seenPubs = <String>{};
+
+      void addIfValid(String? priv, String? pub, int kv) {
+        if (priv == null || priv.isEmpty || pub == null || pub.isEmpty) return;
+        if (!seenPubs.add(pub)) return;
+        try {
+          records.add(
+            _recordFromBase64(privB64: priv, pubB64: pub, keyVersion: kv),
+          );
+        } catch (_) {}
+      }
+
+      addIfValid(privB64, pubB64, savedVer);
+
+      if (keyringRaw != null && keyringRaw.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(keyringRaw);
+          if (decoded is List) {
+            for (final item in decoded.whereType<Map>()) {
+              final map = Map<String, dynamic>.from(item);
+              final kv = map['kv'] is num ? (map['kv'] as num).toInt() : 1;
+              addIfValid(
+                map['priv']?.toString(),
+                map['pub']?.toString(),
+                kv,
+              );
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (records.isEmpty) {
+        final keyPair = await _x25519.newKeyPair();
+        final pubKey = await keyPair.extractPublicKey();
+        final newPubB64 = base64Encode(pubKey.bytes);
+        final created = _DeviceKeyRecord(
           keyPair: keyPair,
-          publicKeyBase64: pubB64,
+          publicKeyBase64: newPubB64,
           keyVersion: savedVer,
         );
-        _identityCache[userId] = record;
-        return record;
+        records.add(created);
+        await _persistKeyring(userId, records, active: created);
+      } else {
+        await _persistKeyring(userId, records, active: records.first);
       }
 
-      final keyPair = await _x25519.newKeyPair();
-      final privBytes = await keyPair.extractPrivateKeyBytes();
-      final pubKey = await keyPair.extractPublicKey();
-      final newPrivB64 = base64Encode(privBytes);
-      final newPubB64 = base64Encode(pubKey.bytes);
-
-      try {
-        await _secureStorage.write(
-          key: _privStorageKey(userId),
-          value: newPrivB64,
-        );
-        await _secureStorage.write(
-          key: _pubStorageKey(userId),
-          value: newPubB64,
-        );
-      } catch (e) {
-        debugPrint('[E2EE] SecureStorage write error: $e');
-      }
-
-      final record = _DeviceKeyRecord(
-        keyPair: keyPair,
-        publicKeyBase64: newPubB64,
-        keyVersion: savedVer,
-      );
-      _identityCache[userId] = record;
-      return record;
+      _keyringCache[userId] = records;
+      _identityCache[userId] = records.first;
+      return records;
     } catch (e) {
-      debugPrint('[E2EE] Failed to load or create identity key: $e');
-      return null;
+      debugPrint('[E2EE] Failed to load or create identity keyring: $e');
+      return const [];
     }
   }
 
+  Future<void> _persistKeyring(
+    String userId,
+    List<_DeviceKeyRecord> records, {
+    required _DeviceKeyRecord active,
+  }) async {
+    final ordered = <_DeviceKeyRecord>[
+      active,
+      ...records.where((r) => r.publicKeyBase64 != active.publicKeyBase64),
+    ];
+    final serialized = <Map<String, dynamic>>[];
+    String? activePrivB64;
+
+    for (final rec in ordered) {
+      final privBytes = await rec.keyPair.extractPrivateKeyBytes();
+      final privB64 = base64Encode(privBytes);
+      activePrivB64 ??= privB64;
+      serialized.add({
+        'priv': privB64,
+        'pub': rec.publicKeyBase64,
+        'kv': rec.keyVersion,
+      });
+    }
+
+    _keyringCache[userId] = ordered;
+    _identityCache[userId] = active;
+
+    try {
+      if (activePrivB64 != null) {
+        await _secureStorage.write(
+          key: _privStorageKey(userId),
+          value: activePrivB64,
+        );
+      }
+      await _secureStorage.write(
+        key: _pubStorageKey(userId),
+        value: active.publicKeyBase64,
+      );
+      await _secureStorage.write(
+        key: _keyringStorageKey(userId),
+        value: jsonEncode(serialized),
+      );
+    } catch (e) {
+      debugPrint('[E2EE] SecureStorage write error: $e');
+    }
+  }
+
+  Future<Set<String>> _loadSiblingPublicKeys(String userId) async {
+    final cached = _siblingPublicKeysCache[userId];
+    if (cached != null) return cached;
+    final set = <String>{};
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getStringList(_siblingPubsPrefsKey(userId));
+      if (raw != null) {
+        set.addAll(raw.map((e) => e.trim()).where((e) => e.isNotEmpty));
+      }
+    } catch (_) {}
+    _siblingPublicKeysCache[userId] = set;
+    return set;
+  }
+
+  Future<void> _rememberSiblingPublicKey(
+    String userId,
+    String publicKeyBase64,
+  ) async {
+    final pub = publicKeyBase64.trim();
+    if (userId.isEmpty || pub.isEmpty) return;
+    final set = await _loadSiblingPublicKeys(userId);
+    if (!set.add(pub)) return;
+    while (set.length > 8) {
+      set.remove(set.first);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_siblingPubsPrefsKey(userId), set.toList());
+    } catch (_) {}
+  }
+
   /// Ensures this device has an X25519 key pair in secure storage and its
-  /// public key is registered with `PUT /api/e2ee/keys/me`.
+  /// public key is registered with `PUT /api/e2ee/keys/me` when needed.
   Future<void> ensureIdentityKeyUploaded(AuthProvider authProvider) async {
     final userId = authProvider.currentUserId?.trim() ?? '';
     if (userId.isEmpty || authProvider.accessToken == null) return;
@@ -218,12 +348,51 @@ class E2eeService {
     }
 
     final future = () async {
-      final identity = await _loadOrCreateIdentityKey(userId);
-      if (identity == null) return;
+      final keyring = await _loadOrCreateKeyring(userId);
+      if (keyring.isEmpty) return;
+      var identity = keyring.first;
 
       final prefs = await SharedPreferences.getInstance();
       final uploadedPub = prefs.getString(_uploadedPubPrefsKey(userId));
-      if (uploadedPub == identity.publicKeyBase64) return;
+
+      final serverKey = await getPeerKey(
+        authProvider,
+        userId,
+        forceRefresh: true,
+      );
+      if (serverKey != null && serverKey.identityPublicKey.isNotEmpty) {
+        final existingIdx = keyring.indexWhere(
+          (r) => r.publicKeyBase64 == serverKey.identityPublicKey,
+        );
+        if (existingIdx != -1) {
+          final matching = keyring[existingIdx];
+          if (existingIdx != 0 || matching.keyVersion != serverKey.keyVersion) {
+            final updated = _DeviceKeyRecord(
+              keyPair: matching.keyPair,
+              publicKeyBase64: matching.publicKeyBase64,
+              keyVersion: serverKey.keyVersion,
+            );
+            await _persistKeyring(userId, keyring, active: updated);
+          }
+          await prefs.setString(
+            _uploadedPubPrefsKey(userId),
+            serverKey.identityPublicKey,
+          );
+          await prefs.setInt(_verPrefsKey(userId), serverKey.keyVersion);
+          return;
+        }
+
+        // Another device already owns this server key; remember it as a sibling
+        // device key so messages from us wrap for that device as well.
+        await _rememberSiblingPublicKey(userId, serverKey.identityPublicKey);
+        if (uploadedPub == identity.publicKeyBase64) {
+          // Wait for device-to-device sync rather than overwriting the newer
+          // device's key on the server.
+          return;
+        }
+      } else if (uploadedPub == identity.publicKeyBase64) {
+        return;
+      }
 
       try {
         final response = await authProvider
@@ -260,10 +429,18 @@ class E2eeService {
             identity.publicKeyBase64,
           );
           await prefs.setInt(_verPrefsKey(userId), version);
-          _identityCache[userId] = _DeviceKeyRecord(
+          final updated = _DeviceKeyRecord(
             keyPair: identity.keyPair,
             publicKeyBase64: identity.publicKeyBase64,
             keyVersion: version,
+          );
+          await _persistKeyring(userId, keyring, active: updated);
+          _peerKeyCache[userId] = PeerE2eeKey(
+            userId: userId,
+            identityPublicKey: updated.publicKeyBase64,
+            keyVersion: version,
+            algorithm: algorithmName,
+            fetchedAt: DateTime.now(),
           );
           debugPrint('[E2EE] Uploaded identity public key (v$version).');
         } else {
@@ -292,18 +469,23 @@ class E2eeService {
     AuthProvider authProvider,
     String userId, {
     int? expectedVersion,
+    bool forceRefresh = false,
   }) async {
     final uid = userId.trim();
     if (uid.isEmpty) return null;
 
+    PeerE2eeKey? staleFallback;
     final mem = _peerKeyCache[uid];
-    if (mem != null &&
-        mem.identityPublicKey.isNotEmpty &&
-        (expectedVersion == null || mem.keyVersion == expectedVersion)) {
-      return mem;
+    if (mem != null && mem.identityPublicKey.isNotEmpty) {
+      staleFallback = mem;
+      if (!forceRefresh &&
+          _isPeerKeyFresh(mem) &&
+          (expectedVersion == null || mem.keyVersion == expectedVersion)) {
+        return mem;
+      }
     }
 
-    if (expectedVersion == null) {
+    if (staleFallback == null || (!forceRefresh && expectedVersion == null)) {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_peerCachePrefsKey(uid));
       if (raw != null && raw.isNotEmpty) {
@@ -313,21 +495,27 @@ class E2eeService {
             fallbackUserId: uid,
           );
           if (parsed.identityPublicKey.isNotEmpty) {
-            _peerKeyCache[uid] = parsed;
-            return parsed;
+            staleFallback ??= parsed;
+            if (!forceRefresh &&
+                expectedVersion == null &&
+                _isPeerKeyFresh(parsed)) {
+              _peerKeyCache[uid] = parsed;
+              return parsed;
+            }
           }
         } catch (_) {}
       }
     }
 
     final missedAt = _missingPeerKeysAt[uid];
-    if (expectedVersion == null &&
+    if (!forceRefresh &&
+        expectedVersion == null &&
         missedAt != null &&
         DateTime.now().difference(missedAt) < _missingKeyRetryCooldown) {
-      return null;
+      return staleFallback;
     }
 
-    final cacheKey = '$uid:${expectedVersion ?? 'latest'}';
+    final cacheKey = '$uid:${expectedVersion ?? 'latest'}:$forceRefresh';
     final existing = _inFlightPeerFetch[cacheKey];
     if (existing != null) return existing;
 
@@ -347,7 +535,11 @@ class E2eeService {
 
         if (response.statusCode == 200) {
           final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-          final key = PeerE2eeKey.fromJson(decoded, fallbackUserId: uid);
+          final key = PeerE2eeKey.fromJson(
+            decoded,
+            fallbackUserId: uid,
+            fetchedAt: DateTime.now(),
+          );
           if (key.identityPublicKey.isNotEmpty) {
             _peerKeyCache[uid] = key;
             _missingPeerKeysAt.remove(uid);
@@ -364,7 +556,7 @@ class E2eeService {
       } catch (e) {
         debugPrint('[E2EE] Error fetching key for $uid: $e');
       }
-      return null;
+      return staleFallback;
     }();
 
     _inFlightPeerFetch[cacheKey] = future;
@@ -377,14 +569,18 @@ class E2eeService {
 
   Future<Map<String, PeerE2eeKey>> getBatchKeys(
     AuthProvider authProvider,
-    List<String> userIds,
-  ) async {
+    List<String> userIds, {
+    bool forceRefresh = false,
+  }) async {
     final result = <String, PeerE2eeKey>{};
     final toFetch = <String>[];
 
     for (final id in userIds.map((e) => e.trim()).where((e) => e.isNotEmpty)) {
       final cached = _peerKeyCache[id];
-      if (cached != null && cached.identityPublicKey.isNotEmpty) {
+      if (!forceRefresh &&
+          cached != null &&
+          cached.identityPublicKey.isNotEmpty &&
+          _isPeerKeyFresh(cached)) {
         result[id] = cached;
       } else {
         toFetch.add(id);
@@ -410,13 +606,24 @@ class E2eeService {
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
         final prefs = await SharedPreferences.getInstance();
+        final now = DateTime.now();
 
         void storeEntry(PeerE2eeKey key) {
           if (key.userId.isEmpty || key.identityPublicKey.isEmpty) return;
-          _peerKeyCache[key.userId] = key;
+          final stamped = PeerE2eeKey(
+            userId: key.userId,
+            identityPublicKey: key.identityPublicKey,
+            keyVersion: key.keyVersion,
+            algorithm: key.algorithm,
+            fetchedAt: now,
+          );
+          _peerKeyCache[key.userId] = stamped;
           _missingPeerKeysAt.remove(key.userId);
-          result[key.userId] = key;
-          prefs.setString(_peerCachePrefsKey(key.userId), jsonEncode(key.toJson()));
+          result[key.userId] = stamped;
+          prefs.setString(
+            _peerCachePrefsKey(key.userId),
+            jsonEncode(stamped.toJson()),
+          );
         }
 
         if (decoded is List) {
@@ -445,6 +652,15 @@ class E2eeService {
       }
     } catch (e) {
       debugPrint('[E2EE] Error fetching batch keys: $e');
+    }
+
+    // Fallback to stale cached keys if offline.
+    for (final id in toFetch) {
+      if (result.containsKey(id)) continue;
+      final mem = _peerKeyCache[id];
+      if (mem != null && mem.identityPublicKey.isNotEmpty) {
+        result[id] = mem;
+      }
     }
     return result;
   }
@@ -557,12 +773,53 @@ class E2eeService {
     final myUserId = authProvider.currentUserId?.trim() ?? '';
     if (myUserId.isEmpty) return null;
 
-    final myIdentity = await _loadOrCreateIdentityKey(myUserId);
-    if (myIdentity == null) return null;
+    final keyring = await _loadOrCreateKeyring(myUserId);
+    if (keyring.isEmpty) return null;
+    var myIdentity = keyring.first;
 
     final recipientKey = await getPeerKey(authProvider, recipientUserId);
     if (recipientKey == null || recipientKey.identityPublicKey.isEmpty) {
       return null;
+    }
+
+    // Check whether another device of the same account updated the server key.
+    final serverSelfKey = await getPeerKey(authProvider, myUserId);
+    if (serverSelfKey != null && serverSelfKey.identityPublicKey.isNotEmpty) {
+      final match = keyring
+          .where((r) => r.publicKeyBase64 == serverSelfKey.identityPublicKey)
+          .firstOrNull;
+      if (match != null) {
+        myIdentity = match;
+      } else {
+        await _rememberSiblingPublicKey(
+          myUserId,
+          serverSelfKey.identityPublicKey,
+        );
+      }
+    }
+
+    final siblingPubs = (await _loadSiblingPublicKeys(myUserId))
+        .where((p) => p != myIdentity.publicKeyBase64)
+        .toSet();
+    if (serverSelfKey != null &&
+        serverSelfKey.identityPublicKey.isNotEmpty &&
+        serverSelfKey.identityPublicKey != myIdentity.publicKeyBase64) {
+      siblingPubs.add(serverSelfKey.identityPublicKey);
+    }
+
+    // If sibling devices exist for the same user, wrap the message key for
+    // both the peer and every known own-device key so all devices decrypt.
+    if (siblingPubs.isNotEmpty) {
+      return encryptGroupMessage(
+        authProvider,
+        memberUserIds: [recipientUserId, myUserId],
+        plaintext: plaintext,
+        forcedKeys: {
+          recipientUserId: recipientKey,
+          myUserId: ?serverSelfKey,
+        },
+        extraSelfPublicKeys: siblingPubs,
+      );
     }
 
     try {
@@ -590,16 +847,37 @@ class E2eeService {
     AuthProvider authProvider, {
     required List<String> memberUserIds,
     required String plaintext,
+    Map<String, PeerE2eeKey>? forcedKeys,
+    Set<String>? extraSelfPublicKeys,
   }) async {
     final myUserId = authProvider.currentUserId?.trim() ?? '';
     if (myUserId.isEmpty) return null;
 
-    final myIdentity = await _loadOrCreateIdentityKey(myUserId);
-    if (myIdentity == null) return null;
+    final keyring = await _loadOrCreateKeyring(myUserId);
+    if (keyring.isEmpty) return null;
+    var myIdentity = keyring.first;
 
     final targets = {...memberUserIds, myUserId}.toList();
     final batchKeys = await getBatchKeys(authProvider, targets);
+    if (forcedKeys != null) {
+      batchKeys.addAll(forcedKeys);
+    }
     if (batchKeys.isEmpty) return null;
+
+    final serverSelfKey = batchKeys[myUserId];
+    if (serverSelfKey != null && serverSelfKey.identityPublicKey.isNotEmpty) {
+      final match = keyring
+          .where((r) => r.publicKeyBase64 == serverSelfKey.identityPublicKey)
+          .firstOrNull;
+      if (match != null) {
+        myIdentity = match;
+      } else {
+        await _rememberSiblingPublicKey(
+          myUserId,
+          serverSelfKey.identityPublicKey,
+        );
+      }
+    }
 
     try {
       // 1. Generate one random AES-256 message key and encrypt the message once.
@@ -625,8 +903,8 @@ class E2eeService {
         };
       }
 
-      // Ensure sender can always decrypt their own group message even if
-      // backend batch lookup didn't echo myUserId.
+      // Ensure sender can always decrypt their own message even if
+      // backend batch lookup didn't echo myUserId or rotated to another device.
       if (!wrappedKeys.containsKey(myUserId)) {
         final selfPairKey = await _derivePairwiseAesKey(
           myIdentity: myIdentity,
@@ -640,13 +918,38 @@ class E2eeService {
         };
       }
 
+      // Also wrap for every known own-device key (active, keyring, sibling pubs)
+      // keyed by that device's public key under `selfKeys`.
+      final ownPubKeys = <String>{
+        myIdentity.publicKeyBase64,
+        for (final rec in keyring) rec.publicKeyBase64,
+        ...await _loadSiblingPublicKeys(myUserId),
+        ...?extraSelfPublicKeys,
+        if (serverSelfKey != null && serverSelfKey.identityPublicKey.isNotEmpty)
+          serverSelfKey.identityPublicKey,
+      };
+      final selfKeys = <String, Map<String, dynamic>>{};
+      for (final pub in ownPubKeys) {
+        final pairKey = await _derivePairwiseAesKey(
+          myIdentity: myIdentity,
+          peerPublicKeyBase64: pub,
+        );
+        final wrapped = await _aesGcmEncryptBytes(msgKeyBytes, pairKey);
+        selfKeys[pub] = {
+          'iv': wrapped.ivBase64,
+          'k': wrapped.ciphertextBase64,
+        };
+      }
+
       final envelope = jsonEncode({
         'v': 1,
         'alg': 'X25519-AES-GCM-GROUP',
         'senderKeyVersion': myIdentity.keyVersion,
+        'spub': myIdentity.publicKeyBase64,
         'iv': msgEncrypted.ivBase64,
         'ciphertext': msgEncrypted.ciphertextBase64,
         'keys': wrappedKeys,
+        if (selfKeys.isNotEmpty) 'selfKeys': selfKeys,
       });
 
       return EncryptedMessagePayload(
@@ -681,50 +984,55 @@ class E2eeService {
       return message.copyWith(decryptedContent: cachedPlain);
     }
 
-    final myIdentity = await _loadOrCreateIdentityKey(myUserId);
-    if (myIdentity == null) return message;
+    final keyring = await _loadOrCreateKeyring(myUserId);
+    if (keyring.isEmpty) return message;
 
-    try {
-      final rawContent = message.content.trim();
-      String? plaintext;
+    for (final forceRefresh in const [false, true]) {
+      try {
+        final rawContent = message.content.trim();
+        String? plaintext;
 
-      if (rawContent.startsWith('{')) {
-        // Possible group envelope JSON
-        Map<String, dynamic>? envelope;
-        try {
-          final decoded = jsonDecode(rawContent);
-          if (decoded is Map<String, dynamic> &&
-              decoded.containsKey('keys') &&
-              decoded.containsKey('ciphertext')) {
-            envelope = decoded;
+        if (rawContent.startsWith('{')) {
+          Map<String, dynamic>? envelope;
+          try {
+            final decoded = jsonDecode(rawContent);
+            if (decoded is Map<String, dynamic> &&
+                decoded.containsKey('keys') &&
+                decoded.containsKey('ciphertext')) {
+              envelope = decoded;
+            }
+          } catch (_) {}
+
+          if (envelope != null) {
+            plaintext = await _decryptGroupEnvelope(
+              authProvider,
+              myUserId: myUserId,
+              keyring: keyring,
+              message: message,
+              envelope: envelope,
+              forceRefreshKeys: forceRefresh,
+            );
           }
-        } catch (_) {}
-
-        if (envelope != null) {
-          plaintext = await _decryptGroupEnvelope(
-            authProvider,
-            myUserId: myUserId,
-            myIdentity: myIdentity,
-            message: message,
-            envelope: envelope,
-          );
         }
-      }
 
-      plaintext ??= await _decryptDirectCiphertext(
-        authProvider,
-        myUserId: myUserId,
-        myIdentity: myIdentity,
-        message: message,
-        conversation: conversation,
-      );
+        plaintext ??= await _decryptDirectCiphertext(
+          authProvider,
+          myUserId: myUserId,
+          keyring: keyring,
+          message: message,
+          conversation: conversation,
+          forceRefreshKeys: forceRefresh,
+        );
 
-      if (plaintext != null) {
-        rememberPlaintext(myUserId, message, plaintext);
-        return message.copyWith(decryptedContent: plaintext);
+        if (plaintext != null) {
+          rememberPlaintext(myUserId, message, plaintext);
+          return message.copyWith(decryptedContent: plaintext);
+        }
+      } catch (e) {
+        debugPrint(
+          '[E2EE] Decrypt error (refresh=$forceRefresh) on message ${message.id}: $e',
+        );
       }
-    } catch (e) {
-      debugPrint('[E2EE] Decrypt error on message ${message.id}: $e');
     }
     return message;
   }
@@ -732,62 +1040,110 @@ class E2eeService {
   Future<String?> _decryptGroupEnvelope(
     AuthProvider authProvider, {
     required String myUserId,
-    required _DeviceKeyRecord myIdentity,
+    required List<_DeviceKeyRecord> keyring,
     required MessageResponse message,
     required Map<String, dynamic> envelope,
+    required bool forceRefreshKeys,
   }) async {
-    final keysMap = envelope['keys'];
-    if (keysMap is! Map) return null;
-    final myEntryRaw = keysMap[myUserId];
-    if (myEntryRaw is! Map) return null;
-
-    final wrapIv = myEntryRaw['iv']?.toString();
-    final wrappedKey = myEntryRaw['k']?.toString();
     final msgIv = (envelope['iv'] ?? message.encryptionIv)?.toString();
     final ciphertext = envelope['ciphertext']?.toString();
-    if (wrapIv == null ||
-        wrappedKey == null ||
-        msgIv == null ||
-        ciphertext == null) {
-      return null;
+    if (msgIv == null || ciphertext == null) return null;
+
+    final spub = envelope['spub']?.toString().trim();
+    final senderPubCandidates = <String>[];
+    void addSenderPub(String? p) {
+      final trimmed = p?.trim();
+      if (trimmed != null &&
+          trimmed.isNotEmpty &&
+          !senderPubCandidates.contains(trimmed)) {
+        senderPubCandidates.add(trimmed);
+      }
     }
 
-    String? senderPub;
     if (message.senderId == myUserId) {
-      senderPub = myIdentity.publicKeyBase64;
+      addSenderPub(spub);
+      for (final rec in keyring) {
+        addSenderPub(rec.publicKeyBase64);
+      }
     } else {
       final senderKey = await getPeerKey(
         authProvider,
         message.senderId,
-        expectedVersion: message.senderKeyVersion,
+        expectedVersion: forceRefreshKeys ? null : message.senderKeyVersion,
+        forceRefresh: forceRefreshKeys,
       );
-      senderPub = senderKey?.identityPublicKey;
+      addSenderPub(senderKey?.identityPublicKey);
+      addSenderPub(spub);
     }
-    if (senderPub == null || senderPub.isEmpty) return null;
 
-    final pairKey = await _derivePairwiseAesKey(
-      myIdentity: myIdentity,
-      peerPublicKeyBase64: senderPub,
-    );
-    final msgKeyBytes = await _aesGcmDecryptBytes(
-      ciphertextBase64: wrappedKey,
-      ivBase64: wrapIv,
-      key: pairKey,
-    );
-    final msgPlainBytes = await _aesGcmDecryptBytes(
-      ciphertextBase64: ciphertext,
-      ivBase64: msgIv,
-      key: SecretKey(msgKeyBytes),
-    );
-    return utf8.decode(msgPlainBytes);
+    if (senderPubCandidates.isEmpty) return null;
+
+    final selfKeysRaw = envelope['selfKeys'];
+    final keysMap = envelope['keys'];
+    final myEntryRaw = keysMap is Map ? keysMap[myUserId] : null;
+
+    final attempts = <({
+      _DeviceKeyRecord identity,
+      String wrapIv,
+      String wrappedKey,
+    })>[];
+
+    if (selfKeysRaw is Map) {
+      for (final rec in keyring) {
+        final entry = selfKeysRaw[rec.publicKeyBase64];
+        if (entry is Map) {
+          final wIv = entry['iv']?.toString();
+          final wKey = entry['k']?.toString();
+          if (wIv != null && wKey != null) {
+            attempts.add((identity: rec, wrapIv: wIv, wrappedKey: wKey));
+          }
+        }
+      }
+    }
+
+    if (myEntryRaw is Map) {
+      final wIv = myEntryRaw['iv']?.toString();
+      final wKey = myEntryRaw['k']?.toString();
+      if (wIv != null && wKey != null) {
+        for (final rec in keyring) {
+          attempts.add((identity: rec, wrapIv: wIv, wrappedKey: wKey));
+        }
+      }
+    }
+
+    for (final attempt in attempts) {
+      for (final senderPub in senderPubCandidates) {
+        try {
+          final pairKey = await _derivePairwiseAesKey(
+            myIdentity: attempt.identity,
+            peerPublicKeyBase64: senderPub,
+          );
+          final msgKeyBytes = await _aesGcmDecryptBytes(
+            ciphertextBase64: attempt.wrappedKey,
+            ivBase64: attempt.wrapIv,
+            key: pairKey,
+          );
+          final msgPlainBytes = await _aesGcmDecryptBytes(
+            ciphertextBase64: ciphertext,
+            ivBase64: msgIv,
+            key: SecretKey(msgKeyBytes),
+          );
+          return utf8.decode(msgPlainBytes);
+        } catch (_) {
+          // Try next key/sender combination.
+        }
+      }
+    }
+    return null;
   }
 
   Future<String?> _decryptDirectCiphertext(
     AuthProvider authProvider, {
     required String myUserId,
-    required _DeviceKeyRecord myIdentity,
+    required List<_DeviceKeyRecord> keyring,
     required MessageResponse message,
     ConversationResponse? conversation,
+    required bool forceRefreshKeys,
   }) async {
     final iv = message.encryptionIv?.trim();
     if (iv == null || iv.isEmpty) return null;
@@ -806,21 +1162,233 @@ class E2eeService {
     final peerKey = await getPeerKey(
       authProvider,
       peerUserId,
-      expectedVersion:
-          message.senderId != myUserId ? message.senderKeyVersion : null,
+      expectedVersion: (!forceRefreshKeys && message.senderId != myUserId)
+          ? message.senderKeyVersion
+          : null,
+      forceRefresh: forceRefreshKeys,
     );
     if (peerKey == null || peerKey.identityPublicKey.isEmpty) return null;
 
-    final aesKey = await _derivePairwiseAesKey(
+    for (final identity in keyring) {
+      try {
+        final aesKey = await _derivePairwiseAesKey(
+          myIdentity: identity,
+          peerPublicKeyBase64: peerKey.identityPublicKey,
+        );
+        final plainBytes = await _aesGcmDecryptBytes(
+          ciphertextBase64: message.content,
+          ivBase64: iv,
+          key: aesKey,
+        );
+        return utf8.decode(plainBytes);
+      } catch (_) {
+        // Try next key in keyring.
+      }
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. Multi-Device Encrypted Key Sync (over STOMP /app/signal/$userId)
+  // ---------------------------------------------------------------------------
+
+  Future<Map<String, dynamic>?> buildKeySyncRequest(
+    AuthProvider authProvider, {
+    required String deviceId,
+  }) async {
+    final userId = authProvider.currentUserId?.trim() ?? '';
+    if (userId.isEmpty || deviceId.isEmpty) return null;
+    final keyring = await _loadOrCreateKeyring(userId);
+    if (keyring.isEmpty) return null;
+    return {
+      'type': 'E2EE_KEY_SYNC_REQUEST',
+      'fromUserId': userId,
+      'deviceId': deviceId,
+      'publicKey': keyring.first.publicKeyBase64,
+      'keyVersion': keyring.first.keyVersion,
+    };
+  }
+
+  Future<Map<String, dynamic>?> _encryptKeyBundleForPeer({
+    required String userId,
+    required String myDeviceId,
+    required String targetDeviceId,
+    required String targetPublicKey,
+    required bool replyBack,
+  }) async {
+    final keyring = await _loadOrCreateKeyring(userId);
+    if (keyring.isEmpty || targetPublicKey.isEmpty) return null;
+    final myIdentity = keyring.first;
+    final siblingPubs = await _loadSiblingPublicKeys(userId);
+
+    final serializedKeys = <Map<String, dynamic>>[];
+    for (final rec in keyring) {
+      final privBytes = await rec.keyPair.extractPrivateKeyBytes();
+      serializedKeys.add({
+        'priv': base64Encode(privBytes),
+        'pub': rec.publicKeyBase64,
+        'kv': rec.keyVersion,
+      });
+    }
+
+    final bundleJson = jsonEncode({
+      'keys': serializedKeys,
+      'siblingPubs': siblingPubs.toList(),
+    });
+    final transportKey = await _derivePairwiseAesKey(
       myIdentity: myIdentity,
-      peerPublicKeyBase64: peerKey.identityPublicKey,
+      peerPublicKeyBase64: targetPublicKey,
     );
-    final plainBytes = await _aesGcmDecryptBytes(
-      ciphertextBase64: message.content,
-      ivBase64: iv,
-      key: aesKey,
+    final encrypted = await _aesGcmEncryptBytes(
+      utf8.encode(bundleJson),
+      transportKey,
     );
-    return utf8.decode(plainBytes);
+
+    return {
+      'type': 'E2EE_KEY_SYNC_BUNDLE',
+      'fromUserId': userId,
+      'deviceId': myDeviceId,
+      'targetDeviceId': targetDeviceId,
+      'senderPublicKey': myIdentity.publicKeyBase64,
+      'iv': encrypted.ivBase64,
+      'ciphertext': encrypted.ciphertextBase64,
+      'replyBack': replyBack,
+    };
+  }
+
+  Future<({bool keysImported, Map<String, dynamic>? replyPayload})>
+      handleKeySyncSignal(
+    AuthProvider authProvider,
+    Map<String, dynamic> msg, {
+    required String myDeviceId,
+  }) async {
+    final userId = authProvider.currentUserId?.trim() ?? '';
+    if (userId.isEmpty || myDeviceId.isEmpty) {
+      return (keysImported: false, replyPayload: null);
+    }
+
+    final fromUser = msg['fromUserId']?.toString().trim() ?? '';
+    final senderDeviceId = msg['deviceId']?.toString().trim() ?? '';
+    if (fromUser != userId ||
+        senderDeviceId.isEmpty ||
+        senderDeviceId == myDeviceId) {
+      return (keysImported: false, replyPayload: null);
+    }
+
+    final rawType = msg['type']?.toString().toUpperCase();
+    if (rawType == 'E2EE_KEY_SYNC_REQUEST') {
+      final requesterPub = msg['publicKey']?.toString().trim() ?? '';
+      if (requesterPub.isEmpty) {
+        return (keysImported: false, replyPayload: null);
+      }
+      await _rememberSiblingPublicKey(userId, requesterPub);
+      final reply = await _encryptKeyBundleForPeer(
+        userId: userId,
+        myDeviceId: myDeviceId,
+        targetDeviceId: senderDeviceId,
+        targetPublicKey: requesterPub,
+        replyBack: true,
+      );
+      return (keysImported: false, replyPayload: reply);
+    }
+
+    if (rawType == 'E2EE_KEY_SYNC_BUNDLE') {
+      final targetDev = msg['targetDeviceId']?.toString().trim() ?? '';
+      if (targetDev.isNotEmpty && targetDev != myDeviceId) {
+        return (keysImported: false, replyPayload: null);
+      }
+      final senderPub = msg['senderPublicKey']?.toString().trim() ?? '';
+      final iv = msg['iv']?.toString().trim() ?? '';
+      final ciphertext = msg['ciphertext']?.toString().trim() ?? '';
+      if (senderPub.isEmpty || iv.isEmpty || ciphertext.isEmpty) {
+        return (keysImported: false, replyPayload: null);
+      }
+
+      await _rememberSiblingPublicKey(userId, senderPub);
+      final keyring = await _loadOrCreateKeyring(userId);
+      if (keyring.isEmpty) {
+        return (keysImported: false, replyPayload: null);
+      }
+
+      List<int>? plainBytes;
+      for (final rec in keyring) {
+        try {
+          final transportKey = await _derivePairwiseAesKey(
+            myIdentity: rec,
+            peerPublicKeyBase64: senderPub,
+          );
+          plainBytes = await _aesGcmDecryptBytes(
+            ciphertextBase64: ciphertext,
+            ivBase64: iv,
+            key: transportKey,
+          );
+          break;
+        } catch (_) {}
+      }
+      if (plainBytes == null) {
+        return (keysImported: false, replyPayload: null);
+      }
+
+      final decoded = jsonDecode(utf8.decode(plainBytes));
+      if (decoded is! Map<String, dynamic>) {
+        return (keysImported: false, replyPayload: null);
+      }
+
+      final incomingKeys = (decoded['keys'] as List?) ?? const [];
+      final updatedRing = List<_DeviceKeyRecord>.from(keyring);
+      final knownPubs = updatedRing.map((r) => r.publicKeyBase64).toSet();
+      var importedNew = false;
+
+      for (final item in incomingKeys.whereType<Map>()) {
+        final priv = item['priv']?.toString() ?? '';
+        final pub = item['pub']?.toString() ?? '';
+        final kv = item['kv'] is num ? (item['kv'] as num).toInt() : 1;
+        if (priv.isEmpty || pub.isEmpty) continue;
+        await _rememberSiblingPublicKey(userId, pub);
+        if (knownPubs.add(pub)) {
+          try {
+            updatedRing.add(
+              _recordFromBase64(privB64: priv, pubB64: pub, keyVersion: kv),
+            );
+            importedNew = true;
+          } catch (_) {}
+        }
+      }
+
+      final siblingList = (decoded['siblingPubs'] as List?) ?? const [];
+      for (final pub in siblingList) {
+        await _rememberSiblingPublicKey(userId, pub.toString());
+      }
+
+      if (importedNew) {
+        // Keep whichever key is currently registered on the server active when
+        // present in the merged keyring, otherwise retain our active key.
+        var active = updatedRing.first;
+        final serverKey = await getPeerKey(authProvider, userId);
+        if (serverKey != null) {
+          final match = updatedRing
+              .where((r) => r.publicKeyBase64 == serverKey.identityPublicKey)
+              .firstOrNull;
+          if (match != null) active = match;
+        }
+        await _persistKeyring(userId, updatedRing, active: active);
+      }
+
+      Map<String, dynamic>? reply;
+      if (msg['replyBack'] == true) {
+        reply = await _encryptKeyBundleForPeer(
+          userId: userId,
+          myDeviceId: myDeviceId,
+          targetDeviceId: senderDeviceId,
+          targetPublicKey: senderPub,
+          replyBack: false,
+        );
+      }
+
+      return (keysImported: importedNew, replyPayload: reply);
+    }
+
+    return (keysImported: false, replyPayload: null);
   }
 
   Future<List<MessageResponse>> decryptMessages(
