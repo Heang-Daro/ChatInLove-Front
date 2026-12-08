@@ -214,11 +214,19 @@ messaging.onBackgroundMessage((payload) => {
     data.title ||
     'In Love';
   const isEncrypted = data.isEncrypted === true || data.isEncrypted === 'true';
+  const msgType = String(data.messageType || data.type || '').toUpperCase();
+  const encryptedFallback =
+    msgType === 'IMAGE'
+      ? '🔒 New encrypted photo'
+      : msgType === 'VIDEO'
+        ? '🔒 New encrypted video'
+        : '🔒 New encrypted message';
   const rawBody =
     data.body ||
+    data.preview ||
     data.previewText ||
     (!isEncrypted ? (data.content || data.message) : '') ||
-    (isEncrypted ? '🔒 New encrypted message' : 'Sent you a message');
+    (isEncrypted ? encryptedFallback : 'Sent you a message');
   const body = stripMarkdownPreview(rawBody) || rawBody;
 
   return self.registration.showNotification(title, {

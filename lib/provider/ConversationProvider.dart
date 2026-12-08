@@ -1973,6 +1973,7 @@ class ConversationProvider extends ChangeNotifier {
     MessageType type = MessageType.TEXT,
     String? existingTempId,
     String? callbackData,
+    MessageMetadata? metadata,
     bool forceE2eeEncrypt = false,
   }) async {
     _errorMessage = null;
@@ -1993,6 +1994,8 @@ class ConversationProvider extends ChangeNotifier {
         "isEncrypted": false,
         if (callbackData != null && callbackData.isNotEmpty)
           "callbackData": callbackData,
+        if (metadata != null && metadata.toJson().isNotEmpty)
+          "metadata": metadata.toJson(),
       };
 
       EncryptedMessagePayload? encryptedPayload;
@@ -2010,6 +2013,12 @@ class ConversationProvider extends ChangeNotifier {
                 plaintext: content,
               );
           if (encryptedPayload != null) {
+            if (encryptedPayload.content.length > 65536) {
+              _errorMessage =
+                  "Encrypted message payload exceeds maximum 65,536 characters.";
+              _markOptimisticFailed(tempId, _errorMessage!);
+              return false;
+            }
             bodyPayload["content"] = encryptedPayload.content;
             bodyPayload["isEncrypted"] = true;
             bodyPayload["encryptionAlgorithm"] =
@@ -2190,6 +2199,10 @@ class ConversationProvider extends ChangeNotifier {
         customMimeType: 'application/octet-stream',
         precomputedSha256: encryptedBlob.sha256Checksum,
         isEncrypted: true,
+        onRefreshToken: () async {
+          final ok = await authProvider.refreshAccessToken();
+          return ok ? authProvider.accessToken : null;
+        },
         onProgress: onProgress,
       );
 
@@ -2203,8 +2216,9 @@ class ConversationProvider extends ChangeNotifier {
           opaqueName,
           isEncrypted: true,
           sha256Checksum: encryptedBlob.sha256Checksum,
+          conversationId: conversationId,
         );
-        remoteUrl = (data?['url'] ?? data?['fileUrl'])?.toString().trim();
+        remoteUrl = (data?['fileUrl'] ?? data?['url'])?.toString().trim();
       }
 
       if (remoteUrl == null || remoteUrl.isEmpty) {
@@ -2214,6 +2228,9 @@ class ConversationProvider extends ChangeNotifier {
       }
 
       final descriptor = encryptedBlob.buildDescriptor(remoteUrl);
+      final mediaObjectId = ResumableUploadManager.extractMediaObjectId(
+        remoteUrl,
+      );
       final myUserId = authProvider.currentUserId?.trim() ?? '';
       await EncryptedMediaService.instance.precacheSenderPlainFile(
         userId: myUserId,
@@ -2227,6 +2244,9 @@ class ConversationProvider extends ChangeNotifier {
         descriptor.toJsonString(),
         type: mediaType,
         existingTempId: tempId,
+        metadata: mediaObjectId != null
+            ? MessageMetadata(mediaObjectId: mediaObjectId)
+            : null,
         forceE2eeEncrypt: true,
       );
     } catch (e) {
@@ -2290,14 +2310,39 @@ class ConversationProvider extends ChangeNotifier {
           .encryptBytesChunked(plainBytes, mimeType: mimeType);
 
       final opaqueName = 'enc_${const Uuid().v4()}.bin';
-      final data = await _uploadFileRaw(
-        authProvider,
-        encryptedBlob.encryptedBytes!,
-        opaqueName,
-        isEncrypted: true,
-        sha256Checksum: encryptedBlob.sha256Checksum,
-      );
-      final remoteUrl = (data?['url'] ?? data?['fileUrl'])?.toString().trim();
+      final encBytes = encryptedBlob.encryptedBytes!;
+      String? remoteUrl;
+      final token = authProvider.accessToken;
+      if (token != null &&
+          token.isNotEmpty &&
+          encBytes.length > ResumableUploadManager.chunkSize) {
+        remoteUrl = await ResumableUploadManager().uploadBytes(
+          bytes: encBytes,
+          conversationId: conversationId,
+          messageType: mediaType,
+          accessToken: token,
+          displayLabel: opaqueName,
+          customMimeType: 'application/octet-stream',
+          precomputedSha256: encryptedBlob.sha256Checksum,
+          isEncrypted: true,
+          onRefreshToken: () async {
+            final ok = await authProvider.refreshAccessToken();
+            return ok ? authProvider.accessToken : null;
+          },
+        );
+      }
+
+      if (remoteUrl == null || remoteUrl.isEmpty) {
+        final data = await _uploadFileRaw(
+          authProvider,
+          encBytes,
+          opaqueName,
+          isEncrypted: true,
+          sha256Checksum: encryptedBlob.sha256Checksum,
+          conversationId: conversationId,
+        );
+        remoteUrl = (data?['fileUrl'] ?? data?['url'])?.toString().trim();
+      }
       if (remoteUrl == null || remoteUrl.isEmpty) {
         _errorMessage = "Encrypted media upload failed. Tap to retry.";
         _markOptimisticFailed(tempId, _errorMessage!);
@@ -2305,6 +2350,9 @@ class ConversationProvider extends ChangeNotifier {
       }
 
       final descriptor = encryptedBlob.buildDescriptor(remoteUrl);
+      final mediaObjectId = ResumableUploadManager.extractMediaObjectId(
+        remoteUrl,
+      );
       EncryptedMediaService.instance.precacheSenderWebBytes(
         userId: authProvider.currentUserId?.trim() ?? '',
         plainBytes: plainBytes,
@@ -2317,6 +2365,9 @@ class ConversationProvider extends ChangeNotifier {
         descriptor.toJsonString(),
         type: mediaType,
         existingTempId: tempId,
+        metadata: mediaObjectId != null
+            ? MessageMetadata(mediaObjectId: mediaObjectId)
+            : null,
         forceE2eeEncrypt: true,
       );
     } catch (e) {
@@ -2361,16 +2412,24 @@ class ConversationProvider extends ChangeNotifier {
       conversationId: conversationId,
       messageType: mediaType,
       accessToken: token,
+      onRefreshToken: () async {
+        final ok = await authProvider.refreshAccessToken();
+        return ok ? authProvider.accessToken : null;
+      },
       onProgress: onProgress,
     );
 
     if (url != null) {
+      final mediaObjectId = ResumableUploadManager.extractMediaObjectId(url);
       return await sendMessage(
         authProvider,
         conversationId,
         url,
         type: mediaType,
         existingTempId: tempId,
+        metadata: mediaObjectId != null
+            ? MessageMetadata(mediaObjectId: mediaObjectId)
+            : null,
       );
     } else {
       _errorMessage =
@@ -2386,6 +2445,7 @@ class ConversationProvider extends ChangeNotifier {
     String fileName, {
     bool isEncrypted = false,
     String? sha256Checksum,
+    String? conversationId,
   }) async {
     try {
       final uri = Uri.parse('$REST_URL/api/files/upload');
@@ -2397,7 +2457,10 @@ class ConversationProvider extends ChangeNotifier {
               request.fields['isEncrypted'] = 'true';
             }
             if (sha256Checksum != null && sha256Checksum.isNotEmpty) {
-              request.fields['fileHash'] = sha256Checksum;
+              request.fields['fileHash'] = sha256Checksum.toLowerCase();
+            }
+            if (conversationId != null && conversationId.isNotEmpty) {
+              request.fields['conversationId'] = conversationId;
             }
             request.files.add(
               http.MultipartFile.fromBytes(

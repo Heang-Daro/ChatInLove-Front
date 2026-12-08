@@ -412,12 +412,22 @@ class StompService {
     String? encryptionAlgorithm,
     int? senderKeyVersion,
     String? encryptionIv,
+    Map<String, dynamic>? metadata,
   }) {
     if (_isConnected && _stompClient != null) {
+      if (isEncrypted && content.length > 65536) {
+        debugPrint(
+          'Cannot send STOMP message: encrypted content exceeds 65,536 chars.',
+        );
+        return;
+      }
       final bodyMap = <String, dynamic>{'content': content};
       if (type != null) {
         bodyMap['type'] = type.name.toUpperCase();
         bodyMap['messageType'] = type.name.toUpperCase();
+      }
+      if (metadata != null && metadata.isNotEmpty) {
+        bodyMap['metadata'] = metadata;
       }
       if (isEncrypted) {
         bodyMap['isEncrypted'] = true;
@@ -431,9 +441,16 @@ class StompService {
           bodyMap['encryptionIv'] = encryptionIv;
         }
       }
+      final encoded = json.encode(bodyMap);
+      if (utf8.encode(encoded).length > 128 * 1024) {
+        debugPrint(
+          'Cannot send STOMP message: encoded payload exceeds 128 KB limit.',
+        );
+        return;
+      }
       _stompClient!.send(
         destination: '/app/chat.send/$conversationId',
-        body: json.encode(bodyMap),
+        body: encoded,
       );
       debugPrint('>>> SENT MESSAGE TO /app/chat.send/$conversationId (type: ${type?.name}, encrypted: $isEncrypted) <<<');
     } else {

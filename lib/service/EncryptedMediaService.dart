@@ -754,6 +754,10 @@ class EncryptedMediaService {
           fileName: encFile.uri.pathSegments.last,
           targetFileOverride: encFile,
           accessToken: authProvider.accessToken,
+          onRefreshToken: () async {
+            final ok = await authProvider.refreshAccessToken();
+            return ok ? authProvider.accessToken : null;
+          },
           onProgress: (p) => onProgress?.call(p * 0.85),
         );
         if (downloaded == null || !await downloaded.exists()) {
@@ -820,19 +824,34 @@ class EncryptedMediaService {
     if (inflight != null) return inflight;
 
     final future = () async {
-      final token = authProvider.accessToken;
+      var token = authProvider.accessToken;
       final url = resolveFileUrl(descriptor.mediaUrl);
-      final resp = await _webDio.get<List<int>>(
-        url,
-        options: Options(
-          responseType: ResponseType.bytes,
-          headers: {
-            if (token != null && token.isNotEmpty)
-              'Authorization': 'Bearer $token',
-          },
-        ),
-      );
-      final data = resp.data;
+      Response<List<int>>? resp;
+      for (var authAttempt = 0; authAttempt < 2; authAttempt++) {
+        try {
+          resp = await _webDio.get<List<int>>(
+            url,
+            options: Options(
+              responseType: ResponseType.bytes,
+              headers: {
+                if (token != null && token.isNotEmpty)
+                  'Authorization': 'Bearer $token',
+              },
+            ),
+          );
+          break;
+        } on DioException catch (e) {
+          if (e.response?.statusCode == 401 && authAttempt == 0) {
+            final refreshed = await authProvider.refreshAccessToken();
+            if (refreshed) {
+              token = authProvider.accessToken;
+              continue;
+            }
+          }
+          rethrow;
+        }
+      }
+      final data = resp?.data;
       if (data == null || data.isEmpty) return null;
 
       final plain = await verifyAndDecryptBytesChunked(

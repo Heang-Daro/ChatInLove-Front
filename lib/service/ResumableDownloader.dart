@@ -6,24 +6,35 @@ import 'package:path_provider/path_provider.dart';
 /// Fault-tolerant resumable file downloader.
 ///
 /// Features:
-/// 1. Saves partial chunks to a `.part` file.
-/// 2. Detects existing file length on restart and sends `Range: bytes=$length-`.
-/// 3. Renames `.part` to final file only upon 100% completion.
+/// 1. Sends `Authorization: Bearer <jwt>` on `HEAD` and `GET /api/media/files/{opaqueId}`
+///    (and refreshes expired tokens on `401` via [onRefreshToken]).
+/// 2. Verifies range support & partial length via `HEAD` before resuming `.part`.
+/// 3. Properly distinguishes `206 Partial Content` (append) vs `200 OK` (truncate/write)
+///    and recovers from `416 Range Not Satisfiable`.
 class ResumableDownloader {
   static final ResumableDownloader _instance = ResumableDownloader._internal();
   factory ResumableDownloader() => _instance;
-  ResumableDownloader._internal();
 
-  final Dio _dio = Dio(BaseOptions(
-    connectTimeout: const Duration(seconds: 20),
-    receiveTimeout: const Duration(seconds: 60),
-  ));
+  ResumableDownloader._internal()
+      : _dio = Dio(
+          BaseOptions(
+            connectTimeout: const Duration(seconds: 20),
+            receiveTimeout: const Duration(seconds: 60),
+          ),
+        );
+
+  @visibleForTesting
+  ResumableDownloader.forTest(Dio dio) : _dio = dio;
+
+  final Dio _dio;
 
   Future<File?> download({
     required String fileUrl,
     required String fileName,
     File? targetFileOverride,
     String? accessToken,
+    Future<String?> Function()? onRefreshToken,
+    bool verifyHeadOnResume = true,
     Function(double progress)? onProgress,
   }) async {
     try {
@@ -37,51 +48,169 @@ class ResumableDownloader {
         return finalFile;
       }
 
+      var token = accessToken;
       int existingLength = 0;
       if (await partFile.exists()) {
         existingLength = await partFile.length();
       }
 
-      final headers = <String, dynamic>{
-        if (accessToken != null && accessToken.isNotEmpty) 'Authorization': 'Bearer $accessToken',
-      };
-
-      if (existingLength > 0) {
-        headers['Range'] = 'bytes=$existingLength-';
-      }
-
-      final response = await _dio.get<ResponseBody>(
-        fileUrl,
-        options: Options(
-          responseType: ResponseType.stream,
-          headers: headers,
-        ),
-      );
-
-      final totalHeader = response.headers.value('Content-Length');
-      final totalBytes = (totalHeader != null ? int.parse(totalHeader) : 0) + existingLength;
-
-      final sink = partFile.openWrite(mode: FileMode.append);
-      int received = existingLength;
-
-      await for (final chunk in response.data!.stream) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (totalBytes > 0) {
-          onProgress?.call((received / totalBytes).clamp(0.0, 1.0));
+      if (verifyHeadOnResume && existingLength > 0) {
+        final headCheck = await _probeHead(
+          fileUrl: fileUrl,
+          accessToken: token,
+          onRefreshToken: onRefreshToken,
+          onTokenUpdated: (next) => token = next,
+        );
+        if (headCheck == null &&
+            await partFile.exists() &&
+            existingLength > 0) {
+          // If HEAD failed due to auth/403, download GET will handle/abort too.
+        } else if (headCheck != null) {
+          if (!headCheck.acceptsRanges) {
+            await partFile.delete();
+            existingLength = 0;
+          } else if (headCheck.contentLength != null &&
+              existingLength > headCheck.contentLength!) {
+            await partFile.delete();
+            existingLength = 0;
+          }
         }
       }
 
-      await sink.flush();
-      await sink.close();
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final headers = <String, dynamic>{
+          if (token != null && token!.isNotEmpty)
+            'Authorization': 'Bearer $token',
+          if (existingLength > 0) 'Range': 'bytes=$existingLength-',
+        };
 
-      // Rename upon complete transfer
-      await partFile.rename(finalFile.path);
-      onProgress?.call(1.0);
-      return finalFile;
+        try {
+          final response = await _dio.get<ResponseBody>(
+            fileUrl,
+            options: Options(
+              responseType: ResponseType.stream,
+              headers: headers,
+            ),
+          );
+
+          final isPartial = response.statusCode == 206;
+          if (!isPartial) {
+            existingLength = 0;
+          }
+
+          final totalBytes = _resolveTotalBytes(
+            response.headers,
+            existingLength: existingLength,
+            isPartial: isPartial,
+          );
+
+          final sink = partFile.openWrite(
+            mode: isPartial ? FileMode.append : FileMode.write,
+          );
+          int received = existingLength;
+
+          try {
+            await for (final chunk in response.data!.stream) {
+              sink.add(chunk);
+              received += chunk.length;
+              if (totalBytes > 0) {
+                onProgress?.call((received / totalBytes).clamp(0.0, 1.0));
+              }
+            }
+            await sink.flush();
+          } finally {
+            await sink.close();
+          }
+
+          await partFile.rename(finalFile.path);
+          onProgress?.call(1.0);
+          return finalFile;
+        } on DioException catch (e) {
+          final status = e.response?.statusCode;
+          if (status == 401 && onRefreshToken != null) {
+            final refreshed = await onRefreshToken();
+            if (refreshed != null && refreshed.isNotEmpty) {
+              token = refreshed;
+              continue;
+            }
+          }
+          if (status == 416 && existingLength > 0) {
+            if (await partFile.exists()) await partFile.delete();
+            existingLength = 0;
+            continue;
+          }
+          rethrow;
+        }
+      }
+      return null;
     } catch (e) {
       debugPrint('[ResumableDownloader] Error: $e');
       return null;
     }
+  }
+
+  Future<({bool acceptsRanges, int? contentLength})?> _probeHead({
+    required String fileUrl,
+    required String? accessToken,
+    Future<String?> Function()? onRefreshToken,
+    void Function(String nextToken)? onTokenUpdated,
+  }) async {
+    var token = accessToken;
+    for (var authAttempt = 0; authAttempt < 2; authAttempt++) {
+      try {
+        final resp = await _dio.head(
+          fileUrl,
+          options: Options(
+            headers: {
+              if (token != null && token.isNotEmpty)
+                'Authorization': 'Bearer $token',
+            },
+          ),
+        );
+        final rangesHeader = resp.headers.value('Accept-Ranges')?.toLowerCase();
+        final lengthHeader = resp.headers.value('Content-Length');
+        return (
+          acceptsRanges: rangesHeader != 'none',
+          contentLength: lengthHeader != null ? int.tryParse(lengthHeader) : null,
+        );
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 401 &&
+            authAttempt == 0 &&
+            onRefreshToken != null) {
+          final refreshed = await onRefreshToken();
+          if (refreshed != null && refreshed.isNotEmpty) {
+            token = refreshed;
+            onTokenUpdated?.call(refreshed);
+            continue;
+          }
+        }
+        return null;
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  int _resolveTotalBytes(
+    Headers headers, {
+    required int existingLength,
+    required bool isPartial,
+  }) {
+    if (isPartial) {
+      final contentRange = headers.value('Content-Range');
+      if (contentRange != null) {
+        final slashIdx = contentRange.lastIndexOf('/');
+        if (slashIdx != -1) {
+          final parsed = int.tryParse(
+            contentRange.substring(slashIdx + 1).trim(),
+          );
+          if (parsed != null && parsed > 0) return parsed;
+        }
+      }
+    }
+    final lengthHeader = headers.value('Content-Length');
+    final bodyLen = lengthHeader != null ? (int.tryParse(lengthHeader) ?? 0) : 0;
+    return bodyLen > 0 ? existingLength + bodyLen : 0;
   }
 }
