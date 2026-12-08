@@ -754,50 +754,53 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _handleInstallAppTap();
                 }
               },
-              itemBuilder: (context) => [
-                const PopupMenuItem<ThemeMode>(
-                  value: ThemeMode.light,
-                  child: Row(children: [
-                    Icon(Icons.light_mode, color: Colors.pinkAccent),
-                    SizedBox(width: 10),
-                    Text('Light Theme')
-                  ]),
-                ),
-                const PopupMenuItem<ThemeMode>(
-                  value: ThemeMode.dark,
-                  child: Row(children: [
-                    Icon(Icons.dark_mode, color: Colors.pinkAccent),
-                    SizedBox(width: 10),
-                    Text('Dark Theme')
-                  ]),
-                ),
-                const PopupMenuItem<ThemeMode>(
-                  value: ThemeMode.system,
-                  child: Row(children: [
-                    Icon(Icons.brightness_auto, color: Colors.pinkAccent),
-                    SizedBox(width: 10),
-                    Text('System Default')
-                  ]),
-                ),
-                const PopupMenuDivider(),
-                const PopupMenuItem<String>(
-                  value: 'notification_mode',
-                  child: Row(children: [
-                    Icon(Icons.notifications, color: Colors.pinkAccent),
-                    SizedBox(width: 10),
-                    Text('Notification Mode')
-                  ]),
-                ),
-                if (kIsWeb && !PwaInstallService.isStandalone)
-                  const PopupMenuItem<String>(
-                    value: 'install_app',
+              itemBuilder: (context) {
+                final lang = context.read<LanguageProvider>();
+                return [
+                  PopupMenuItem<ThemeMode>(
+                    value: ThemeMode.light,
                     child: Row(children: [
-                      Icon(Icons.install_mobile, color: Colors.pinkAccent),
-                      SizedBox(width: 10),
-                      Text('Install App')
+                      const Icon(Icons.light_mode, color: Colors.pinkAccent),
+                      const SizedBox(width: 10),
+                      Text(lang.tr('light_theme'))
                     ]),
                   ),
-              ],
+                  PopupMenuItem<ThemeMode>(
+                    value: ThemeMode.dark,
+                    child: Row(children: [
+                      const Icon(Icons.dark_mode, color: Colors.pinkAccent),
+                      const SizedBox(width: 10),
+                      Text(lang.tr('dark_theme'))
+                    ]),
+                  ),
+                  PopupMenuItem<ThemeMode>(
+                    value: ThemeMode.system,
+                    child: Row(children: [
+                      const Icon(Icons.brightness_auto, color: Colors.pinkAccent),
+                      const SizedBox(width: 10),
+                      Text(lang.tr('system_theme'))
+                    ]),
+                  ),
+                  const PopupMenuDivider(),
+                  PopupMenuItem<String>(
+                    value: 'notification_mode',
+                    child: Row(children: [
+                      const Icon(Icons.notifications, color: Colors.pinkAccent),
+                      const SizedBox(width: 10),
+                      Text(lang.tr('notification_mode'))
+                    ]),
+                  ),
+                  if (kIsWeb && !PwaInstallService.isStandalone)
+                    PopupMenuItem<String>(
+                      value: 'install_app',
+                      child: Row(children: [
+                        const Icon(Icons.install_mobile, color: Colors.pinkAccent),
+                        const SizedBox(width: 10),
+                        Text(lang.tr('install_app'))
+                      ]),
+                    ),
+                ];
+              },
             ),
           ],
         ),
@@ -814,10 +817,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         backgroundColor: Colors.pinkAccent,
         elevation: 4,
         icon: const Icon(Icons.group_add_rounded, color: Colors.white),
-        label: const Text(
-          'New Group',
+        label: Text(
+          context.watch<LanguageProvider>().tr('new_group'),
           style:
-          TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         onPressed: () => Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => const CreateGroupScreen()),

@@ -5,6 +5,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import 'package:love_in_chat/model/Response/ConversationMemberResponse.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
@@ -2529,11 +2532,159 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   /// Rename / update conversation details (Title, Description).
+  static const String _groupAvatarPrefPrefix = 'group_avatar_override_';
+  final Map<String, String> _localGroupAvatarOverrides = {};
+  bool _loadedLocalGroupAvatars = false;
+
+  String? groupAvatarUrlFor(ConversationResponse? convo) {
+    if (convo == null || convo.type != ConversationType.GROUP) return null;
+    final fromModel = convo.avatarUrl?.trim();
+    if (fromModel != null && fromModel.isNotEmpty) return fromModel;
+    final override = _localGroupAvatarOverrides[convo.id]?.trim();
+    if (override != null && override.isNotEmpty) return override;
+    if (!_loadedLocalGroupAvatars) {
+      unawaited(_ensureLocalGroupAvatarsLoaded());
+    }
+    return null;
+  }
+
+  Future<void> _ensureLocalGroupAvatarsLoaded() async {
+    if (_loadedLocalGroupAvatars) return;
+    _loadedLocalGroupAvatars = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      bool changed = false;
+      for (final key in prefs.getKeys()) {
+        if (!key.startsWith(_groupAvatarPrefPrefix)) continue;
+        final cid = key.substring(_groupAvatarPrefPrefix.length);
+        final val = prefs.getString(key)?.trim();
+        if (val != null && val.isNotEmpty) {
+          _localGroupAvatarOverrides[cid] = val;
+          changed = true;
+        }
+      }
+      if (changed) notifyListeners();
+    } catch (_) {}
+  }
+
+  String _guessImageMime(String fileName, String? explicitMime) {
+    if (explicitMime != null && explicitMime.isNotEmpty) return explicitMime;
+    final ext = fileName.split('.').last.toLowerCase();
+    switch (ext) {
+      case 'png':
+        return 'image/png';
+      case 'webp':
+        return 'image/webp';
+      case 'gif':
+        return 'image/gif';
+      default:
+        return 'image/jpeg';
+    }
+  }
+
+  /// Uploads and updates a GROUP conversation's profile photo.
+  /// Tries `POST /api/conversations/{id}/image` first, and falls back to
+  /// `uploadBackgroundImage` + `PUT /api/conversations/{id}` so it works
+  /// seamlessly even before a dedicated multipart endpoint is deployed.
+  Future<bool> updateGroupAvatar(
+    AuthProvider authProvider,
+    String conversationId,
+    XFile image,
+  ) async {
+    try {
+      final bytes = await image.readAsBytes();
+      final filename =
+          image.name.isNotEmpty ? image.name : 'group_avatar.jpg';
+      final mime = _guessImageMime(filename, image.mimeType);
+      String? resolvedAvatarUrl;
+
+      // 1. Try dedicated multipart endpoint: POST /api/conversations/{id}/image
+      try {
+        final token = authProvider.accessToken;
+        if (token != null && token.isNotEmpty) {
+          final req = http.MultipartRequest(
+            'POST',
+            Uri.parse('$baseUrl/$conversationId/image'),
+          );
+          req.headers['Authorization'] = 'Bearer $token';
+          req.files.add(
+            http.MultipartFile.fromBytes(
+              'file',
+              bytes,
+              filename: filename,
+              contentType: MediaType.parse(mime),
+            ),
+          );
+          final streamed =
+              await req.send().timeout(const Duration(seconds: 45));
+          final res = await http.Response.fromStream(streamed)
+              .timeout(const Duration(seconds: 45));
+          if (res.statusCode == 200 || res.statusCode == 201) {
+            final body = jsonDecode(res.body);
+            if (body is Map<String, dynamic>) {
+              resolvedAvatarUrl = (body['avatarUrl'] ??
+                      body['profileImageUrl'] ??
+                      body['groupImageUrl'] ??
+                      body['imageUrl'] ??
+                      body['url'])
+                  ?.toString()
+                  .trim();
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('[GroupAvatar] Direct multipart endpoint fallback: $e');
+      }
+
+      // 2. Fallback: upload image via existing file upload endpoint and save via PUT
+      if (resolvedAvatarUrl == null || resolvedAvatarUrl.isEmpty) {
+        final uploaded =
+            await uploadBackgroundImage(authProvider, bytes, filename);
+        if (uploaded == null || uploaded.isEmpty) return false;
+        resolvedAvatarUrl = uploaded;
+
+        final existing =
+            _conversations.where((c) => c.id == conversationId).firstOrNull;
+        await updateConversation(
+          authProvider,
+          conversationId,
+          name: existing?.name?.trim().isNotEmpty == true
+              ? existing!.name!
+              : 'Group',
+          description: existing?.description,
+          avatarUrl: resolvedAvatarUrl,
+        );
+      }
+
+      _localGroupAvatarOverrides[conversationId] = resolvedAvatarUrl;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          '$_groupAvatarPrefPrefix$conversationId',
+          resolvedAvatarUrl,
+        );
+      } catch (_) {}
+
+      final idx = _conversations.indexWhere((c) => c.id == conversationId);
+      if (idx != -1) {
+        _conversations[idx] =
+            _conversations[idx].copyWith(avatarUrl: resolvedAvatarUrl);
+        _scheduleConversationCacheSave(authProvider);
+      }
+      notifyListeners();
+      return true;
+    } catch (e) {
+      debugPrint('[GroupAvatar] Error updating group avatar: $e');
+      return false;
+    }
+  }
+
   Future<bool> updateConversation(
     AuthProvider authProvider,
     String conversationId, {
     required String name,
     String? description,
+    String? avatarUrl,
   }) async {
     final index = _conversations.indexWhere((c) => c.id == conversationId);
     ConversationResponse? originalChat;
@@ -2541,18 +2692,10 @@ class ConversationProvider extends ChangeNotifier {
     if (index != -1) {
       originalChat = _conversations[index];
       // Optimistic update
-      _conversations[index] = ConversationResponse(
-        id: originalChat.id,
-        type: originalChat.type,
+      _conversations[index] = originalChat.copyWith(
         name: name,
         description: description ?? originalChat.description,
-        createdAt: originalChat.createdAt,
-        lastMessageAt: originalChat.lastMessageAt,
-        members: originalChat.members,
-        lastMessage: originalChat.lastMessage,
-        status: originalChat.status,
-        requesterId: originalChat.requesterId,
-        backgroundTemplate: originalChat.backgroundTemplate,
+        avatarUrl: avatarUrl ?? originalChat.avatarUrl,
       );
       notifyListeners();
     }
@@ -2566,15 +2709,26 @@ class ConversationProvider extends ChangeNotifier {
               body: jsonEncode({
                 'name': name.trim(),
                 if (description != null) 'description': description.trim(),
+                if (avatarUrl != null && avatarUrl.trim().isNotEmpty) ...{
+                  'avatarUrl': avatarUrl.trim(),
+                  'profileImageUrl': avatarUrl.trim(),
+                },
               }),
             );
           })
           .timeout(_timeout);
 
       if (response.statusCode == 200) {
-        final updated = ConversationResponse.fromJson(
+        var updated = ConversationResponse.fromJson(
           jsonDecode(response.body),
         );
+        final fallbackAvatar =
+            avatarUrl ?? originalChat?.avatarUrl ?? _localGroupAvatarOverrides[conversationId];
+        if ((updated.avatarUrl == null || updated.avatarUrl!.isEmpty) &&
+            fallbackAvatar != null &&
+            fallbackAvatar.isNotEmpty) {
+          updated = updated.copyWith(avatarUrl: fallbackAvatar);
+        }
         final targetIndex = _conversations.indexWhere(
           (c) => c.id == conversationId,
         );

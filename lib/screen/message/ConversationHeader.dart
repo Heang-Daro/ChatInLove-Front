@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
@@ -208,16 +209,19 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
             : null;
 
         String? profileImageUrl;
-        if (!isGroup &&
-            currentConvo != null &&
-            authProvider.currentUserId != null) {
+        if (isGroup) {
+          final groupUrl = convoProvider.groupAvatarUrlFor(currentConvo);
+          if (groupUrl != null && groupUrl.isNotEmpty) {
+            profileImageUrl = resolveFileUrl(groupUrl);
+          }
+        } else if (currentConvo != null && authProvider.currentUserId != null) {
           final currentUserId = authProvider.currentUserId!.trim();
           final other = currentConvo.members
               .where((m) => m.userId.trim() != currentUserId && m.leftAt == null)
               .firstOrNull;
           final url = other?.profileImageUrl?.trim();
           if (url != null && url.isNotEmpty) {
-            profileImageUrl = url;
+            profileImageUrl = resolveFileUrl(url);
           }
         }
 

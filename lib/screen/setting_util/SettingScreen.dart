@@ -46,8 +46,8 @@ class SettingScreen extends StatelessWidget {
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.install_mobile, color: Colors.pinkAccent),
-                  title: const Text('Install App (Add to Home Screen)'),
-                  subtitle: const Text('ដំឡើងកម្មវិធីលើអេក្រង់ដើម ដើម្បីងាយប្រើ និងទទួល Notification'),
+                  title: Text(lang.tr('install_app')),
+                  subtitle: Text(lang.tr('install_app_subtitle')),
                   trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                   onTap: () => triggerPwaInstallFlow(context),
                 ),
@@ -71,8 +71,8 @@ class SettingScreen extends StatelessWidget {
               const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.smart_toy_outlined, color: Colors.pinkAccent),
-                title: const Text('My Bots'),
-                subtitle: const Text('Create and manage automated ChatInLove bots'),
+                title: Text(lang.tr('my_bots')),
+                subtitle: Text(lang.tr('my_bots_subtitle')),
                 trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MyBotsScreen())),
               ),

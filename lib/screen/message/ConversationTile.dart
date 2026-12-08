@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/provider/LanguageProvider.dart';
 import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
 import 'GroupCallMessageCard.dart';
@@ -82,10 +84,22 @@ class ConversationTile extends StatelessWidget {
     ActiveGroupCallInfo? activeGroupCall,
   }) {
     if (isGroup) {
-      const groupAvatar = CircleAvatar(
-        backgroundColor: Colors.pinkAccent,
-        child: Icon(Icons.group, color: Colors.white),
-      );
+      final convoProvider = context.watch<ConversationProvider>();
+      final rawGroupAvatar = convoProvider.groupAvatarUrlFor(chat);
+      final resolvedGroupAvatar =
+          (rawGroupAvatar != null && rawGroupAvatar.isNotEmpty)
+              ? resolveFileUrl(rawGroupAvatar)
+              : null;
+      final groupAvatar = resolvedGroupAvatar != null
+          ? CircleAvatar(
+              backgroundColor: Colors.pinkAccent.withValues(alpha: 0.15),
+              backgroundImage: NetworkImage(resolvedGroupAvatar),
+              onBackgroundImageError: (_, _) {},
+            )
+          : const CircleAvatar(
+              backgroundColor: Colors.pinkAccent,
+              child: Icon(Icons.group, color: Colors.white),
+            );
       if (activeGroupCall == null) return groupAvatar;
       return Stack(
         clipBehavior: Clip.none,
@@ -274,7 +288,12 @@ class ConversationTile extends StatelessWidget {
           ),
           const SizedBox(width: 4),
         ],
-        if (isMyMessage) ...[Text("You: ", style: textStyle)],
+        if (isMyMessage) ...[
+          Text(
+            context.watch<LanguageProvider>().tr('you_prefix'),
+            style: textStyle,
+          ),
+        ],
         if (iconData != null) ...[
           Icon(iconData, size: 15, color: textColor),
           const SizedBox(width: 4),

@@ -16,6 +16,7 @@ class ConversationResponse {
   final ConversationStatus status;
   final String? requesterId;
   final String? backgroundTemplate;
+  final String? avatarUrl;
 
   ConversationResponse({
     required this.id,
@@ -29,6 +30,7 @@ class ConversationResponse {
     this.status = ConversationStatus.ACCEPTED,
     this.requesterId,
     this.backgroundTemplate,
+    this.avatarUrl,
   });
 
   ConversationResponse copyWith({
@@ -41,6 +43,7 @@ class ConversationResponse {
     String? requesterId,
     String? backgroundTemplate,
     bool clearBackgroundTemplate = false,
+    String? avatarUrl,
   }) {
     return ConversationResponse(
       id: id,
@@ -56,6 +59,7 @@ class ConversationResponse {
       backgroundTemplate: clearBackgroundTemplate
           ? null
           : (backgroundTemplate ?? this.backgroundTemplate),
+      avatarUrl: avatarUrl ?? this.avatarUrl,
     );
   }
 
@@ -85,6 +89,11 @@ class ConversationResponse {
       status: ConversationStatus.fromJson(json['status']),
       requesterId: json['requesterId']?.toString(),
       backgroundTemplate: json['backgroundTemplate']?.toString(),
+      avatarUrl: (json['avatarUrl'] ??
+              json['profileImageUrl'] ??
+              json['groupImageUrl'] ??
+              json['imageUrl'])
+          ?.toString(),
     );
   }
 
@@ -105,6 +114,7 @@ class ConversationResponse {
       'status': status.name,
       'requesterId': requesterId,
       'backgroundTemplate': backgroundTemplate,
+      if (avatarUrl != null) 'avatarUrl': avatarUrl,
     };
   }
 }

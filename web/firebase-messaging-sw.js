@@ -87,11 +87,13 @@ messaging.onBackgroundMessage((payload) => {
       badge: '/icons/Icon-192.png',
       tag: callTag,
       renotify: true,
+      silent: false,
+      vibrate: [500, 250, 500, 250, 500, 250, 500],
       requireInteraction: true,
       data,
       actions: [
-        { action: 'open', title: 'View Call' },
-        { action: 'dismiss', title: 'Dismiss' },
+        { action: 'open', title: 'Answer / View' },
+        { action: 'dismiss', title: 'Decline' },
       ],
     });
   }
@@ -117,6 +119,8 @@ messaging.onBackgroundMessage((payload) => {
     badge: '/icons/Icon-192.png',
     tag: data.conversationId || 'in-love-chat',
     renotify: true,
+    silent: false,
+    vibrate: [200, 100, 200],
     data,
   });
 });

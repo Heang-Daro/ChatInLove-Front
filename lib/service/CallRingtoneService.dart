@@ -1,6 +1,7 @@
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'NotificationService.dart';
+import 'web_ringtone.dart' as web_ringtone;
 
 /// Plays ringtone, outgoing ringback, and short call-state cues.
 ///
@@ -65,6 +66,9 @@ class CallRingtoneService {
 
   /// Stops looping ringtone / ringback without interrupting short one-shot cues.
   static Future<void> stop() async {
+    if (kIsWeb) {
+      web_ringtone.stopWebRingtone();
+    }
     if (!_playingLoop) return;
     try {
       await _loopPlayer.stop();
@@ -84,8 +88,11 @@ class CallRingtoneService {
 
   static Future<void> _playLoop(String assetPath) async {
     if (kIsWeb) {
-      // Web AudioContext has stricter autoplay policies.
-      // Ringtone will only work after a user gesture on the page.
+      final played = web_ringtone.playWebRingtone(assetPath);
+      if (played) {
+        _playingLoop = true;
+        return;
+      }
     }
     try {
       await _loopPlayer.stop();

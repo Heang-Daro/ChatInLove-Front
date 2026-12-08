@@ -1,18 +1,24 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/UserResponse.dart';
+import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/util/AppBarStyle.dart';
+import 'package:love_in_chat/util/BotBadge.dart';
 
 import '../util/AnimatedComponents.dart';
 import 'ConversationPage.dart';
 
 const Color _brand = Colors.pinkAccent;
-const Duration _debounce = Duration(milliseconds: 350);
+const Duration _debounce = Duration(milliseconds: 300);
 
 class CreateGroupScreen extends StatefulWidget {
   const CreateGroupScreen({super.key});
@@ -26,14 +32,17 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
   final _nameController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _searchController = TextEditingController();
+  final _imagePicker = ImagePicker();
 
   final List<UserResponse> _selectedMembers = [];
-  List<UserResponse> _searchResults = [];
+  List<UserResponse> _remoteResults = [];
+
+  XFile? _pickedAvatar;
+  Uint8List? _pickedAvatarBytes;
 
   Timer? _debounceTimer;
   int _searchSequence = 0;
   bool _isSearching = false;
-  bool _searchFailed = false;
   bool _isSubmitting = false;
   bool _showMemberError = false;
   bool _created = false;
@@ -42,9 +51,11 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
       !_created &&
       (_nameController.text.trim().isNotEmpty ||
           _descriptionController.text.trim().isNotEmpty ||
-          _selectedMembers.isNotEmpty);
+          _selectedMembers.isNotEmpty ||
+          _pickedAvatar != null);
 
-  bool _isSelected(UserResponse u) => _selectedMembers.any((m) => m.id == u.id);
+  bool _isSelected(String userId) =>
+      _selectedMembers.any((m) => m.id == userId);
 
   @override
   void dispose() {
@@ -59,30 +70,94 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text(message),
-        backgroundColor: error ? Colors.redAccent : _brand,
-        behavior: SnackBarBehavior.floating,
-      ));
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: error ? Colors.redAccent : _brand,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
-  // ── Search (debounced, with error + retry) ────────────────────────────────
+  /// Extracts unique contacts from existing PRIVATE chats so users can tap
+  /// friends immediately without remembering exact usernames.
+  List<UserResponse> _existingContacts(
+    ConversationProvider provider,
+    String selfId,
+  ) {
+    final seen = <String>{};
+    final contacts = <UserResponse>[];
+    for (final convo in provider.conversations) {
+      if (convo.type != ConversationType.PRIVATE) continue;
+      for (final m in convo.members) {
+        if (m.leftAt != null) continue;
+        final uid = m.userId.trim();
+        if (uid.isEmpty || uid == selfId || !seen.add(uid)) continue;
+        contacts.add(
+          UserResponse(
+            id: uid,
+            username: m.username,
+            email: '',
+            profileImageUrl: m.profileImageUrl,
+            isBot: m.isBot,
+          ),
+        );
+      }
+    }
+    return contacts;
+  }
+
+  Future<void> _pickGroupPhoto() async {
+    final lang = context.read<LanguageProvider>();
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined, color: _brand),
+              title: Text(lang.tr('choose_from_gallery')),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined, color: _brand),
+              title: Text(lang.tr('take_a_photo')),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    final picked = await _imagePicker.pickImage(
+      source: source,
+      maxWidth: 1024,
+      maxHeight: 1024,
+      imageQuality: 85,
+    );
+    if (picked == null || !mounted) return;
+    final bytes = await picked.readAsBytes();
+    if (!mounted) return;
+    setState(() {
+      _pickedAvatar = picked;
+      _pickedAvatarBytes = bytes;
+    });
+  }
+
   void _onSearchChanged(String value) {
     _debounceTimer?.cancel();
     final query = value.trim();
     if (query.isEmpty) {
       _searchSequence++;
       setState(() {
-        _searchResults = [];
+        _remoteResults = [];
         _isSearching = false;
-        _searchFailed = false;
       });
       return;
     }
-    setState(() {
-      _isSearching = true;
-      _searchFailed = false;
-    });
+    setState(() => _isSearching = true);
     _debounceTimer = Timer(_debounce, () => _runSearch(query));
   }
 
@@ -98,19 +173,18 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
       results = null;
     }
 
-    // Ignore answers to searches the user has already moved past.
     if (!mounted || sequence != _searchSequence) return;
-    final selfId = auth.currentUserId;
+    final selfId = auth.currentUserId?.trim() ?? '';
     setState(() {
       _isSearching = false;
-      _searchFailed = results == null;
-      _searchResults = results?.where((u) => u.id != selfId).toList() ?? [];
+      _remoteResults =
+          results?.where((u) => u.id.trim() != selfId).toList() ?? [];
     });
   }
 
   void _toggleMember(UserResponse user) {
     setState(() {
-      if (_isSelected(user)) {
+      if (_isSelected(user.id)) {
         _selectedMembers.removeWhere((m) => m.id == user.id);
       } else {
         _selectedMembers.add(user);
@@ -119,7 +193,6 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
     });
   }
 
-  // ── Create ────────────────────────────────────────────────────────────────
   Future<void> _createGroup() async {
     FocusScope.of(context).unfocus();
     final formOk = _formKey.currentState?.validate() ?? false;
@@ -132,28 +205,27 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
     final auth = context.read<AuthProvider>();
     final provider = context.read<ConversationProvider>();
 
-    dynamic group;
-    try {
-      group = await provider.createGroupConversation(
-        auth,
-        name: _nameController.text.trim(),
-        description: _descriptionController.text.trim(),
-        memberIds: _selectedMembers.map((m) => m.id).toList(),
-      );
-    } catch (_) {
-      group = null;
+    final group = await provider.createGroupConversation(
+      auth,
+      name: _nameController.text.trim(),
+      description: _descriptionController.text.trim(),
+      memberIds: _selectedMembers.map((m) => m.id).toList(),
+    );
+
+    if (!mounted) return;
+    if (group == null) {
+      setState(() => _isSubmitting = false);
+      _toast('Could not create the group. Please try again.', error: true);
+      return;
+    }
+
+    if (_pickedAvatar != null) {
+      await provider.updateGroupAvatar(auth, group.id, _pickedAvatar!);
     }
 
     if (!mounted) return;
     setState(() => _isSubmitting = false);
-
-    if (group == null) {
-      _toast('Could not create the group. Check your connection and try again.',
-          error: true);
-      return;
-    }
-
-    _created = true; // skip the "discard changes?" prompt
+    _created = true;
     Navigator.of(context).pushReplacement(
       AnimatedPageRoute(
         page: ConversationPage(
@@ -169,19 +241,21 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
   }
 
   Future<void> _confirmDiscard() async {
+    final lang = context.read<LanguageProvider>();
     final leave = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Discard this group?'),
-        content: const Text('Your group details and members will be lost.'),
+        title: Text(lang.tr('discard_group_title')),
+        content: Text(lang.tr('discard_group_body')),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Keep editing')),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(lang.tr('keep_editing')),
+          ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Discard'),
+            child: Text(lang.tr('discard')),
           ),
         ],
       ),
@@ -189,35 +263,34 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
     if (leave == true && mounted) Navigator.of(context).pop();
   }
 
-  // ── UI ────────────────────────────────────────────────────────────────────
-  InputDecoration _decoration({
-    required String label,
-    required String hint,
-    required IconData icon,
-  }) {
-    final outline = Theme.of(context).colorScheme.outlineVariant;
-    return InputDecoration(
-      labelText: label,
-      hintText: hint,
-      prefixIcon: Icon(icon, color: _brand),
-      filled: true,
-      fillColor: _brand.withValues(alpha: 0.045),
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
-        borderSide: BorderSide(color: outline),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
-        borderSide: const BorderSide(color: _brand, width: 1.6),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final auth = context.watch<AuthProvider>();
+    final convoProvider = context.watch<ConversationProvider>();
+    final lang = context.watch<LanguageProvider>();
+    final scheme = Theme.of(context).colorScheme;
+    final selfId = auth.currentUserId?.trim() ?? '';
+
+    final query = _searchController.text.trim().toLowerCase();
+    final recentContacts = _existingContacts(convoProvider, selfId);
+
+    // Combine matching local contacts + remote search results without duplicates
+    final List<UserResponse> visibleUsers;
+    if (query.isEmpty) {
+      visibleUsers = recentContacts;
+    } else {
+      final seen = <String>{};
+      final combined = <UserResponse>[];
+      for (final c in recentContacts) {
+        if (c.username.toLowerCase().contains(query) && seen.add(c.id)) {
+          combined.add(c);
+        }
+      }
+      for (final r in _remoteResults) {
+        if (seen.add(r.id)) combined.add(r);
+      }
+      visibleUsers = combined;
+    }
 
     return PopScope(
       canPop: !_hasChanges || _isSubmitting,
@@ -225,36 +298,39 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
         if (!didPop) _confirmDiscard();
       },
       child: Scaffold(
-        appBar: AppBarStyle.build(title: 'New group'),
-        // Always-visible action: no scrolling to find the button.
+        appBar: AppBarStyle.build(title: lang.tr('create_group_title')),
         bottomNavigationBar: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
             child: SizedBox(
-              height: 54,
+              height: 52,
               child: FilledButton.icon(
                 onPressed: _isSubmitting ? null : _createGroup,
                 style: FilledButton.styleFrom(
                   backgroundColor: _brand,
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16)),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
                 ),
                 icon: _isSubmitting
                     ? const SizedBox(
                         width: 20,
                         height: 20,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white))
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
                     : const Icon(Icons.group_add_rounded),
                 label: Text(
-                  _isSubmitting
-                      ? 'Creating group…'
-                      : _selectedMembers.isEmpty
-                          ? 'Create group'
-                          : 'Create group with ${_selectedMembers.length} ${_selectedMembers.length == 1 ? 'member' : 'members'}',
+                  _selectedMembers.isEmpty
+                      ? lang.tr('create_group_btn')
+                      : '${lang.tr('create_group_btn')} (${_selectedMembers.length})',
                   style: const TextStyle(
-                      fontWeight: FontWeight.w700, fontSize: 16),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
@@ -262,248 +338,290 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
         ),
         body: Form(
           key: _formKey,
-          autovalidateMode: AutovalidateMode.onUserInteraction,
-          child: ListView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+          child: Column(
             children: [
-              TextFormField(
-                controller: _nameController,
-                textCapitalization: TextCapitalization.words,
-                textInputAction: TextInputAction.next,
-                maxLength: 50,
-                onChanged: (_) => setState(() {}),
-                decoration: _decoration(
-                    label: 'Group name',
-                    hint: 'e.g. Weekend plans',
-                    icon: Icons.edit_note_rounded),
-                validator: (v) => (v == null || v.trim().isEmpty)
-                    ? 'Enter a group name'
-                    : null,
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: _descriptionController,
-                textCapitalization: TextCapitalization.sentences,
-                textInputAction: TextInputAction.newline,
-                maxLines: 2,
-                maxLength: 160,
-                onChanged: (_) => setState(() {}),
-                decoration: _decoration(
-                    label: 'Description (optional)',
-                    hint: 'What is this group for?',
-                    icon: Icons.notes_rounded),
-              ),
-              const SizedBox(height: 16),
-
-              // ── Members ─────────────────────────────────────────────────
-              Row(children: [
-                Expanded(
-                  child: Text('Members',
-                      style: theme.textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w800)),
-                ),
-                if (_selectedMembers.isNotEmpty)
-                  Text('${_selectedMembers.length} selected',
-                      style: const TextStyle(
-                          color: _brand, fontWeight: FontWeight.w700)),
-              ]),
-              const SizedBox(height: 10),
-
-              if (_selectedMembers.isNotEmpty) ...[
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+              // Compact Group Avatar + Name + Optional Description header
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                child: Column(
                   children: [
-                    for (final member in _selectedMembers)
-                      InputChip(
-                        avatar: _UserAvatar(user: member, radius: 12),
-                        label: Text(member.username),
-                        deleteButtonTooltipMessage:
-                            'Remove ${member.username}',
-                        onDeleted: () => _toggleMember(member),
-                        deleteIconColor: _brand,
-                        backgroundColor: _brand.withValues(alpha: 0.1),
-                        side: BorderSide.none,
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        GestureDetector(
+                          onTap: _pickGroupPhoto,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              CircleAvatar(
+                                radius: 32,
+                                backgroundColor: _brand.withValues(alpha: 0.14),
+                                backgroundImage: _pickedAvatarBytes != null
+                                    ? MemoryImage(_pickedAvatarBytes!)
+                                    : null,
+                                child: _pickedAvatarBytes == null
+                                    ? const Icon(
+                                        Icons.add_a_photo_rounded,
+                                        color: _brand,
+                                        size: 26,
+                                      )
+                                    : null,
+                              ),
+                              if (_pickedAvatarBytes != null)
+                                Positioned(
+                                  right: -2,
+                                  bottom: -2,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: BoxDecoration(
+                                      color: _brand,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: scheme.surface,
+                                        width: 2,
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.edit_rounded,
+                                      size: 12,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: TextFormField(
+                            controller: _nameController,
+                            textCapitalization: TextCapitalization.words,
+                            textInputAction: TextInputAction.next,
+                            decoration: InputDecoration(
+                              labelText: lang.tr('group_name'),
+                              hintText: lang.tr('group_name_hint'),
+                              filled: true,
+                              fillColor: scheme.surfaceContainerHighest
+                                  .withValues(alpha: 0.35),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            validator: (v) => (v == null || v.trim().isEmpty)
+                                ? lang.tr('enter_group_name')
+                                : null,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: _descriptionController,
+                      maxLines: 1,
+                      decoration: InputDecoration(
+                        labelText: lang.tr('group_description'),
+                        hintText: lang.tr('group_description_hint'),
+                        isDense: true,
+                        filled: true,
+                        fillColor: scheme.surfaceContainerHighest
+                            .withValues(alpha: 0.25),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
                       ),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 12),
-              ],
+              ),
 
-              TextField(
-                controller: _searchController,
-                onChanged: _onSearchChanged,
-                onSubmitted: (v) {
-                  _debounceTimer?.cancel();
-                  if (v.trim().isNotEmpty) _runSearch(v.trim());
-                },
-                textInputAction: TextInputAction.search,
-                decoration: _decoration(
-                  label: 'Search people',
-                  hint: 'Type a username',
-                  icon: Icons.search_rounded,
-                ).copyWith(
-                  suffixIcon: _searchController.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: 'Clear search',
-                          icon: const Icon(Icons.close_rounded),
-                          onPressed: () {
-                            _searchController.clear();
-                            _onSearchChanged('');
-                          },
+              // Selected member chips bar
+              if (_selectedMembers.isNotEmpty)
+                SizedBox(
+                  height: 46,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _selectedMembers.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (_, idx) {
+                      final m = _selectedMembers[idx];
+                      return InputChip(
+                        label: Text(
+                          m.username,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
+                        avatar: CircleAvatar(
+                          backgroundColor: _brand.withValues(alpha: 0.2),
+                          backgroundImage: m.profileImageUrl?.isNotEmpty == true
+                              ? NetworkImage(resolveFileUrl(m.profileImageUrl!))
+                              : null,
+                          child: m.profileImageUrl?.isNotEmpty == true
+                              ? null
+                              : Text(
+                                  m.username.isNotEmpty
+                                      ? m.username[0].toUpperCase()
+                                      : '?',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: _brand,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                        ),
+                        deleteIconColor: _brand,
+                        onDeleted: () => _toggleMember(m),
+                      );
+                    },
+                  ),
+                ),
+
+              // Search people bar
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                child: TextField(
+                  controller: _searchController,
+                  onChanged: _onSearchChanged,
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search_rounded, color: _brand),
+                    suffixIcon: _isSearching
+                        ? const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: _brand,
+                              ),
+                            ),
+                          )
+                        : (_searchController.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  _onSearchChanged('');
+                                },
+                              )
+                            : null),
+                    hintText: lang.tr('search_people_hint'),
+                    isDense: true,
+                    filled: true,
+                    fillColor: scheme.surfaceContainerHighest
+                        .withValues(alpha: 0.35),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
                 ),
               ),
-              if (_isSearching)
-                const Padding(
-                  padding: EdgeInsets.only(top: 6),
-                  child: LinearProgressIndicator(
-                      minHeight: 2, color: _brand, backgroundColor: Colors.transparent),
-                ),
 
-              if (_showMemberError && _selectedMembers.isEmpty)
+              if (_showMemberError)
                 Padding(
-                  padding: const EdgeInsets.only(top: 8, left: 4),
-                  child: Text('Add at least one member to continue.',
-                      style: TextStyle(color: scheme.error, fontSize: 12)),
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      lang.tr('select_member_hint'),
+                      style: TextStyle(
+                        color: scheme.error,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 ),
 
-              const SizedBox(height: 8),
-              _buildResults(theme),
+              // Section Header
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    query.isEmpty
+                        ? lang.tr('suggested_contacts')
+                        : lang.tr('add_members'),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+
+              // Instant selectable contact list
+              Expanded(
+                child: visibleUsers.isEmpty
+                    ? Center(
+                        child: Text(
+                          lang.tr('search_people_hint'),
+                          style: TextStyle(color: scheme.onSurfaceVariant),
+                        ),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        itemCount: visibleUsers.length,
+                        itemBuilder: (ctx, i) {
+                          final user = visibleUsers[i];
+                          final selected = _isSelected(user.id);
+                          final avatarUrl =
+                              user.profileImageUrl?.isNotEmpty == true
+                                  ? resolveFileUrl(user.profileImageUrl!)
+                                  : null;
+                          return ListTile(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            leading: CircleAvatar(
+                              backgroundColor: _brand.withValues(alpha: 0.14),
+                              backgroundImage: avatarUrl != null
+                                  ? NetworkImage(avatarUrl)
+                                  : null,
+                              child: avatarUrl == null
+                                  ? Text(
+                                      user.username.isNotEmpty
+                                          ? user.username[0].toUpperCase()
+                                          : '?',
+                                      style: const TextStyle(
+                                        color: _brand,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                            title: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    user.username,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                if (user.isBot) const BotBadge(),
+                              ],
+                            ),
+                            trailing: Checkbox(
+                              value: selected,
+                              activeColor: _brand,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              onChanged: (_) => _toggleMember(user),
+                            ),
+                            onTap: () => _toggleMember(user),
+                          );
+                        },
+                      ),
+              ),
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildResults(ThemeData theme) {
-    final scheme = theme.colorScheme;
-    final hasQuery = _searchController.text.trim().isNotEmpty;
-
-    Widget message(IconData icon, String text, {Widget? action}) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 24),
-          child: Column(children: [
-            Icon(icon, size: 30, color: _brand.withValues(alpha: 0.6)),
-            const SizedBox(height: 8),
-            Text(text,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: scheme.onSurfaceVariant)),
-            if (action != null) action,
-          ]),
-        );
-
-    if (!hasQuery) {
-      // Don't take up space once members are chosen.
-      if (_selectedMembers.isNotEmpty) return const SizedBox.shrink();
-      return message(Icons.person_add_alt_1_rounded,
-          'Search for people to add to your group.');
-    }
-    if (_searchFailed) {
-      return message(
-        Icons.cloud_off_outlined,
-        'Search unavailable. Check your connection.',
-        action: TextButton.icon(
-          onPressed: () {
-            setState(() {
-              _isSearching = true;
-              _searchFailed = false;
-            });
-            _runSearch(_searchController.text.trim());
-          },
-          icon: const Icon(Icons.refresh),
-          label: const Text('Try again'),
-        ),
-      );
-    }
-    if (_isSearching && _searchResults.isEmpty) {
-      return const SizedBox(height: 80);
-    }
-    if (_searchResults.isEmpty) {
-      return message(Icons.person_off_outlined,
-          'No one matches "${_searchController.text.trim()}".');
-    }
-
-    // Results stay visible after tapping, so a person can undo a mistake.
-    return Column(children: [
-      for (final user in _searchResults)
-        _ResultTile(
-          user: user,
-          selected: _isSelected(user),
-          onTap: () => _toggleMember(user),
-        ),
-    ]);
-  }
-}
-
-class _ResultTile extends StatelessWidget {
-  final UserResponse user;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _ResultTile({
-    required this.user,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      selected: selected,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-        leading: _UserAvatar(user: user, radius: 22),
-        title: Text(user.username,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(user.email, maxLines: 1, overflow: TextOverflow.ellipsis),
-        trailing: Icon(
-          selected ? Icons.check_circle : Icons.add_circle_outline,
-          color: _brand,
-        ),
-        onTap: onTap,
-      ),
-    );
-  }
-}
-
-class _UserAvatar extends StatelessWidget {
-  final UserResponse user;
-  final double radius;
-
-  const _UserAvatar({required this.user, required this.radius});
-
-  @override
-  Widget build(BuildContext context) {
-    final url = user.profileImageUrl;
-    final initial = Container(
-      color: _brand.withValues(alpha: 0.15),
-      alignment: Alignment.center,
-      child: Text(
-        user.username.isNotEmpty ? user.username[0].toUpperCase() : '?',
-        style: TextStyle(
-            color: _brand,
-            fontWeight: FontWeight.w700,
-            fontSize: radius * 0.8),
-      ),
-    );
-
-    return ClipOval(
-      child: SizedBox(
-        width: radius * 2,
-        height: radius * 2,
-        child: (url == null || url.isEmpty)
-            ? initial
-            : Image.network(
-                url,
-                fit: BoxFit.cover,
-                loadingBuilder: (_, child, p) => p == null ? child : initial,
-                errorBuilder: (_, __, ___) => initial,
-              ),
       ),
     );
   }

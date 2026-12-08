@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import '../../model/emun/ConversationStatus.dart';
 import '../../model/emun/ConversationType.dart';
@@ -63,6 +64,7 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
+    final lang = context.watch<LanguageProvider>();
     return Consumer<ConversationProvider>(
       builder: (context, conversationProvider, child) {
         final allConversations = conversationProvider.conversations
@@ -85,10 +87,10 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
                   labelColor: Colors.pink,
                   unselectedLabelColor: const Color(0xFF808080),
                   labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                  tabs: const [
-                    Tab(text: "All"),
-                    Tab(text: "Private"),
-                    Tab(text: "Groups"),
+                  tabs: [
+                    Tab(text: lang.tr('tab_all')),
+                    Tab(text: lang.tr('tab_private')),
+                    Tab(text: lang.tr('tab_groups')),
                   ],
                 ),
               ),

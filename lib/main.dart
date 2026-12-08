@@ -19,6 +19,21 @@ import 'package:love_in_chat/service/ChatAppearanceService.dart';
 import 'package:love_in_chat/service/DeepLinkService.dart';
 import 'package:love_in_chat/service/NotificationService.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const String _kThemeModePrefKey = 'app_theme_mode';
+
+ThemeMode _parseThemeMode(String? raw) {
+  switch (raw) {
+    case 'light':
+      return ThemeMode.light;
+    case 'dark':
+      return ThemeMode.dark;
+    case 'system':
+    default:
+      return ThemeMode.system;
+  }
+}
 
 void main() async {
   // ថែទាំការผูก Binding ឱ្យបានត្រឹមត្រូវ
@@ -48,6 +63,12 @@ void main() async {
 
   debugPrint('APP STARTED & ALL SERVICES INITIALIZED SUCCESSFULLY');
 
+  ThemeMode initialThemeMode = ThemeMode.system;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    initialThemeMode = _parseThemeMode(prefs.getString(_kThemeModePrefKey));
+  } catch (_) {}
+
   final database = AppDatabase();
   runApp(
     MultiProvider(
@@ -67,22 +88,35 @@ void main() async {
           dispose: (context, repository) => repository.stopListening(),
         ),
       ],
-      child: const MyApp(),
+      child: MyApp(initialThemeMode: initialThemeMode),
     ),
   );
 }
 
 class MyApp extends StatefulWidget {
-  const MyApp({super.key});
+  final ThemeMode initialThemeMode;
+
+  const MyApp({
+    super.key,
+    this.initialThemeMode = ThemeMode.system,
+  });
 
   @override
   State<MyApp> createState() => _MyAppState();
 }
 
 class _MyAppState extends State<MyApp> {
-  ThemeMode _themeMode = ThemeMode.system;
+  late ThemeMode _themeMode = widget.initialThemeMode;
 
-  void _setThemeMode(ThemeMode mode) => setState(() => _themeMode = mode);
+  Future<void> _setThemeMode(ThemeMode mode) async {
+    if (_themeMode != mode) {
+      setState(() => _themeMode = mode);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kThemeModePrefKey, mode.name);
+    } catch (_) {}
+  }
 
   @override
   Widget build(BuildContext context) {

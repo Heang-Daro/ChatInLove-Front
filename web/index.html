@@ -92,6 +92,120 @@
       window.__pwaInstallPrompt = null;
       return choice && choice.outcome === 'accepted';
     };
+
+    // Pre-unlock HTMLAudioElement & Web AudioContext on first user gesture
+    // so iOS Safari / iOS PWA & Chrome allow incoming call ringtones.
+    (function () {
+      var ringAudio = null;
+      var audioCtx = null;
+      var synthTimer = null;
+      var unlocked = false;
+
+      function ensureAudio() {
+        if (!ringAudio) {
+          ringAudio = new Audio('assets/assets/sounds/ringtone.mp3');
+          ringAudio.loop = true;
+          ringAudio.preload = 'auto';
+        }
+        var Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!audioCtx && Ctx) {
+          try { audioCtx = new Ctx(); } catch (_) {}
+        }
+      }
+
+      function unlockOnce() {
+        if (unlocked) return;
+        ensureAudio();
+        try {
+          if (audioCtx && audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(function () {});
+          }
+          if (ringAudio) {
+            ringAudio.muted = true;
+            var p = ringAudio.play();
+            if (p && p.then) {
+              p.then(function () {
+                ringAudio.pause();
+                ringAudio.currentTime = 0;
+                ringAudio.muted = false;
+                unlocked = true;
+              }).catch(function () {
+                ringAudio.muted = false;
+              });
+            }
+          }
+        } catch (_) {}
+      }
+
+      window.addEventListener('touchstart', unlockOnce, { passive: true });
+      window.addEventListener('pointerdown', unlockOnce, { passive: true });
+      window.addEventListener('click', unlockOnce, { passive: true });
+
+      function startSynthRing() {
+        if (!audioCtx || synthTimer) return;
+        var beep = function () {
+          try {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            var now = audioCtx.currentTime;
+            var osc1 = audioCtx.createOscillator();
+            var osc2 = audioCtx.createOscillator();
+            var gain = audioCtx.createGain();
+            osc1.frequency.value = 440;
+            osc2.frequency.value = 480;
+            gain.gain.setValueAtTime(0.001, now);
+            gain.gain.exponentialRampToValueAtTime(0.16, now + 0.04);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+            osc1.connect(gain);
+            osc2.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc1.start(now);
+            osc2.start(now);
+            osc1.stop(now + 0.9);
+            osc2.stop(now + 0.9);
+          } catch (_) {}
+        };
+        beep();
+        synthTimer = setInterval(beep, 1800);
+      }
+
+      window.__stopWebRingtone = function () {
+        if (synthTimer) {
+          clearInterval(synthTimer);
+          synthTimer = null;
+        }
+        if (ringAudio) {
+          try {
+            ringAudio.pause();
+            ringAudio.currentTime = 0;
+          } catch (_) {}
+        }
+      };
+
+      window.__playWebRingtone = function (assetPath) {
+        window.__stopWebRingtone();
+        ensureAudio();
+        var src = 'assets/assets/' + (assetPath || 'sounds/ringtone.mp3');
+        try {
+          if (ringAudio) {
+            if (!ringAudio.src || ringAudio.src.indexOf(src) === -1) {
+              ringAudio.src = src;
+            }
+            ringAudio.muted = false;
+            ringAudio.loop = true;
+            ringAudio.currentTime = 0;
+            var p = ringAudio.play();
+            if (p && p.catch) {
+              p.catch(function () {
+                startSynthRing();
+              });
+            }
+            return true;
+          }
+        } catch (_) {}
+        startSynthRing();
+        return true;
+      };
+    })();
   </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>

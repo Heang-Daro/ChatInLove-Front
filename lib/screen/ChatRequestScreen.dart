@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/util/DateTimeHelper.dart';
 
@@ -34,10 +35,11 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
     );
     if (!mounted) return;
     setState(() => _processing.remove(request.id));
+    final lang = context.read<LanguageProvider>();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          ok ? 'Chat request accepted!' : 'Could not accept request.',
+          ok ? lang.tr('request_accepted') : 'Could not accept request.',
         ),
         backgroundColor: ok ? Colors.green : Colors.redAccent,
         behavior: SnackBarBehavior.floating,
@@ -54,10 +56,11 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
     );
     if (!mounted) return;
     setState(() => _processing.remove(request.id));
+    final lang = context.read<LanguageProvider>();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          ok ? 'Chat request declined.' : 'Could not decline request.',
+          ok ? lang.tr('request_declined') : 'Could not decline request.',
         ),
         backgroundColor: ok ? Colors.grey : Colors.redAccent,
         behavior: SnackBarBehavior.floating,
@@ -67,6 +70,7 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final lang = context.watch<LanguageProvider>();
     return Consumer2<AuthProvider, ConversationProvider>(
       builder: (context, auth, convo, _) {
         final requests = convo.incomingRequests;
@@ -78,19 +82,19 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
         }
 
         if (requests.isEmpty) {
-          return const Center(
+          return Center(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
+                const Icon(
                   Icons.mark_chat_unread_outlined,
                   size: 56,
                   color: Colors.pinkAccent,
                 ),
-                SizedBox(height: 12),
+                const SizedBox(height: 12),
                 Text(
-                  'No pending chat requests',
-                  style: TextStyle(color: Colors.pinkAccent, fontSize: 16),
+                  lang.tr('no_pending_requests'),
+                  style: const TextStyle(color: Colors.pinkAccent, fontSize: 16),
                 ),
               ],
             ),
@@ -112,9 +116,9 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
                 requesterMember?.username ?? request.name ?? 'Unknown';
 
             // Last message preview or a default invite text.
-            final preview = request.lastMessage?.content?.isNotEmpty == true
-                ? request.lastMessage!.content!
-                : 'Wants to start a conversation with you.';
+            final preview = request.lastMessage?.content.isNotEmpty == true
+                ? request.lastMessage!.previewText
+                : lang.tr('wants_to_chat');
 
             final timeAgo = request.createdAt == null
                 ? ''
@@ -172,7 +176,7 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
-                            tooltip: 'Accept',
+                            tooltip: lang.tr('accept'),
                             icon: const Icon(
                               Icons.check_circle,
                               color: Colors.green,
@@ -180,7 +184,7 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
                             onPressed: () => _accept(request),
                           ),
                           IconButton(
-                            tooltip: 'Decline',
+                            tooltip: lang.tr('decline'),
                             icon: const Icon(
                               Icons.cancel,
                               color: Colors.redAccent,

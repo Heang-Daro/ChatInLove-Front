@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/ConversationMemberResponse.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import '../../util/ConversationBackgroundTemplates.dart';
@@ -8,6 +10,7 @@ import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/provider/LanguageProvider.dart';
 import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
@@ -52,7 +55,64 @@ class ConversationDetailPage extends StatefulWidget {
 }
 
 class _ConversationDetailPageState extends State<ConversationDetailPage> {
+  final ImagePicker _imagePicker = ImagePicker();
   bool _isMuted = false;
+  bool _uploadingGroupPhoto = false;
+
+  Future<void> _pickAndUploadGroupPhoto() async {
+    if (!widget.isGroup || _uploadingGroupPhoto) return;
+    final lang = context.read<LanguageProvider>();
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined, color: Colors.pinkAccent),
+              title: Text(lang.tr('choose_from_gallery')),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined, color: Colors.pinkAccent),
+              title: Text(lang.tr('take_a_photo')),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    final picked = await _imagePicker.pickImage(
+      source: source,
+      maxWidth: 1024,
+      maxHeight: 1024,
+      imageQuality: 85,
+    );
+    if (picked == null || !mounted) return;
+
+    setState(() => _uploadingGroupPhoto = true);
+    final auth = context.read<AuthProvider>();
+    final convoProvider = context.read<ConversationProvider>();
+    final ok = await convoProvider.updateGroupAvatar(
+      auth,
+      widget.conversationId,
+      picked,
+    );
+    if (!mounted) return;
+    setState(() => _uploadingGroupPhoto = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok ? lang.tr('group_photo_updated') : lang.tr('group_photo_failed'),
+        ),
+        backgroundColor: ok ? Colors.pinkAccent : Colors.redAccent,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -620,6 +680,7 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
           ),
         );
 
+        final lang = context.watch<LanguageProvider>();
         final members = conversation.members;
         final displayTitle = conversation.name?.isNotEmpty == true
             ? conversation.name!
@@ -629,7 +690,15 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                 .where((m) => m.userId.trim() != currentUserId && m.leftAt == null)
                 .firstOrNull
             : null;
-        final profileUrl = otherMember?.profileImageUrl?.trim();
+        final meForHeader = _currentMember(conversation, currentUserId);
+        final canEditGroupHeader = widget.isGroup &&
+            (meForHeader?.permissions.canEditGroupInfo ?? true);
+        final rawAvatarUrl = widget.isGroup
+            ? convoProvider.groupAvatarUrlFor(conversation)
+            : otherMember?.profileImageUrl?.trim();
+        final profileUrl = (rawAvatarUrl != null && rawAvatarUrl.isNotEmpty)
+            ? resolveFileUrl(rawAvatarUrl)
+            : null;
         final hasProfileImage = profileUrl != null && profileUrl.isNotEmpty;
         final isOtherOnline =
             otherMember != null && PresenceService().isOnline(otherMember.userId);
@@ -637,10 +706,10 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
             ? PresenceService().lastSeenLabel(otherMember.userId)
             : '';
         final statusText = widget.isGroup
-            ? '${members.length} members'
+            ? '${members.length} ${lang.tr('members_count')}'
             : (isOtherOnline
-                ? 'Online'
-                : (lastSeen.isNotEmpty ? lastSeen : 'Offline'));
+                ? lang.tr('online')
+                : (lastSeen.isNotEmpty ? lastSeen : lang.tr('offline')));
 
         return Scaffold(
           backgroundColor: Theme.of(context).colorScheme.surface,
@@ -684,41 +753,76 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                         top: 56,
                         child: Column(
                           children: [
-                            Container(
-                              padding: const EdgeInsets.all(3),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: Colors.white,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.18),
-                                    blurRadius: 16,
-                                    offset: const Offset(0, 6),
+                            GestureDetector(
+                              onTap: canEditGroupHeader
+                                  ? _pickAndUploadGroupPhoto
+                                  : null,
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(3),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: Colors.white,
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.18),
+                                          blurRadius: 16,
+                                          offset: const Offset(0, 6),
+                                        ),
+                                      ],
+                                    ),
+                                    child: CircleAvatar(
+                                      radius: 46,
+                                      backgroundColor: Colors.pink.shade100,
+                                      child: _uploadingGroupPhoto
+                                          ? const CircularProgressIndicator(
+                                              color: Colors.pinkAccent,
+                                            )
+                                          : hasProfileImage
+                                              ? ClipOval(
+                                                  child: Image.network(
+                                                    profileUrl,
+                                                    width: 92,
+                                                    height: 92,
+                                                    fit: BoxFit.cover,
+                                                    errorBuilder: (_, _, _) => Icon(
+                                                      widget.avatar,
+                                                      size: 46,
+                                                      color: Colors.pinkAccent,
+                                                    ),
+                                                  ),
+                                                )
+                                              : Icon(
+                                                  widget.avatar,
+                                                  size: 46,
+                                                  color: Colors.pinkAccent,
+                                                ),
+                                    ),
                                   ),
-                                ],
-                              ),
-                              child: CircleAvatar(
-                                radius: 46,
-                                backgroundColor: Colors.pink.shade100,
-                                child: hasProfileImage
-                                    ? ClipOval(
-                                        child: Image.network(
-                                          profileUrl,
-                                          width: 92,
-                                          height: 92,
-                                          fit: BoxFit.cover,
-                                          errorBuilder: (_, __, ___) => Icon(
-                                            widget.avatar,
-                                            size: 46,
-                                            color: Colors.pinkAccent,
+                                  if (canEditGroupHeader)
+                                    Positioned(
+                                      right: 0,
+                                      bottom: 0,
+                                      child: Container(
+                                        padding: const EdgeInsets.all(6),
+                                        decoration: BoxDecoration(
+                                          color: Colors.pinkAccent,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: Colors.white,
+                                            width: 2,
                                           ),
                                         ),
-                                      )
-                                    : Icon(
-                                        widget.avatar,
-                                        size: 46,
-                                        color: Colors.pinkAccent,
+                                        child: const Icon(
+                                          Icons.camera_alt_rounded,
+                                          size: 16,
+                                          color: Colors.white,
+                                        ),
                                       ),
+                                    ),
+                                ],
                               ),
                             ),
                             const SizedBox(height: 10),
@@ -842,6 +946,30 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                       // Group Info / Description Card
                       _buildSectionCard(
                         children: [
+                          if (widget.isGroup && canEditGroupInfo) ...[
+                            ListTile(
+                              leading: const Icon(
+                                Icons.add_a_photo_outlined,
+                                color: Colors.pinkAccent,
+                              ),
+                              title: Text(lang.tr('change_group_photo')),
+                              subtitle: Text(lang.tr('group_photo')),
+                              trailing: _uploadingGroupPhoto
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.pinkAccent,
+                                      ),
+                                    )
+                                  : const Icon(Icons.chevron_right_rounded),
+                              onTap: _uploadingGroupPhoto
+                                  ? null
+                                  : _pickAndUploadGroupPhoto,
+                            ),
+                            const Divider(height: 1),
+                          ],
                           ListTile(
                             leading: const Icon(Icons.edit_outlined, color: Colors.pinkAccent),
                             title: const Text("Chat Title"),
