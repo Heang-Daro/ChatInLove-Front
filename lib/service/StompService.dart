@@ -447,6 +447,7 @@ class StompService {
     _stompClient?.deactivate();
     _isConnected = false;
     _stompClient = null;
+    _onPrivateMessageReceived = null;
     _pendingSubscriptions.clear();
     _pendingSignals.clear();
     _activeConversationSubscriptions.clear();
@@ -455,6 +456,7 @@ class StompService {
     _activeReadSubscriptions.clear();
     _signalingCallbacks.clear();
     _liveSignalSubscriptions.clear();
+    _liveGroupCallSubscriptions.clear();
     debugPrint('STOMP client deactivated and cleaned up.');
   }
 

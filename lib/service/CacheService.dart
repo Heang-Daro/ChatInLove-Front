@@ -537,10 +537,12 @@ class CacheService {
     if (dir == null) return;
 
     try {
+      final prefix = _safe(userId);
       await for (final entity in dir.list()) {
         if (entity is! File) continue;
         final name = entity.path.split(Platform.pathSeparator).last;
-        if (name.contains(_safe(userId))) {
+        if (name == 'conversations_$prefix.json' ||
+            name.startsWith('messages_${prefix}_')) {
           try {
             await entity.delete();
           } catch (_) {}

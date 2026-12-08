@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -75,16 +77,28 @@ void main() async {
       providers: [
         ChangeNotifierProvider(create: (_) => LanguageProvider()),
         ChangeNotifierProvider(create: (_) => AuthProvider()),
-        ChangeNotifierProvider(create: (_) => ConversationProvider()),
+        ChangeNotifierProxyProvider<AuthProvider, ConversationProvider>(
+          create: (_) => ConversationProvider(),
+          update: (_, auth, convos) {
+            final instance = convos ?? ConversationProvider();
+            instance.syncAuthSession(auth);
+            return instance;
+          },
+        ),
         ChangeNotifierProvider.value(value: deepLinkService),
         Provider<AppDatabase>.value(value: database),
         ProxyProvider<AuthProvider, ChatRepository>(
-          create: (context) => ChatRepository(
-            db: database,
-            auth: context.read<AuthProvider>(),
-          ),
-          update: (context, auth, previous) =>
-          previous ?? ChatRepository(db: database, auth: auth),
+          create: (context) {
+            final auth = context.read<AuthProvider>();
+            final repo = ChatRepository(db: database, auth: auth);
+            unawaited(repo.syncUserScope(auth.currentUserId));
+            return repo;
+          },
+          update: (_, auth, previous) {
+            final repo = previous ?? ChatRepository(db: database, auth: auth);
+            unawaited(repo.syncUserScope(auth.currentUserId));
+            return repo;
+          },
           dispose: (context, repository) => repository.stopListening(),
         ),
       ],
@@ -185,7 +199,7 @@ class _AppRootGate extends StatefulWidget {
 
 class _AppRootGateState extends State<_AppRootGate> {
   bool _minSplashDone = false;
-  bool _syncedDeviceForSession = false;
+  String? _syncedDeviceUserId;
 
   @override
   void initState() {
@@ -209,8 +223,9 @@ class _AppRootGateState extends State<_AppRootGate> {
         if (showSplash) {
           target = const AnimatedSplashScreen(key: ValueKey('splash'));
         } else if (authProvider.isAuthenticated) {
-          if (!_syncedDeviceForSession) {
-            _syncedDeviceForSession = true;
+          final activeUserId = authProvider.currentUserId?.trim() ?? '';
+          if (_syncedDeviceUserId != activeUserId) {
+            _syncedDeviceUserId = activeUserId;
             WidgetsBinding.instance.addPostFrameCallback((_) {
               authProvider.syncCurrentDevice();
             });
@@ -227,12 +242,12 @@ class _AppRootGateState extends State<_AppRootGate> {
             });
           }
           target = HomeScreen(
-            key: const ValueKey('home'),
+            key: ValueKey('home-${authProvider.currentUserId ?? ''}'),
             onThemeChanged: widget.onThemeChanged,
             currentThemeMode: widget.currentThemeMode,
           );
         } else {
-          _syncedDeviceForSession = false;
+          _syncedDeviceUserId = null;
           final guestToken = deepLink.activeGuestShareToken;
           if (guestToken != null && guestToken.isNotEmpty) {
             target = SharedProfileScreen(

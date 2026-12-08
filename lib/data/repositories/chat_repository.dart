@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../api/api.dart';
@@ -44,12 +45,62 @@ class ChatRepository {
   final Uuid _uuid;
 
   static const Duration _timeout = Duration(seconds: 15);
+  static const String _kDbOwnerKey = 'db_owner_user_id';
 
   /// Number of messages that are fetched per page during the offline sync.
   static const int _syncPageSize = 200;
 
+  String? _lastSyncedUserId;
+  Future<void>? _pendingScopeWork;
+  bool _hasEvaluatedInitialScope = false;
+
   MessageDao get _messages => MessageDao(db);
   ChatDao get _chats => ChatDao(db);
+
+  /// Ensures local SQLite storage belongs to [userId] (or clears it on logout
+  /// / account switch). Safe to call synchronously during provider updates.
+  Future<void> syncUserScope(String? userId) {
+    final normalized = userId?.trim();
+    final target =
+        (normalized == null || normalized.isEmpty) ? null : normalized;
+    if (_hasEvaluatedInitialScope && target == _lastSyncedUserId) {
+      return _pendingScopeWork ?? Future.value();
+    }
+    _hasEvaluatedInitialScope = true;
+    final previous = _pendingScopeWork ?? Future.value();
+    final next = previous.then((_) => _applyUserScope(target));
+    _pendingScopeWork = next;
+    return next;
+  }
+
+  Future<void> _applyUserScope(String? target) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final storedOwner = prefs.getString(_kDbOwnerKey)?.trim();
+      if (target == null) {
+        if (_lastSyncedUserId != null ||
+            (storedOwner != null && storedOwner.isNotEmpty)) {
+          await _wipeDatabaseRows();
+          await prefs.remove(_kDbOwnerKey);
+        }
+        _lastSyncedUserId = null;
+        return;
+      }
+
+      if ((_lastSyncedUserId != null && _lastSyncedUserId != target) ||
+          (storedOwner != null &&
+              storedOwner.isNotEmpty &&
+              storedOwner != target)) {
+        await _wipeDatabaseRows();
+      }
+      await prefs.setString(_kDbOwnerKey, target);
+      _lastSyncedUserId = target;
+    } catch (e) {
+      debugPrint('ChatRepository: syncUserScope error: $e');
+    }
+  }
+
+  Future<void> _ensureScopeReady() => _pendingScopeWork ?? Future.value();
 
   // ---------------------------------------------------------------------------
   // Streams (the UI only ever reads from here)
@@ -81,6 +132,7 @@ class ChatRepository {
     String? mediaLocalPath,
     String? mediaUrl,
   }) async {
+    await _ensureScopeReady();
     final localId = _uuid.v4();
     final senderId = auth.currentUserId ?? 'unknown';
     final now = DateTime.now();
@@ -206,6 +258,8 @@ class ChatRepository {
 
   /// Writes one incoming message into the database and updates its chat.
   Future<void> handleIncomingMessage(MessageResponse message) async {
+    await _ensureScopeReady();
+    if ((auth.currentUserId?.trim() ?? '').isEmpty) return;
     final companion = _companionFromServer(message);
     await _messages.upsertIncomingBatch([companion]);
 
@@ -230,6 +284,10 @@ class ChatRepository {
   /// repeats the call until the server has nothing left to send, so a long
   /// offline period is synced in pages instead of one huge request.
   Future<int> syncMissedMessages(int lastSequenceId, {String? chatId}) async {
+    await _ensureScopeReady();
+    final expectedUserId = auth.currentUserId?.trim() ?? '';
+    if (expectedUserId.isEmpty) return 0;
+
     final chatIds = chatId != null
         ? <String>[chatId]
         : await _chats.allChatIds();
@@ -237,6 +295,7 @@ class ChatRepository {
     var synced = 0;
 
     for (final id in chatIds) {
+      if ((auth.currentUserId?.trim() ?? '') != expectedUserId) break;
       var from = chatId != null
           ? lastSequenceId
           : await _chats.lastSequenceId(id);
@@ -248,6 +307,7 @@ class ChatRepository {
           'page': '0',
           'size': '$_syncPageSize',
         });
+        if ((auth.currentUserId?.trim() ?? '') != expectedUserId) break;
         final batch = _companionsOf(page);
         if (batch.isEmpty) continue;
 
@@ -266,10 +326,12 @@ class ChatRepository {
 
       // Delta sync: only the messages that are newer than the cursor.
       while (true) {
+        if ((auth.currentUserId?.trim() ?? '') != expectedUserId) break;
         final page = await _fetchMessages(id, {
           'after': '$from',
           'size': '$_syncPageSize',
         });
+        if ((auth.currentUserId?.trim() ?? '') != expectedUserId) break;
         if (page.isEmpty) break;
 
         final batch = _companionsOf(page);
@@ -355,6 +417,10 @@ class ChatRepository {
   /// chat list is available offline as well.
   Future<int> refreshChatList() async {
     try {
+      await _ensureScopeReady();
+      final expectedUserId = auth.currentUserId?.trim() ?? '';
+      if (expectedUserId.isEmpty) return 0;
+
       final response = await auth
           .authorizedRequest((token) async {
             return await http.get(
@@ -369,6 +435,7 @@ class ChatRepository {
           })
           .timeout(_timeout);
 
+      if ((auth.currentUserId?.trim() ?? '') != expectedUserId) return 0;
       if (response.statusCode != 200) return 0;
 
       final decoded = json.decode(response.body);
@@ -465,6 +532,15 @@ class ChatRepository {
 
   /// Removes everything of this account from the device.
   Future<void> clearLocalData() async {
+    await (_pendingScopeWork ?? Future.value());
+    await _wipeDatabaseRows();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_kDbOwnerKey);
+    } catch (_) {}
+  }
+
+  Future<void> _wipeDatabaseRows() async {
     await db.transaction(() async {
       await db.delete(db.messages).go();
       await db.delete(db.chats).go();

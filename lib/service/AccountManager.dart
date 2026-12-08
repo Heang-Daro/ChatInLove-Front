@@ -122,6 +122,11 @@ class AccountManager {
     await prefs.setString(_activeKey, userId);
   }
 
+  static Future<void> clearActiveUserId() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_activeKey);
+  }
+
   /// Updates only the mutable fields (profile picture, username, token)
   /// without replacing the whole record.
   static Future<void> updateAccount({

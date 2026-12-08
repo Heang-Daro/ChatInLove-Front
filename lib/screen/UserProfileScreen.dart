@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/data/repositories/chat_repository.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationStatus.dart';
@@ -140,6 +141,8 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
   // ── Owner: confirm before logging out ────────────────────────────────────
   Future<void> _confirmLogout() async {
     final auth = context.read<AuthProvider>();
+    final convos = context.read<ConversationProvider>();
+    final chatRepo = context.read<ChatRepository>();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -157,7 +160,11 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
         ],
       ),
     );
-    if (ok == true) await auth.logout();
+    if (ok == true) {
+      convos.resetForAccountSwitch();
+      await chatRepo.clearLocalData();
+      await auth.logout();
+    }
   }
 
   // ── Visitor: open or request a conversation ──────────────────────────────

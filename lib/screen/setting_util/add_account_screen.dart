@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/data/repositories/chat_repository.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/service/AccountManager.dart';
@@ -35,6 +36,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
 
     final auth = context.read<AuthProvider>();
     final convos = context.read<ConversationProvider>();
+    final chatRepo = context.read<ChatRepository>();
 
     final oldUserId = auth.currentUserId;
     final oldRt = auth.currentRefreshToken;
@@ -57,7 +59,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       if (oldUserId != null && oldUserId != auth.currentUserId) {
         await CacheService.clearUser(oldUserId);
       }
-      convos.resetForAccountSwitch();
+      await chatRepo.syncUserScope(auth.currentUserId);
       convos.initSocket(auth);
       convos.fetchConversations(auth);
       CallKitService.requestPermissions();

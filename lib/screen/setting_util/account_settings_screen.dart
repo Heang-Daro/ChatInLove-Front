@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'package:love_in_chat/api/api.dart';
+import 'package:love_in_chat/data/repositories/chat_repository.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/screen/SharedProfileScreen.dart';
 import 'package:love_in_chat/service/ProfileShareService.dart';
 import '../../util/ShareProfileBottomSheet.dart';
@@ -287,6 +289,10 @@ class AccountSettingsScreen extends StatelessWidget {
       ),
     );
     if (confirm != true || !context.mounted) return;
+    final convos = context.read<ConversationProvider>();
+    final chatRepo = context.read<ChatRepository>();
+    convos.resetForAccountSwitch();
+    await chatRepo.clearLocalData();
     await auth.logout();
     if (context.mounted) Navigator.pop(context);
   }

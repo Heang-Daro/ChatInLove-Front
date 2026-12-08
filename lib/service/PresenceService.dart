@@ -45,6 +45,12 @@ class PresenceService extends ChangeNotifier {
     notifyListeners();
   }
 
+  void clear() {
+    if (_presence.isEmpty) return;
+    _presence.clear();
+    notifyListeners();
+  }
+
   bool isOnline(String userId) => _presence[userId]?.online ?? false;
 
   UserPresence? get(String userId) => _presence[userId];

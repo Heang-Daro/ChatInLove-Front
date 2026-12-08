@@ -23,10 +23,12 @@ import '../model/Response/UserResponse.dart';
 import '../service/AccountManager.dart';
 import '../service/CacheService.dart';
 import '../service/CallOverlayController.dart';
+import '../service/CallRegistry.dart';
 import '../service/CallSignalingService.dart';
 import '../service/E2eeService.dart';
 import '../service/IceServersProvider.dart';
 import '../service/LiveLocationBackgroundService.dart';
+import '../service/PresenceService.dart';
 import '../service/StompService.dart';
 import '../service/ResumableUploadManager.dart';
 import '../util/DateTimeHelper.dart';
@@ -74,6 +76,24 @@ class ConversationProvider extends ChangeNotifier {
   bool _callInProgress = false; // guard: prevent duplicate popups
   bool _activeCallOnAnotherDevice = false;
   AuthProvider? _authProviderRef;
+  String? _sessionUserId;
+  int _sessionEpoch = 0;
+
+  /// Keeps in-memory conversation/call/presence state strictly scoped to the
+  /// active user. Clears state synchronously (without notifying during build)
+  /// whenever the user logs out or switches to another account.
+  void syncAuthSession(AuthProvider authProvider) {
+    final normalized = authProvider.currentUserId?.trim();
+    final nextUserId =
+        (normalized == null || normalized.isEmpty) ? null : normalized;
+    if (nextUserId == _sessionUserId) return;
+
+    final previous = _sessionUserId;
+    _sessionUserId = nextUserId;
+    if (previous != null) {
+      resetForAccountSwitch(notify: false);
+    }
+  }
 
   /// Set by HomeScreen after STOMP connects. Exposes the signaling service to
   /// the UI so the call buttons in ConversationPage can use it.
@@ -211,17 +231,26 @@ class ConversationProvider extends ChangeNotifier {
   //    difference is applied, so nothing that did not change is rebuilt.
   // ---------------------------------------------------------------------------
 
+  String? _validCacheUserId(AuthProvider authProvider) {
+    final id = authProvider.currentUserId?.trim();
+    return (id == null || id.isEmpty) ? null : id;
+  }
+
   String _cacheUserId(AuthProvider authProvider) =>
-      authProvider.currentUserId ?? 'anonymous';
+      _validCacheUserId(authProvider) ?? '';
 
   /// Loads the conversation list from disk and shows it immediately.
   /// Returns true when cached data was applied.
   Future<bool> hydrateFromCache(AuthProvider authProvider) async {
     if (_conversations.isNotEmpty) return false; // live data already wins
+    final userId = _validCacheUserId(authProvider);
+    if (userId == null) return false;
+    final epoch = _sessionEpoch;
 
-    final cached = await CacheService.loadConversations(
-      _cacheUserId(authProvider),
-    );
+    final cached = await CacheService.loadConversations(userId);
+    if (epoch != _sessionEpoch || _validCacheUserId(authProvider) != userId) {
+      return false;
+    }
     if (cached == null || cached.items.isEmpty) return false;
 
     _conversations = cached.items;
@@ -239,7 +268,9 @@ class ConversationProvider extends ChangeNotifier {
     final userId = _cacheUserId(authProvider);
     _conversationCacheTimer?.cancel();
     _messageCacheTimer?.cancel();
-    await CacheService.clearUser(userId);
+    if (userId.isNotEmpty) {
+      await CacheService.clearUser(userId);
+    }
 
     _conversations = [];
     _currentMessages = [];
@@ -338,9 +369,14 @@ class ConversationProvider extends ChangeNotifier {
 
   /// Writes the conversation list to disk (debounced).
   void _scheduleConversationCacheSave(AuthProvider authProvider) {
-    final userId = _cacheUserId(authProvider);
+    final userId = _validCacheUserId(authProvider);
+    if (userId == null) return;
+    final epoch = _sessionEpoch;
     _conversationCacheTimer?.cancel();
     _conversationCacheTimer = Timer(const Duration(milliseconds: 400), () {
+      if (epoch != _sessionEpoch || _validCacheUserId(authProvider) != userId) {
+        return;
+      }
       CacheService.saveConversations(userId, List.of(_conversations));
     });
   }
@@ -350,9 +386,16 @@ class ConversationProvider extends ChangeNotifier {
     AuthProvider authProvider,
     String conversationId,
   ) {
-    final userId = _cacheUserId(authProvider);
+    final userId = _validCacheUserId(authProvider);
+    if (userId == null) return;
+    final epoch = _sessionEpoch;
     _messageCacheTimer?.cancel();
     _messageCacheTimer = Timer(const Duration(milliseconds: 400), () {
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != userId ||
+          _activeConversationId != conversationId) {
+        return;
+      }
       CacheService.saveMessages(
         userId,
         conversationId,
@@ -370,9 +413,16 @@ class ConversationProvider extends ChangeNotifier {
   Future<void> _decryptConversationLastMessages(
     AuthProvider authProvider,
   ) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
     bool anyUpdated = false;
     final snapshot = List<ConversationResponse>.from(_conversations);
     for (final conv in snapshot) {
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return;
+      }
       final last = conv.lastMessage;
       if (last == null || !last.isEncrypted || last.decryptedContent != null) {
         continue;
@@ -382,6 +432,10 @@ class ConversationProvider extends ChangeNotifier {
         last,
         conversation: conv,
       );
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return;
+      }
       if (decrypted.decryptedContent != null) {
         final idx = _conversations.indexWhere((c) => c.id == conv.id);
         if (idx != -1 && _conversations[idx].lastMessage?.id == last.id) {
@@ -392,13 +446,20 @@ class ConversationProvider extends ChangeNotifier {
         }
       }
     }
-    if (anyUpdated) notifyListeners();
+    if (anyUpdated &&
+        epoch == _sessionEpoch &&
+        _validCacheUserId(authProvider) == expectedUserId) {
+      notifyListeners();
+    }
   }
 
   Future<void> _decryptCurrentMessages(
     AuthProvider authProvider,
     String conversationId,
   ) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
     if (_activeConversationId != conversationId || _currentMessages.isEmpty) {
       return;
     }
@@ -414,7 +475,11 @@ class ConversationProvider extends ChangeNotifier {
         msg,
         conversation: conv,
       );
-      if (_activeConversationId != conversationId) return;
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId ||
+          _activeConversationId != conversationId) {
+        return;
+      }
       if (decrypted.decryptedContent != null) {
         final idx = _currentMessages.indexWhere((m) => m.id == msg.id);
         if (idx != -1) {
@@ -423,7 +488,10 @@ class ConversationProvider extends ChangeNotifier {
         }
       }
     }
-    if (anyUpdated && _activeConversationId == conversationId) {
+    if (anyUpdated &&
+        epoch == _sessionEpoch &&
+        _validCacheUserId(authProvider) == expectedUserId &&
+        _activeConversationId == conversationId) {
       notifyListeners();
     }
   }
@@ -432,6 +500,9 @@ class ConversationProvider extends ChangeNotifier {
     AuthProvider authProvider,
     MessageResponse msg,
   ) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
     if (!msg.isEncrypted || msg.decryptedContent != null) return;
     final conv = _conversations
         .where((c) => c.id == msg.conversationId)
@@ -441,6 +512,10 @@ class ConversationProvider extends ChangeNotifier {
       msg,
       conversation: conv,
     );
+    if (epoch != _sessionEpoch ||
+        _validCacheUserId(authProvider) != expectedUserId) {
+      return;
+    }
     if (decrypted.decryptedContent == null) return;
 
     bool changed = false;
@@ -821,6 +896,9 @@ class ConversationProvider extends ChangeNotifier {
   /// Fetches pending chat requests directed at the current user from the
   /// dedicated server endpoint GET /api/conversations/requests.
   Future<void> fetchPendingRequests(AuthProvider authProvider) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
     try {
       final response = await authProvider
           .authorizedRequest((token) async {
@@ -832,6 +910,11 @@ class ConversationProvider extends ChangeNotifier {
             );
           })
           .timeout(_timeout);
+
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return;
+      }
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -859,10 +942,18 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   Future<void> _fetchConversationsInternal(AuthProvider authProvider) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
+
     // 1. Offline-first: show the cached list immediately (no spinner if the
     //    cache already has something to show).
     if (_conversations.isEmpty) {
       await hydrateFromCache(authProvider);
+    }
+    if (epoch != _sessionEpoch ||
+        _validCacheUserId(authProvider) != expectedUserId) {
+      return;
     }
 
     _isLoading = _conversations.isEmpty;
@@ -893,6 +984,11 @@ class ConversationProvider extends ChangeNotifier {
             );
           })
           .timeout(_timeout);
+
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return;
+      }
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -936,6 +1032,7 @@ class ConversationProvider extends ChangeNotifier {
         _errorMessage = "Failed to load conversations";
       }
     } on TimeoutException {
+      if (epoch != _sessionEpoch) return;
       // The cached list stays on screen, we only report the problem when the
       // user would otherwise see an empty screen.
       if (_conversations.isEmpty) {
@@ -944,14 +1041,17 @@ class ConversationProvider extends ChangeNotifier {
         _showingCachedData = true;
       }
     } catch (e) {
+      if (epoch != _sessionEpoch) return;
       if (_conversations.isEmpty) {
         _errorMessage = "Error: $e";
       } else {
         _showingCachedData = true;
       }
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (epoch == _sessionEpoch) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1003,6 +1103,9 @@ class ConversationProvider extends ChangeNotifier {
   Future<void> loadMoreConversations(AuthProvider authProvider) async {
     if (_isLoadingMoreConversations || _isLoading || !_hasMoreConversations)
       return;
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
     _isLoadingMoreConversations = true;
     notifyListeners();
 
@@ -1021,6 +1124,11 @@ class ConversationProvider extends ChangeNotifier {
             );
           })
           .timeout(_timeout);
+
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return;
+      }
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body) as Map<String, dynamic>;
@@ -1054,6 +1162,9 @@ class ConversationProvider extends ChangeNotifier {
     AuthProvider authProvider,
     String conversationId,
   ) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
     if (_activeConversationId != conversationId) {
       _unreadDividerConversationId = null;
       _firstUnreadIncomingMessageId = null;
@@ -1071,10 +1182,14 @@ class ConversationProvider extends ChangeNotifier {
 
     // 1. Offline-first: show the cached messages of this chat immediately.
     final cached = await CacheService.loadMessages(
-      _cacheUserId(authProvider),
+      expectedUserId,
       conversationId,
     );
-    if (_activeConversationId != conversationId) return;
+    if (epoch != _sessionEpoch ||
+        _validCacheUserId(authProvider) != expectedUserId ||
+        _activeConversationId != conversationId) {
+      return;
+    }
 
     if (cached != null && cached.items.isNotEmpty) {
       _currentMessages = cached.items;
@@ -1109,7 +1224,11 @@ class ConversationProvider extends ChangeNotifier {
           })
           .timeout(_timeout);
 
-      if (_activeConversationId != conversationId) return;
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId ||
+          _activeConversationId != conversationId) {
+        return;
+      }
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body) as Map<String, dynamic>;
@@ -1173,6 +1292,9 @@ class ConversationProvider extends ChangeNotifier {
   ) async {
     if (_isLoadingMoreMessages || _isLoadingMessages || !_hasMoreMessages)
       return;
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    final epoch = _sessionEpoch;
     _isLoadingMoreMessages = true;
     notifyListeners();
 
@@ -1192,7 +1314,11 @@ class ConversationProvider extends ChangeNotifier {
           })
           .timeout(_timeout);
 
-      if (_activeConversationId != conversationId) return;
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId ||
+          _activeConversationId != conversationId) {
+        return;
+      }
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body) as Map<String, dynamic>;
@@ -2536,6 +2662,15 @@ class ConversationProvider extends ChangeNotifier {
   final Map<String, String> _localGroupAvatarOverrides = {};
   bool _loadedLocalGroupAvatars = false;
 
+  String get _scopedGroupAvatarPrefix {
+    final uid = (_sessionUserId ??
+            authProviderUserId ??
+            _authProviderRef?.currentUserId ??
+            '')
+        .trim();
+    return uid.isEmpty ? _groupAvatarPrefPrefix : '$_groupAvatarPrefPrefix${uid}_';
+  }
+
   String? groupAvatarUrlFor(ConversationResponse? convo) {
     if (convo == null || convo.type != ConversationType.GROUP) return null;
     final fromModel = convo.avatarUrl?.trim();
@@ -2550,20 +2685,24 @@ class ConversationProvider extends ChangeNotifier {
 
   Future<void> _ensureLocalGroupAvatarsLoaded() async {
     if (_loadedLocalGroupAvatars) return;
+    final prefix = _scopedGroupAvatarPrefix;
+    if (prefix == _groupAvatarPrefPrefix) return;
     _loadedLocalGroupAvatars = true;
+    final epoch = _sessionEpoch;
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (epoch != _sessionEpoch) return;
       bool changed = false;
       for (final key in prefs.getKeys()) {
-        if (!key.startsWith(_groupAvatarPrefPrefix)) continue;
-        final cid = key.substring(_groupAvatarPrefPrefix.length);
+        if (!key.startsWith(prefix)) continue;
+        final cid = key.substring(prefix.length);
         final val = prefs.getString(key)?.trim();
         if (val != null && val.isNotEmpty) {
           _localGroupAvatarOverrides[cid] = val;
           changed = true;
         }
       }
-      if (changed) notifyListeners();
+      if (changed && epoch == _sessionEpoch) notifyListeners();
     } catch (_) {}
   }
 
@@ -2660,7 +2799,7 @@ class ConversationProvider extends ChangeNotifier {
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(
-          '$_groupAvatarPrefPrefix$conversationId',
+          '$_scopedGroupAvatarPrefix$conversationId',
           resolvedAvatarUrl,
         );
       } catch (_) {}
@@ -2973,10 +3112,11 @@ class ConversationProvider extends ChangeNotifier {
     }
   }
 
-  /// Clears all in-memory conversation and message state when the user switches
-  /// accounts. The local disk cache is NOT cleared here — CacheService.clearUser
-  /// handles that in AuthProvider. Called by AccountSwitcherScreen.
-  void resetForAccountSwitch() {
+  /// Clears all in-memory conversation and message state when the user logs out
+  /// or switches accounts. The local disk cache is NOT cleared here —
+  /// CacheService.clearUser handles that in AuthProvider.
+  void resetForAccountSwitch({bool notify = true}) {
+    _sessionEpoch++;
     _conversations = [];
     _pendingRequests = [];
     _currentMessages = [];
@@ -2985,6 +3125,13 @@ class ConversationProvider extends ChangeNotifier {
     _messagePage = 0;
     _hasMoreConversations = true;
     _hasMoreMessages = true;
+    _isLoading = false;
+    _isLoadingMoreConversations = false;
+    _isFetchingConversations = false;
+    _isLoadingMessages = false;
+    _isLoadingMoreMessages = false;
+    _isSearching = false;
+    _searchSeq++;
     _activeConversationId = null;
     _lastMarkedReadId = null;
     _unreadDividerConversationId = null;
@@ -2995,9 +3142,11 @@ class ConversationProvider extends ChangeNotifier {
     _lastServerSyncAt = null;
     _searchResults = [];
     _activeTypingUser = null;
+    _activeTypingUserId = null;
     _typingTimer?.cancel();
     _conversationCacheTimer?.cancel();
     _messageCacheTimer?.cancel();
+    _authProviderRef = null;
     authProviderUserId = null;
     _incomingCallSub?.cancel();
     _callWaitingSub?.cancel();
@@ -3008,12 +3157,35 @@ class ConversationProvider extends ChangeNotifier {
     _callEndedSub?.cancel();
     _takeoverRequestSub?.cancel();
     _incomingCallSub = null;
+    _callWaitingSub = null;
+    _callBusySub = null;
+    _callSyncSub = null;
+    _callCollisionSub = null;
+    _cancelRingingSub = null;
+    _callEndedSub = null;
+    _takeoverRequestSub = null;
     _callInProgress = false;
+    _activeCallOnAnotherDevice = false;
+    _notifiedMessageIds.clear();
+    _liveLocationsByConversation.clear();
+    _localGroupAvatarOverrides.clear();
+    _loadedLocalGroupAvatars = false;
     activeGroupCalls.clear();
+    onNewMessageNotification = null;
+    onIncomingCall = null;
+    onCallWaiting = null;
+    onCallBusy = null;
+    onActiveCallOnAnotherDevice = null;
+    onCancelRinging = null;
     _stompService.disconnect();
     _callSignaling?.dispose();
     _callSignaling = null;
-    notifyListeners();
+    E2eeService.instance.clearMemoryCaches();
+    PresenceService().clear();
+    CallRegistry().clear();
+    if (notify) {
+      notifyListeners();
+    }
   }
 
   void handleIncomingPrivateMessage(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/data/repositories/chat_repository.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/service/AccountManager.dart';
@@ -60,14 +61,16 @@ class _AccountSwitcherScreenState extends State<AccountSwitcherScreen> {
     setState(() => _switchingId = account.userId);
 
     final auth = context.read<AuthProvider>();
-    final convos = context.read<ConversationProvider>();
+    final chatRepo = context.read<ChatRepository>();
 
-    final ok = await auth.switchAccount(account.userId, convos.resetForAccountSwitch);
+    final ok = await auth.switchAccount(account.userId, null);
 
     if (!mounted) return;
     setState(() => _switchingId = null);
 
     if (ok) {
+      await chatRepo.syncUserScope(auth.currentUserId);
+      if (!mounted) return;
       // Pop all the way back to the root (HomeScreen rebuilds via Consumer).
       Navigator.of(context).popUntil((r) => r.isFirst);
     } else {
@@ -113,11 +116,16 @@ class _AccountSwitcherScreenState extends State<AccountSwitcherScreen> {
         ],
       ),
     );
-    if (confirm != true) return;
+    if (confirm != true || !mounted) return;
 
     if (account.userId == _activeId) {
       // Logging out of the active account.
-      await context.read<AuthProvider>().logout();
+      final auth = context.read<AuthProvider>();
+      final convos = context.read<ConversationProvider>();
+      final chatRepo = context.read<ChatRepository>();
+      convos.resetForAccountSwitch();
+      await chatRepo.clearLocalData();
+      await auth.logout();
       if (!mounted) return;
       Navigator.of(context).popUntil((r) => r.isFirst);
     } else {
@@ -398,12 +406,13 @@ class _AccountSwitcherSheetState extends State<_AccountSwitcherSheet> {
     if (account.userId == _activeId || _switchingId != null) return;
     setState(() => _switchingId = account.userId);
     final auth = context.read<AuthProvider>();
-    final convos = context.read<ConversationProvider>();
-    final ok = await auth.switchAccount(
-        account.userId, convos.resetForAccountSwitch);
+    final chatRepo = context.read<ChatRepository>();
+    final ok = await auth.switchAccount(account.userId, null);
     if (!mounted) return;
     setState(() => _switchingId = null);
     if (ok) {
+      await chatRepo.syncUserScope(auth.currentUserId);
+      if (!mounted) return;
       Navigator.of(context).popUntil((r) => r.isFirst);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(

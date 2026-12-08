@@ -20,7 +20,9 @@ import '../service/CacheService.dart';
 import 'package:love_in_chat/service/E2eeService.dart';
 import '../service/CallDeviceIdentity.dart';
 import '../service/CallKitService.dart';
+import '../service/CallRegistry.dart';
 import '../service/DeviceLocationService.dart';
+import '../service/PresenceService.dart';
 
 typedef ConversationProviderResetter = void Function();
 
@@ -249,12 +251,21 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> _saveTokens(String access, String? refresh) async {
+    final prevUid = currentUserId;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_accessKey, access);
     _accessToken = access;
     if (refresh != null) {
       await prefs.setString(_refreshKey, refresh);
       _refreshToken = refresh;
+    }
+    final nextUid = currentUserId;
+    if (prevUid != null && prevUid != nextUid) {
+      _currentUser = null;
+      await prefs.remove('username');
+    }
+    if (nextUid != null && nextUid.isNotEmpty) {
+      await prefs.setString('user_id', nextUid);
     }
     notifyListeners();
   }
@@ -547,15 +558,36 @@ class AuthProvider extends ChangeNotifier {
     return 'Google sign-in failed (${e.code.name}).';
   }
 
+  String? _handleGoogleSignInException(GoogleSignInException e) {
+    debugPrint(
+      '[GoogleSignIn] exception code=${e.code.name} description=${e.description} details=${e.details}',
+    );
+    if (e.code == GoogleSignInExceptionCode.canceled) {
+      final lower = (e.description ?? '').toLowerCase();
+      final looksLikeSetupError = lower.contains('developer') ||
+          lower.contains('28444') ||
+          lower.contains('12500') ||
+          lower.contains('caller') ||
+          lower.contains('sha') ||
+          lower.contains('oauth') ||
+          lower.contains('client') ||
+          lower.contains('reauth') ||
+          lower.contains('config') ||
+          lower.contains('provider');
+      if (looksLikeSetupError) {
+        return _formatGoogleSignInException(e);
+      }
+      return null;
+    }
+    return _formatGoogleSignInException(e);
+  }
+
   void _handleGoogleAuthError(Object error) {
     if (GoogleSignIn.instance.supportsAuthenticate()) return;
     if (error is GoogleSignInException) {
-      if (error.code == GoogleSignInExceptionCode.canceled) {
-        _errorMessage = null;
-      } else {
-        _errorMessage = _formatGoogleSignInException(error);
-      }
+      _errorMessage = _handleGoogleSignInException(error);
     } else {
+      debugPrint('[GoogleSignIn] auth stream error: $error');
       _errorMessage = 'Google sign-in error: $error';
     }
     _isLoading = false;
@@ -599,6 +631,7 @@ class AuthProvider extends ChangeNotifier {
   }) async {
     if (_googleTokenExchangeInFlight || isInAuthCooldown) return false;
     if (idToken == null || idToken.isEmpty) {
+      debugPrint('[GoogleSignIn] missing idToken from GoogleSignInAccount');
       _errorMessage =
           'Could not obtain Google ID token. Verify your Google OAuth client configuration.';
       return false;
@@ -614,6 +647,7 @@ class AuthProvider extends ChangeNotifier {
         deviceName: profile.deviceName,
         deviceType: profile.deviceType,
       );
+      debugPrint('[GoogleSignIn] POST $baseUrl/login (GOOGLE)');
       final response = await http
           .post(
             Uri.parse('$baseUrl/login'),
@@ -622,6 +656,7 @@ class AuthProvider extends ChangeNotifier {
           )
           .timeout(_timeout);
 
+      debugPrint('[GoogleSignIn] /login status=${response.statusCode}');
       if (response.statusCode == 200 || response.statusCode == 201) {
         final auth = AuthResponse.fromJson(json.decode(response.body));
         await _completeAuthSession(auth);
@@ -630,8 +665,10 @@ class AuthProvider extends ChangeNotifier {
       }
       _handleAuthErrorResponse(response, 'Google sign-in failed.');
     } on TimeoutException {
+      debugPrint('[GoogleSignIn] /login timed out');
       _errorMessage = 'Connection timed out. Please try again.';
     } catch (e) {
+      debugPrint('[GoogleSignIn] /login error: $e');
       _errorMessage = 'Google sign-in error: $e';
     } finally {
       _googleTokenExchangeInFlight = false;
@@ -730,14 +767,12 @@ class AuthProvider extends ChangeNotifier {
       notifyListeners();
       return success;
     } on GoogleSignInException catch (e) {
-      if (e.code == GoogleSignInExceptionCode.canceled) {
-        _errorMessage = null;
-      } else {
-        _errorMessage = _formatGoogleSignInException(e);
-      }
+      _errorMessage = _handleGoogleSignInException(e);
     } on TimeoutException {
+      debugPrint('[GoogleSignIn] loginWithGoogle timed out');
       _errorMessage = 'Connection timed out. Please try again.';
     } catch (e) {
+      debugPrint('[GoogleSignIn] loginWithGoogle error: $e');
       _errorMessage = 'Google sign-in error: $e';
     }
     _isLoading = false;
@@ -813,7 +848,6 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    final userId = currentUserId;
     final token = _accessToken;
     if (token != null && token.isNotEmpty) {
       try {
@@ -824,6 +858,7 @@ class AuthProvider extends ChangeNotifier {
       } catch (_) {}
     }
     final prefs = await SharedPreferences.getInstance();
+    final userId = currentUserId ?? prefs.getString('user_id');
     await prefs.remove(_accessKey);
     await prefs.remove(_refreshKey);
     await prefs.remove('user_id');
@@ -836,12 +871,14 @@ class AuthProvider extends ChangeNotifier {
         await GoogleSignIn.instance.signOut();
       } catch (_) {}
     }
-    if (userId != null && userId.isNotEmpty) await CacheService.clearUser(userId);
-    // Remove from saved accounts so it no longer appears in the switcher.
     if (userId != null && userId.isNotEmpty) {
+      await CacheService.clearUser(userId);
       await AccountManager.removeAccount(userId);
     }
+    await AccountManager.clearActiveUserId();
     E2eeService.instance.clearMemoryCaches();
+    PresenceService().clear();
+    CallRegistry().clear();
     notifyListeners();
   }
 
@@ -914,6 +951,8 @@ class AuthProvider extends ChangeNotifier {
     final ok = await switchToAccount(userId);
     if (ok) {
       E2eeService.instance.clearMemoryCaches();
+      PresenceService().clear();
+      CallRegistry().clear();
       if (oldUserId != null && oldUserId != userId) {
         await CacheService.clearUser(oldUserId);
       }
@@ -939,11 +978,17 @@ class AuthProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_accessKey);
     await prefs.remove(_refreshKey);
+    await prefs.remove('user_id');
+    await prefs.remove('username');
+    await AccountManager.clearActiveUserId();
     _accessToken = null;
     _refreshToken = null;
     _currentUser = null;
     _needsUsernameSetup = false;
     _errorMessage = null;
+    E2eeService.instance.clearMemoryCaches();
+    PresenceService().clear();
+    CallRegistry().clear();
     notifyListeners();
   }
 }
