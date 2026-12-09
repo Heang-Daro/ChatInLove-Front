@@ -1,8 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:provider/provider.dart';
+import 'package:love_in_chat/api/api.dart';
+import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'package:love_in_chat/service/ResumableDownloader.dart';
 
 /// Messenger-style voice message bubble:
 ///  - waveform (tap or drag to seek) instead of a slider
@@ -52,6 +59,8 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
   bool _started = false; // source loaded and not finished
   double _speed = 1.0;
   double? _dragFraction;
+  File? _cachedLocalFile;
+  Uint8List? _cachedWebBytes;
 
   Duration _duration = Duration.zero;
   Duration _position = Duration.zero;
@@ -97,6 +106,12 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
     if (old.audioUrl != widget.audioUrl || old.waveform != widget.waveform) {
       _bars = _buildBars();
     }
+    if (old.audioUrl != widget.audioUrl) {
+      _cachedLocalFile = null;
+      _cachedWebBytes = null;
+      _started = false;
+      _position = Duration.zero;
+    }
   }
 
   @override
@@ -124,6 +139,67 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
 
   // ───────────── Playback ─────────────
 
+  String _audioExtensionForUrl(String url) {
+    final lower = (Uri.tryParse(url)?.path ?? url).toLowerCase();
+    if (lower.endsWith('.mp3')) return '.mp3';
+    if (lower.endsWith('.wav')) return '.wav';
+    if (lower.endsWith('.ogg')) return '.ogg';
+    if (lower.endsWith('.aac')) return '.aac';
+    return '.m4a';
+  }
+
+  Future<Source> _resolveAudioSource(String resolvedUrl) async {
+    AuthProvider? auth;
+    try {
+      auth = Provider.of<AuthProvider>(context, listen: false);
+    } catch (_) {
+      auth = null;
+    }
+
+    if (auth == null || !ResumableDownloader.requiresBackendAuth(resolvedUrl)) {
+      return UrlSource(resolvedUrl);
+    }
+
+    Future<String?> refreshToken() async {
+      final ok = await auth!.refreshAccessToken();
+      return ok ? auth.accessToken : null;
+    }
+
+    if (kIsWeb) {
+      _cachedWebBytes ??= await ResumableDownloader().downloadBytes(
+        fileUrl: resolvedUrl,
+        accessToken: auth.accessToken,
+        onRefreshToken: refreshToken,
+      );
+      final bytes = _cachedWebBytes;
+      if (bytes == null || bytes.isEmpty) {
+        throw StateError('Failed to download protected voice note');
+      }
+      return BytesSource(bytes);
+    }
+
+    if (_cachedLocalFile == null || !await _cachedLocalFile!.exists()) {
+      final tmpDir = await getTemporaryDirectory();
+      final ext = _audioExtensionForUrl(resolvedUrl);
+      final cacheName = 'voice_${resolvedUrl.hashCode.toUnsigned(32)}$ext';
+      final targetFile = File(
+        '${tmpDir.path}${Platform.pathSeparator}voice_cache${Platform.pathSeparator}$cacheName',
+      );
+      _cachedLocalFile = await ResumableDownloader().download(
+        fileUrl: resolvedUrl,
+        fileName: cacheName,
+        targetFileOverride: targetFile,
+        accessToken: auth.accessToken,
+        onRefreshToken: refreshToken,
+      );
+    }
+    final local = _cachedLocalFile;
+    if (local == null || !await local.exists()) {
+      throw StateError('Failed to download protected voice note');
+    }
+    return DeviceFileSource(local.path);
+  }
+
   Future<void> _togglePlayPause() async {
     if (_isPlaying) {
       await _player.pause();
@@ -147,7 +223,9 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
       if (_started) {
         await _player.resume(); // continue where it was paused
       } else {
-        await _player.play(UrlSource(widget.audioUrl));
+        final resolvedUrl = resolveFileUrl(widget.audioUrl);
+        final source = await _resolveAudioSource(resolvedUrl);
+        await _player.play(source);
         _started = true;
       }
     } catch (_) {

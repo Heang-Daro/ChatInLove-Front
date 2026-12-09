@@ -6,8 +6,16 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:love_in_chat/api/api.dart';
+import 'package:love_in_chat/model/Response/ConversationMemberResponse.dart';
+import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
+import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
+import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/service/EncryptedMediaService.dart';
 import 'package:love_in_chat/service/ResumableDownloader.dart';
 import 'package:love_in_chat/service/ResumableUploadManager.dart';
@@ -56,6 +64,31 @@ ResponseBody _jsonResponse(
       ...headers,
     },
   );
+}
+
+class _FakeAuthProvider extends AuthProvider {
+  _FakeAuthProvider(this._userId);
+
+  final String _userId;
+
+  @override
+  String? get currentUserId => _userId;
+
+  @override
+  String? get accessToken => 'jwt-$_userId';
+
+  @override
+  bool get isAuthenticated => true;
+
+  @override
+  Future<bool> refreshAccessToken({bool force = false}) async => true;
+
+  @override
+  Future<http.Response> authorizedRequest(
+    Future<http.Response> Function(String token) send,
+  ) async {
+    return send('jwt-$_userId');
+  }
 }
 
 void main() {
@@ -332,6 +365,189 @@ void main() {
         ),
         throwsA(isA<MediaIntegrityException>()),
       );
+    });
+
+    test('ResumableDownloader.downloadBytes attaches JWT, refreshes on 401, and detects protected backend URLs', () async {
+      expect(
+        ResumableDownloader.requiresBackendAuth(
+          resolveFileUrl('/api/media/files/opaque_1'),
+        ),
+        isTrue,
+      );
+      expect(
+        ResumableDownloader.requiresBackendAuth('https://cdn.other.example/file.pdf'),
+        isFalse,
+      );
+
+      final payloadBytes = Uint8List.fromList([10, 20, 30, 40]);
+      final seenHeaders = <String?>[];
+      var refreshes = 0;
+
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeHttpClientAdapter((options, _) async {
+        seenHeaders.add(options.headers['Authorization']?.toString());
+        if (options.headers['Authorization'] != 'Bearer fresh-jwt') {
+          return ResponseBody.fromString('Unauthorized', 401);
+        }
+        return ResponseBody.fromBytes(payloadBytes, 200);
+      });
+
+      final downloader = ResumableDownloader.forTest(dio);
+      final downloaded = await downloader.downloadBytes(
+        fileUrl: '$REST_URL/api/media/files/opaque_voice',
+        accessToken: 'stale-jwt',
+        onRefreshToken: () async {
+          refreshes++;
+          return 'fresh-jwt';
+        },
+      );
+
+      expect(downloaded, equals(payloadBytes));
+      expect(refreshes, equals(1));
+      expect(seenHeaders, equals(['Bearer stale-jwt', 'Bearer fresh-jwt']));
+    });
+
+    test('ConversationProvider.uploadAndSendMessage sends conversationId and metadata.mediaObjectId', () async {
+      String? capturedUploadBody;
+      Map<String, dynamic>? capturedMessageBody;
+
+      final client = MockClient((request) async {
+        if (request.method == 'POST' && request.url.path == '/api/files/upload') {
+          capturedUploadBody = utf8.decode(
+            request.bodyBytes,
+            allowMalformed: true,
+          );
+          return http.Response(
+            jsonEncode({
+              'fileUrl': '/api/media/files/opaque_voice_42',
+              'url': '/api/media/files/opaque_voice_42',
+              'isEncrypted': false,
+            }),
+            201,
+          );
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/api/conversations/conv_voice/messages') {
+          capturedMessageBody =
+              jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'id': 'm-voice-1',
+              'conversationId': 'conv_voice',
+              'senderId': 'user-a',
+              'senderUsername': 'user-a',
+              'type': 'VOICE',
+              'content': '/api/media/files/opaque_voice_42',
+              'isRead': false,
+              'metadata': {'mediaObjectId': 'opaque_voice_42'},
+            }),
+            201,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      await http.runWithClient(() async {
+        final auth = _FakeAuthProvider('user-a');
+        final provider = ConversationProvider();
+        provider.syncAuthSession(auth);
+        provider.conversations.add(
+          ConversationResponse(
+            id: 'conv_voice',
+            type: ConversationType.PRIVATE,
+            members: [
+              ConversationMemberResponse(
+                userId: 'user-a',
+                username: 'user-a',
+                role: 'MEMBER',
+              ),
+              ConversationMemberResponse(
+                userId: 'user-b',
+                username: 'user-b',
+                role: 'MEMBER',
+              ),
+            ],
+          ),
+        );
+
+        final ok = await provider.uploadAndSendMessage(
+          auth,
+          'conv_voice',
+          [1, 2, 3, 4],
+          'voice_1.m4a',
+          overrideType: MessageType.VOICE,
+        );
+
+        expect(ok, isTrue);
+        expect(capturedUploadBody, contains('conv_voice'));
+        expect(capturedMessageBody?['messageType'], equals('VOICE'));
+        expect(
+          capturedMessageBody?['metadata'],
+          equals({'mediaObjectId': 'opaque_voice_42'}),
+        );
+      }, () => client);
+    });
+
+    test('ConversationProvider.syncConversationAfterCursor fetches missed messages via ?after=<sequenceId>', () async {
+      final queriedAfter = <String?>[];
+      final client = MockClient((request) async {
+        if (request.method == 'GET' &&
+            request.url.path == '/api/conversations/conv_sync/messages') {
+          queriedAfter.add(request.url.queryParameters['after']);
+          return http.Response(
+            jsonEncode({
+              'content': [
+                {
+                  'id': 'm-seq-11',
+                  'conversationId': 'conv_sync',
+                  'senderId': 'user-b',
+                  'senderUsername': 'user-b',
+                  'type': 'IMAGE',
+                  'content': 'encrypted-envelope-11',
+                  'isRead': false,
+                  'isEncrypted': true,
+                  'sequenceId': 11,
+                  'metadata': {'mediaObjectId': 'opaque_img_11'},
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      await http.runWithClient(() async {
+        final auth = _FakeAuthProvider('user-a');
+        final provider = ConversationProvider();
+        provider.syncAuthSession(auth);
+        provider.debugSeedActiveMessages('conv_sync', [
+          MessageResponse(
+            id: 'm-seq-10',
+            conversationId: 'conv_sync',
+            senderId: 'user-b',
+            senderUsername: 'user-b',
+            type: MessageType.TEXT,
+            content: 'cipher-10',
+            isRead: true,
+            isEncrypted: true,
+            sequenceId: 10,
+          ),
+        ]);
+
+        await provider.syncConversationAfterCursor(auth, 'conv_sync');
+
+        expect(queriedAfter, equals(['10']));
+        expect(
+          provider.currentMessages.any(
+            (m) =>
+                m.id == 'm-seq-11' &&
+                m.metadata?.mediaObjectId == 'opaque_img_11' &&
+                m.sequenceId == 11,
+          ),
+          isTrue,
+        );
+      }, () => client);
     });
   });
 }

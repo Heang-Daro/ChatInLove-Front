@@ -507,6 +507,7 @@ class ChatRepository {
     );
 
     final content = map['content'] as String? ?? '';
+    final isEncrypted = map['isEncrypted'] == true;
     final isMedia = type != MessageType.TEXT && type != MessageType.SYSTEM;
 
     return MessagesCompanion.insert(
@@ -517,7 +518,9 @@ class ChatRepository {
       content: content,
       mediaLocalPath: const Value(null),
       mediaUrl: Value(
-        isMedia && content.isNotEmpty ? resolveFileUrl(content) : null,
+        isMedia && !isEncrypted && content.isNotEmpty
+            ? resolveFileUrl(content)
+            : null,
       ),
       timestamp:
           DateTimeHelper.parseTimestamp(map['createdAt']) ?? DateTime.now(),

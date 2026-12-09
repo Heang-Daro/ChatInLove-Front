@@ -285,15 +285,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
 
       if (!kIsWeb) {
-        _fcmOpenedSub?.cancel();
-        _fcmOpenedSub =
-            FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+        void handlePushOpen(RemoteMessage message) {
           if (!mounted) return;
           unawaited(conversationProvider.fetchConversations(authProvider));
-        });
+          final convId =
+              (message.data['conversationId'] ?? '').toString().trim();
+          if (convId.isNotEmpty &&
+              conversationProvider.activeConversationId == convId) {
+            unawaited(
+              conversationProvider.syncConversationAfterCursor(
+                authProvider,
+                convId,
+              ),
+            );
+          }
+        }
+
+        _fcmOpenedSub?.cancel();
+        _fcmOpenedSub = FirebaseMessaging.onMessageOpenedApp.listen(
+          handlePushOpen,
+        );
         FirebaseMessaging.instance.getInitialMessage().then((message) {
-          if (message != null && mounted) {
-            unawaited(conversationProvider.fetchConversations(authProvider));
+          if (message != null) {
+            handlePushOpen(message);
           }
         });
       }
@@ -635,6 +649,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (auth.isAuthenticated) {
         convo.initSocket(auth);
         unawaited(convo.fetchConversations(auth));
+        final activeId = convo.activeConversationId;
+        if (activeId != null && activeId.isNotEmpty) {
+          unawaited(convo.syncConversationAfterCursor(auth, activeId));
+        }
       }
     } else if (state == AppLifecycleState.detached) {
       if (!CallOverlayController.isShowing &&

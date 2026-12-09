@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:love_in_chat/api/api.dart';
 
 /// Fault-tolerant resumable file downloader.
 ///
@@ -27,6 +28,77 @@ class ResumableDownloader {
   ResumableDownloader.forTest(Dio dio) : _dio = dio;
 
   final Dio _dio;
+
+  /// Returns true when [resolvedUrl] targets our backend (e.g. protected
+  /// `/api/media/files/{opaqueId}` endpoints that require Bearer JWT).
+  static bool requiresBackendAuth(String resolvedUrl) {
+    final trimmed = resolvedUrl.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final path = uri.path;
+    if (path.startsWith('/api/media/files/') ||
+        path.startsWith('/api/files/') ||
+        path.startsWith('/files/')) {
+      final apiUri = Uri.tryParse(REST_URL);
+      if (!uri.hasScheme || apiUri == null || !apiUri.hasScheme) return true;
+      return uri.host == apiUri.host && uri.port == apiUri.port;
+    }
+    final apiUri = Uri.tryParse(REST_URL);
+    if (apiUri != null &&
+        uri.hasScheme &&
+        uri.host == apiUri.host &&
+        uri.port == apiUri.port &&
+        uri.scheme == apiUri.scheme) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Downloads small/in-memory payloads (such as Web voice notes or attachments)
+  /// while attaching `Authorization: Bearer <jwt>` and retrying once on `401`.
+  Future<Uint8List?> downloadBytes({
+    required String fileUrl,
+    String? accessToken,
+    Future<String?> Function()? onRefreshToken,
+  }) async {
+    var token = accessToken;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final resp = await _dio.get<List<int>>(
+          fileUrl,
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: {
+              if (token != null && token.isNotEmpty)
+                'Authorization': 'Bearer $token',
+            },
+          ),
+        );
+        final data = resp.data;
+        if (data != null && data.isNotEmpty) {
+          return Uint8List.fromList(data);
+        }
+        return null;
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 401 &&
+            attempt == 0 &&
+            onRefreshToken != null) {
+          final refreshed = await onRefreshToken();
+          if (refreshed != null && refreshed.isNotEmpty) {
+            token = refreshed;
+            continue;
+          }
+        }
+        debugPrint('[ResumableDownloader] Byte download error: $e');
+        return null;
+      } catch (e) {
+        debugPrint('[ResumableDownloader] Byte download error: $e');
+        return null;
+      }
+    }
+    return null;
+  }
 
   Future<File?> download({
     required String fileUrl,

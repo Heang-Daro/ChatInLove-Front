@@ -1882,6 +1882,132 @@ class ConversationProvider extends ChangeNotifier {
   // 3. Messages
   // ---------------------------------------------------------------------------
 
+  int? _highestSequenceId(Iterable<MessageResponse> messages) {
+    int? maxSeq;
+    for (final m in messages) {
+      final seq = m.sequenceId;
+      if (seq != null && seq > 0 && (maxSeq == null || seq > maxSeq)) {
+        maxSeq = seq;
+      }
+    }
+    return maxSeq;
+  }
+
+  List<MessageResponse> _parseMessagesResponseBody(String body) {
+    final decoded = json.decode(body);
+    final List content;
+    if (decoded is Map<String, dynamic>) {
+      content = (decoded['content'] as List?) ?? const [];
+    } else if (decoded is List) {
+      content = decoded;
+    } else {
+      return const [];
+    }
+    return content
+        .whereType<Map>()
+        .map((e) => MessageResponse.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<({bool ok, int? statusCode, List<MessageResponse> messages})>
+      _fetchMessagesAfterSequence(
+    AuthProvider authProvider,
+    String conversationId, {
+    required int afterSequenceId,
+    required int epoch,
+    required String expectedUserId,
+  }) async {
+    final collected = <MessageResponse>[];
+    var cursor = afterSequenceId;
+
+    while (true) {
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse('$baseUrl/$conversationId/messages').replace(
+                queryParameters: {
+                  'after': '$cursor',
+                  'size': '$_messagePageSize',
+                },
+              ),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
+
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId ||
+          _activeConversationId != conversationId) {
+        return (
+          ok: false,
+          statusCode: null,
+          messages: const <MessageResponse>[],
+        );
+      }
+
+      if (response.statusCode != 200) {
+        return (
+          ok: false,
+          statusCode: response.statusCode,
+          messages: const <MessageResponse>[],
+        );
+      }
+
+      final page = _parseMessagesResponseBody(response.body);
+      if (page.isEmpty) break;
+      collected.addAll(page);
+
+      final maxInPage = _highestSequenceId(page);
+      if (page.length < _messagePageSize ||
+          maxInPage == null ||
+          maxInPage <= cursor) {
+        break;
+      }
+      cursor = maxInPage;
+    }
+
+    return (ok: true, statusCode: 200, messages: collected);
+  }
+
+  /// Fetches only missed messages for [conversationId] using
+  /// `GET /api/conversations/{id}/messages?after=<sequenceId>` when a local
+  /// cursor is known, otherwise falls back to [fetchMessages].
+  Future<void> syncConversationAfterCursor(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return;
+    if (_activeConversationId != conversationId) {
+      await fetchMessages(authProvider, conversationId);
+      return;
+    }
+    final afterSeq = _highestSequenceId(_currentMessages);
+    if (afterSeq == null || afterSeq <= 0) {
+      await fetchMessages(authProvider, conversationId);
+      return;
+    }
+    final epoch = _sessionEpoch;
+    try {
+      final res = await _fetchMessagesAfterSequence(
+        authProvider,
+        conversationId,
+        afterSequenceId: afterSeq,
+        epoch: epoch,
+        expectedUserId: expectedUserId,
+      );
+      if (!res.ok || res.messages.isEmpty) return;
+      _currentMessages = _mergeMessages(_currentMessages, res.messages);
+      _showingCachedData = false;
+      _scheduleMessageCacheSave(authProvider, conversationId);
+      notifyListeners();
+      unawaited(_decryptCurrentMessages(authProvider, conversationId));
+      unawaited(markConversationRead(authProvider, conversationId));
+    } catch (e) {
+      debugPrint('Delta sync after sequence failed: $e');
+    }
+  }
+
   Future<void> fetchMessages(
     AuthProvider authProvider,
     String conversationId,
@@ -1929,40 +2055,73 @@ class ConversationProvider extends ChangeNotifier {
     subscribeToActiveConversation(conversationId);
 
     try {
-      // 2. Ask the server for the newest page. Only the difference against
-      //    the cached snapshot is applied further down.
-      final query = <String, String>{'page': '0', 'size': '$_messagePageSize'};
-      final since = cached == null
-          ? null
-          : DateTimeHelper.toUtcIso8601(cached.savedAt);
-      if (since != null && _sendSinceParamForMessages) query['since'] = since;
+      // 2. When cached history carries a monotonic sequence cursor, ask the
+      //    backend only for missed messages (?after=<sequenceId>). Otherwise
+      //    fetch page 0 cleanly.
+      final afterSeq = _highestSequenceId(_currentMessages);
+      List<MessageResponse>? fetched;
+      bool fetchSucceeded = false;
 
-      final response = await authProvider
-          .authorizedRequest((token) async {
-            return await http.get(
-              Uri.parse(
-                '$baseUrl/$conversationId/messages',
-              ).replace(queryParameters: query),
-              headers: _headers(token),
-            );
-          })
-          .timeout(_timeout);
-
-      if (epoch != _sessionEpoch ||
-          _validCacheUserId(authProvider) != expectedUserId ||
-          _activeConversationId != conversationId) {
-        return;
+      if (afterSeq != null && afterSeq > 0) {
+        final delta = await _fetchMessagesAfterSequence(
+          authProvider,
+          conversationId,
+          afterSequenceId: afterSeq,
+          epoch: epoch,
+          expectedUserId: expectedUserId,
+        );
+        if (epoch != _sessionEpoch ||
+            _validCacheUserId(authProvider) != expectedUserId ||
+            _activeConversationId != conversationId) {
+          return;
+        }
+        if (delta.ok) {
+          fetched = delta.messages;
+          fetchSucceeded = true;
+        }
       }
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body) as Map<String, dynamic>;
-        final List content = data['content'] ?? [];
-        final fetched = content
-            .map((e) => MessageResponse.fromJson(e))
-            .toList();
+      if (!fetchSucceeded) {
+        final query = <String, String>{
+          'page': '0',
+          'size': '$_messagePageSize',
+        };
+        final since = cached == null
+            ? null
+            : DateTimeHelper.toUtcIso8601(cached.savedAt);
+        if (since != null && _sendSinceParamForMessages) {
+          query['since'] = since;
+        }
 
+        final response = await authProvider
+            .authorizedRequest((token) async {
+              return await http.get(
+                Uri.parse(
+                  '$baseUrl/$conversationId/messages',
+                ).replace(queryParameters: query),
+                headers: _headers(token),
+              );
+            })
+            .timeout(_timeout);
+
+        if (epoch != _sessionEpoch ||
+            _validCacheUserId(authProvider) != expectedUserId ||
+            _activeConversationId != conversationId) {
+          return;
+        }
+
+        if (response.statusCode == 200) {
+          final decoded = json.decode(response.body);
+          fetched = _parseMessagesResponseBody(response.body);
+          if (decoded is Map<String, dynamic>) {
+            _hasMoreMessages = !(decoded['last'] ?? true);
+          }
+          fetchSucceeded = true;
+        }
+      }
+
+      if (fetchSucceeded && fetched != null) {
         _currentMessages = _mergeMessages(_currentMessages, fetched);
-        _hasMoreMessages = !(data['last'] ?? true);
         _showingCachedData = false;
 
         final myId = authProvider.currentUserId?.trim() ?? '';
@@ -2881,7 +3040,7 @@ class ConversationProvider extends ChangeNotifier {
           })
           .timeout(_timeout);
 
-      if (response.statusCode == 200) {
+      if (response.statusCode == 200 || response.statusCode == 201) {
         final decoded = json.decode(response.body);
         if (decoded is Map<String, dynamic>) {
           return decoded;
@@ -2933,7 +3092,12 @@ class ConversationProvider extends ChangeNotifier {
       overrideType: overrideType,
     );
 
-    final data = await _uploadFileRaw(authProvider, bytes, fileName);
+    final data = await _uploadFileRaw(
+      authProvider,
+      bytes,
+      fileName,
+      conversationId: conversationId,
+    );
     if (data != null) {
       final String fileUrl = (data['url'] ?? data['fileUrl'])?.toString() ?? '';
 
@@ -2946,12 +3110,16 @@ class ConversationProvider extends ChangeNotifier {
         );
       }
 
+      final mediaObjectId = ResumableUploadManager.extractMediaObjectId(fileUrl);
       return await sendMessage(
         authProvider,
         conversationId,
         fileUrl,
         type: msgType,
         existingTempId: tempId,
+        metadata: mediaObjectId != null
+            ? MessageMetadata(mediaObjectId: mediaObjectId)
+            : null,
       );
     }
     _markOptimisticFailed(tempId, _errorMessage ?? 'Failed to upload file.');
