@@ -928,41 +928,52 @@ class _ConversationBodyState extends State<ConversationBody> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () => convoProvider.retrySendMessage(
-                                authProvider,
-                                message.id,
-                              ),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
+                            Flexible(
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () => convoProvider.retrySendMessage(
+                                  authProvider,
+                                  message.id,
                                 ),
-                                decoration: BoxDecoration(
-                                  color: Colors.redAccent.withValues(
-                                    alpha: 0.12,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
                                   ),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.refresh_rounded,
-                                      size: 13,
-                                      color: Colors.redAccent,
+                                  decoration: BoxDecoration(
+                                    color: Colors.redAccent.withValues(
+                                      alpha: 0.12,
                                     ),
-                                    SizedBox(width: 4),
-                                    Text(
-                                      'Not sent • Tap to retry',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.refresh_rounded,
+                                        size: 13,
                                         color: Colors.redAccent,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          (message.sendError != null &&
+                                                  message.sendError!
+                                                      .trim()
+                                                      .isNotEmpty)
+                                              ? '${message.sendError!.trim()} • Tap to retry'
+                                              : 'Not sent • Tap to retry',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.redAccent,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),

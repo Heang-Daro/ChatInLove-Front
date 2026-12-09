@@ -50,6 +50,9 @@ class _PendingOutgoingPayload {
   final String? fileName;
   final File? file;
   final MessageType? overrideType;
+  final String? callbackData;
+  final MessageMetadata? metadata;
+  final bool forceE2eeEncrypt;
   String? decryptedContentOverride;
   MessageResponse snapshot;
 
@@ -63,6 +66,9 @@ class _PendingOutgoingPayload {
     this.fileName,
     this.file,
     this.overrideType,
+    this.callbackData,
+    this.metadata,
+    this.forceE2eeEncrypt = false,
   });
 }
 
@@ -1907,6 +1913,9 @@ class ConversationProvider extends ChangeNotifier {
     String? fileName,
     File? file,
     MessageType? overrideType,
+    String? callbackData,
+    MessageMetadata? metadata,
+    bool forceE2eeEncrypt = false,
   }) {
     final tempId = existingTempId ?? 'local_${const Uuid().v4()}';
     final myId = authProvider.currentUserId?.trim() ?? authProviderUserId ?? '';
@@ -1947,6 +1956,10 @@ class ConversationProvider extends ChangeNotifier {
       fileName: existingPayload?.fileName ?? fileName,
       file: existingPayload?.file ?? file,
       overrideType: existingPayload?.overrideType ?? overrideType,
+      callbackData: existingPayload?.callbackData ?? callbackData,
+      metadata: existingPayload?.metadata ?? metadata,
+      forceE2eeEncrypt:
+          (existingPayload?.forceE2eeEncrypt ?? false) || forceE2eeEncrypt,
       snapshot: optimistic,
     );
 
@@ -2039,7 +2052,74 @@ class ConversationProvider extends ChangeNotifier {
       pending.content,
       type: pending.type,
       existingTempId: messageId,
+      callbackData: pending.callbackData,
+      metadata: pending.metadata,
+      forceE2eeEncrypt: pending.forceE2eeEncrypt,
     );
+  }
+
+  Future<ConversationResponse?> _resolveConversationForSend(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
+    final cached =
+        _conversations.where((c) => c.id == conversationId).firstOrNull;
+    if (cached != null) return cached;
+
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return null;
+    final epoch = _sessionEpoch;
+
+    try {
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse('$baseUrl/$conversationId'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return null;
+      }
+      if (response.statusCode == 200 && response.body.trim().isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          final conv = ConversationResponse.fromJson(decoded);
+          if (conv.id.isNotEmpty) {
+            final idx = _conversations.indexWhere((c) => c.id == conv.id);
+            if (idx == -1) {
+              _conversations.add(conv);
+            } else {
+              _conversations[idx] = conv;
+            }
+            return conv;
+          }
+        }
+      }
+    } catch (_) {}
+
+    await fetchConversations(authProvider);
+    if (epoch != _sessionEpoch ||
+        _validCacheUserId(authProvider) != expectedUserId) {
+      return null;
+    }
+    return _conversations.where((c) => c.id == conversationId).firstOrNull;
+  }
+
+  String? _parseE2eeRequiredReason(http.Response response) {
+    if (response.statusCode != 400) return null;
+    final raw = response.body.trim();
+    if (raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map &&
+          decoded['error']?.toString().toUpperCase() == 'E2EE_REQUIRED') {
+        return 'Encryption required - message not sent';
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<bool> sendMessage(
@@ -2061,6 +2141,9 @@ class ConversationProvider extends ChangeNotifier {
       content: content,
       type: type,
       existingTempId: existingTempId,
+      callbackData: callbackData,
+      metadata: metadata,
+      forceE2eeEncrypt: forceE2eeEncrypt,
     );
 
     try {
@@ -2074,17 +2157,25 @@ class ConversationProvider extends ChangeNotifier {
           "metadata": metadata.toJson(),
       };
 
+      final needsE2ee =
+          (type == MessageType.TEXT && callbackData == null) ||
+          forceE2eeEncrypt;
       EncryptedMessagePayload? encryptedPayload;
-      if ((type == MessageType.TEXT && callbackData == null) ||
-          forceE2eeEncrypt) {
-        final conv = _conversations
-            .where((c) => c.id == conversationId)
-            .firstOrNull;
+      if (needsE2ee) {
+        final conv = await _resolveConversationForSend(
+          authProvider,
+          conversationId,
+        );
         final hasBotMember = conv != null && conv.members.any((m) => m.isBot);
         if (!hasBotMember) {
           if (_e2eeKeyStorageError) {
             _errorMessage =
                 'Encrypted key storage unavailable. Tap Retry to unlock keys.';
+            _markOptimisticFailed(tempId, _errorMessage!);
+            return false;
+          }
+          if (conv == null) {
+            _errorMessage = 'Encryption failed - message not sent';
             _markOptimisticFailed(tempId, _errorMessage!);
             return false;
           }
@@ -2100,21 +2191,24 @@ class ConversationProvider extends ChangeNotifier {
             _markOptimisticFailed(tempId, _errorMessage!);
             return false;
           }
-          if (encryptedPayload != null) {
-            if (encryptedPayload.content.length > 65536) {
-              _errorMessage =
-                  "Encrypted message payload exceeds maximum 65,536 characters.";
-              _markOptimisticFailed(tempId, _errorMessage!);
-              return false;
-            }
-            bodyPayload["content"] = encryptedPayload.content;
-            bodyPayload["isEncrypted"] = true;
-            bodyPayload["encryptionAlgorithm"] =
-                encryptedPayload.encryptionAlgorithm;
-            bodyPayload["senderKeyVersion"] = encryptedPayload.senderKeyVersion;
-            bodyPayload["encryptionIv"] = encryptedPayload.encryptionIv;
-            _pendingPayloads[tempId]?.decryptedContentOverride = content;
+          if (encryptedPayload == null) {
+            _errorMessage = 'Encryption failed - message not sent';
+            _markOptimisticFailed(tempId, _errorMessage!);
+            return false;
           }
+          if (encryptedPayload.content.length > 65536) {
+            _errorMessage =
+                "Encrypted message payload exceeds maximum 65,536 characters.";
+            _markOptimisticFailed(tempId, _errorMessage!);
+            return false;
+          }
+          bodyPayload["content"] = encryptedPayload.content;
+          bodyPayload["isEncrypted"] = true;
+          bodyPayload["encryptionAlgorithm"] =
+              encryptedPayload.encryptionAlgorithm;
+          bodyPayload["senderKeyVersion"] = encryptedPayload.senderKeyVersion;
+          bodyPayload["encryptionIv"] = encryptedPayload.encryptionIv;
+          _pendingPayloads[tempId]?.decryptedContentOverride = content;
         }
       }
 
@@ -2188,7 +2282,9 @@ class ConversationProvider extends ChangeNotifier {
         notifyListeners();
         return true;
       } else {
-        _errorMessage = "Message not sent (${response.statusCode})";
+        _errorMessage =
+            _parseE2eeRequiredReason(response) ??
+            "Message not sent (${response.statusCode})";
       }
     } on TimeoutException {
       _errorMessage = "Message not sent: connection timed out.";
@@ -2214,36 +2310,6 @@ class ConversationProvider extends ChangeNotifier {
     Function(double progress)? onProgress,
     String? existingTempId,
   }) async {
-    final conv = _conversations.where((c) => c.id == conversationId).firstOrNull;
-    final hasBotMember = conv != null && conv.members.any((m) => m.isBot);
-    if (hasBotMember) {
-      if (mediaType == MessageType.IMAGE) {
-        final compressed =
-            await MediaCompressionService.instance.compressAndStripImageFile(file);
-        try {
-          final bytes = await (compressed.file ?? file).readAsBytes();
-          return await uploadAndSendMessage(
-            authProvider,
-            conversationId,
-            bytes,
-            file.path.split(RegExp(r'[/\\]')).last,
-            overrideType: mediaType,
-            existingTempId: existingTempId,
-          );
-        } finally {
-          await compressed.disposeTemp();
-        }
-      }
-      return await uploadResumableMedia(
-        authProvider,
-        conversationId,
-        file,
-        overrideType: mediaType,
-        onProgress: onProgress,
-        existingTempId: existingTempId,
-      );
-    }
-
     _errorMessage = null;
     final fileName = file.path.split(RegExp(r'[/\\]')).last;
     final tempId = _ensureOptimisticMessage(
@@ -2255,6 +2321,52 @@ class ConversationProvider extends ChangeNotifier {
       file: file,
       overrideType: mediaType,
     );
+
+    final conv = await _resolveConversationForSend(
+      authProvider,
+      conversationId,
+    );
+    final hasBotMember = conv != null && conv.members.any((m) => m.isBot);
+    if (hasBotMember) {
+      if (mediaType == MessageType.IMAGE) {
+        final compressed =
+            await MediaCompressionService.instance.compressAndStripImageFile(file);
+        try {
+          final bytes = await (compressed.file ?? file).readAsBytes();
+          return await uploadAndSendMessage(
+            authProvider,
+            conversationId,
+            bytes,
+            fileName,
+            overrideType: mediaType,
+            existingTempId: tempId,
+          );
+        } finally {
+          await compressed.disposeTemp();
+        }
+      }
+      return await uploadResumableMedia(
+        authProvider,
+        conversationId,
+        file,
+        overrideType: mediaType,
+        onProgress: onProgress,
+        existingTempId: tempId,
+      );
+    }
+
+    if (_e2eeKeyStorageError) {
+      _errorMessage =
+          'Encrypted key storage unavailable. Tap Retry to unlock keys.';
+      _markOptimisticFailed(tempId, _errorMessage!);
+      return false;
+    }
+
+    if (conv == null) {
+      _errorMessage = 'Encryption failed - message not sent';
+      _markOptimisticFailed(tempId, _errorMessage!);
+      return false;
+    }
 
     final token = authProvider.accessToken;
     if (token == null || token.isEmpty) {
@@ -2357,19 +2469,6 @@ class ConversationProvider extends ChangeNotifier {
     required MessageType mediaType,
     String? existingTempId,
   }) async {
-    final conv = _conversations.where((c) => c.id == conversationId).firstOrNull;
-    final hasBotMember = conv != null && conv.members.any((m) => m.isBot);
-    if (hasBotMember) {
-      return await uploadAndSendMessage(
-        authProvider,
-        conversationId,
-        bytes,
-        fileName,
-        overrideType: mediaType,
-        existingTempId: existingTempId,
-      );
-    }
-
     _errorMessage = null;
     final tempId = _ensureOptimisticMessage(
       authProvider: authProvider,
@@ -2381,6 +2480,35 @@ class ConversationProvider extends ChangeNotifier {
       fileName: fileName,
       overrideType: mediaType,
     );
+
+    final conv = await _resolveConversationForSend(
+      authProvider,
+      conversationId,
+    );
+    final hasBotMember = conv != null && conv.members.any((m) => m.isBot);
+    if (hasBotMember) {
+      return await uploadAndSendMessage(
+        authProvider,
+        conversationId,
+        bytes,
+        fileName,
+        overrideType: mediaType,
+        existingTempId: tempId,
+      );
+    }
+
+    if (_e2eeKeyStorageError) {
+      _errorMessage =
+          'Encrypted key storage unavailable. Tap Retry to unlock keys.';
+      _markOptimisticFailed(tempId, _errorMessage!);
+      return false;
+    }
+
+    if (conv == null) {
+      _errorMessage = 'Encryption failed - message not sent';
+      _markOptimisticFailed(tempId, _errorMessage!);
+      return false;
+    }
 
     try {
       Uint8List plainBytes = bytes;
