@@ -314,17 +314,31 @@ void main() {
         expect(req, isNotNull);
 
         await switchDevice(devA1);
-        final step1 = await E2eeService.instance.handleKeySyncSignal(
+        final unapproved = await E2eeService.instance.handleKeySyncSignal(
           authA,
           req!,
           myDeviceId: 'dev-1',
         );
-        expect(step1.replyPayload, isNotNull);
+        expect(unapproved.replyPayload, isNull);
+
+        final parsedReq = await E2eeService.instance.parseKeySyncRequest(
+          authA,
+          req,
+          myDeviceId: 'dev-1',
+        );
+        expect(parsedReq, isNotNull);
+        final step1Bundle =
+            await E2eeService.instance.approveAndBuildKeySyncBundle(
+          authA,
+          request: parsedReq!,
+          myDeviceId: 'dev-1',
+        );
+        expect(step1Bundle, isNotNull);
 
         await switchDevice(devA2);
         final step2 = await E2eeService.instance.handleKeySyncSignal(
           authA,
-          step1.replyPayload!,
+          step1Bundle!,
           myDeviceId: 'dev-2',
         );
         expect(step2.keysImported, isTrue);
@@ -593,11 +607,20 @@ void main() {
           deviceId: 'dev-2',
         );
         await switchDevice(devA1);
-        final step1 = await E2eeService.instance.handleKeySyncSignal(
+        final unapproved = await E2eeService.instance.handleKeySyncSignal(
           authA,
           req!,
           myDeviceId: 'dev-1',
         );
+        expect(unapproved.replyPayload, isNull);
+
+        final step1 = await E2eeService.instance.handleKeySyncSignal(
+          authA,
+          req,
+          myDeviceId: 'dev-1',
+          approveKeySyncRequest: true,
+        );
+        expect(step1.replyPayload, isNotNull);
         await switchDevice(devA2);
         final imported = await E2eeService.instance.handleKeySyncSignal(
           authA,

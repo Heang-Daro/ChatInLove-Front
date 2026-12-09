@@ -33,6 +33,84 @@ import '../service/notification/call_notification_factory.dart';
 import 'setting_util/SettingScreen.dart';
 import 'home_body/all.dart';
 
+/// Displays a blocking confirmation dialog before sharing private E2EE keys
+/// with another signed-in device.
+Future<bool> showE2eeKeySyncApprovalDialog(
+  BuildContext context,
+  KeySyncApprovalRequest request,
+) async {
+  if (request.isExpired) return false;
+  final result = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialogCtx) => AlertDialog(
+      title: const Text('Allow encryption key restore?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Another signed-in device is requesting a copy of your encryption keys.',
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Device: ${request.deviceName ?? 'Unknown device'}',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          Text(
+            'Device ID: ${request.deviceId}',
+            style: const TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Verification code:',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: SelectableText(
+              request.fingerprint,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.1,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Verify this code matches your requesting device before approving. Requests expire after 2 minutes.',
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogCtx).pop(false),
+          child: const Text('Deny'),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.of(dialogCtx).pop(!request.isExpired),
+          child: const Text('Approve'),
+        ),
+      ],
+    ),
+  );
+  return result == true && !request.isExpired;
+}
+
 class HomeScreen extends StatefulWidget {
   final Function(ThemeMode) onThemeChanged;
   final ThemeMode currentThemeMode;
@@ -581,75 +659,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted || _showingKeySyncDialog || request.isExpired) return false;
     _showingKeySyncDialog = true;
     try {
-      final result = await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogCtx) => AlertDialog(
-          title: const Text('Allow encryption key restore?'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Another signed-in device is requesting a copy of your encryption keys.',
-              ),
-              const SizedBox(height: 10),
-              Text(
-                'Device: ${request.deviceName ?? 'Unknown device'}',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              Text(
-                'Device ID: ${request.deviceId}',
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Verification code:',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 4),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: SelectableText(
-                  request.fingerprint,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.1,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                'Verify this code matches your requesting device before approving. Requests expire after 2 minutes.',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(false),
-              child: const Text('Deny'),
-            ),
-            FilledButton(
-              onPressed: () =>
-                  Navigator.of(dialogCtx).pop(!request.isExpired),
-              child: const Text('Approve'),
-            ),
-          ],
-        ),
-      );
-      return result == true && !request.isExpired;
+      return await showE2eeKeySyncApprovalDialog(context, request);
     } finally {
       _showingKeySyncDialog = false;
     }

@@ -193,13 +193,19 @@ class ConversationProvider extends ChangeNotifier {
     final normalized = authProvider.currentUserId?.trim();
     final nextUserId =
         (normalized == null || normalized.isEmpty) ? null : normalized;
-    if (nextUserId == _sessionUserId) return;
+    if (nextUserId == _sessionUserId) {
+      if (nextUserId != null) {
+        _authProviderRef = authProvider;
+      }
+      return;
+    }
 
     final previous = _sessionUserId;
     _sessionUserId = nextUserId;
     if (previous != null) {
       resetForAccountSwitch(notify: false);
     }
+    _authProviderRef = nextUserId != null ? authProvider : null;
   }
 
   /// Set by HomeScreen after STOMP connects. Exposes the signaling service to
@@ -4394,6 +4400,7 @@ class ConversationProvider extends ChangeNotifier {
     onActiveCallOnAnotherDevice = null;
     onCancelRinging = null;
     onKeySyncApprovalRequested = null;
+    _authProviderRef = null;
     if (_keySyncSignalCallback != null) {
       _stompService.unsubscribeFromSignaling(_keySyncSignalCallback!);
       _keySyncSignalCallback = null;
