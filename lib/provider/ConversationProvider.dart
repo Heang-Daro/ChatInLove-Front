@@ -3509,6 +3509,7 @@ class ConversationProvider extends ChangeNotifier {
     String messageId,
     String newContent,
   ) async {
+    _errorMessage = null;
     final index = _currentMessages.indexWhere((m) => m.id == messageId);
     MessageResponse? originalMessage;
     if (index != -1) {
@@ -3524,27 +3525,59 @@ class ConversationProvider extends ChangeNotifier {
       notifyListeners();
     }
 
+    bool failAndRollback(String errorMessage) {
+      _errorMessage = errorMessage;
+      if (originalMessage != null &&
+          index != -1 &&
+          index < _currentMessages.length &&
+          _currentMessages[index].id == messageId) {
+        _currentMessages[index] = originalMessage;
+      }
+      notifyListeners();
+      return false;
+    }
+
     try {
       final Map<String, dynamic> editBody = {'content': newContent};
       EncryptedMessagePayload? encryptedPayload;
       if (originalMessage != null && originalMessage.isEncrypted) {
-        final conv = _conversations
-            .where((c) => c.id == originalMessage!.conversationId)
-            .firstOrNull;
-        encryptedPayload = await E2eeService.instance
-            .encryptMessageForConversation(
-              authProvider,
-              conversation: conv,
-              plaintext: newContent,
-            );
-        if (encryptedPayload != null) {
-          editBody['content'] = encryptedPayload.content;
-          editBody['isEncrypted'] = true;
-          editBody['encryptionAlgorithm'] =
-              encryptedPayload.encryptionAlgorithm;
-          editBody['senderKeyVersion'] = encryptedPayload.senderKeyVersion;
-          editBody['encryptionIv'] = encryptedPayload.encryptionIv;
+        if (_e2eeKeyStorageError) {
+          return failAndRollback(
+            'Encrypted key storage unavailable. Tap Retry to unlock keys.',
+          );
         }
+        final conv = await _resolveConversationForSend(
+          authProvider,
+          originalMessage.conversationId,
+        );
+        if (conv == null) {
+          return failAndRollback('Encryption failed - edited message not sent');
+        }
+        try {
+          encryptedPayload = await E2eeService.instance
+              .encryptMessageForConversation(
+                authProvider,
+                conversation: conv,
+                plaintext: newContent,
+              );
+        } on E2eeKeyStorageException catch (e) {
+          _setE2eeKeyStorageError(e);
+          return failAndRollback(e.message);
+        }
+        if (encryptedPayload == null) {
+          return failAndRollback('Encryption failed - edited message not sent');
+        }
+        if (encryptedPayload.content.length > 65536) {
+          return failAndRollback(
+            'Encrypted message payload exceeds maximum 65,536 characters.',
+          );
+        }
+        editBody['content'] = encryptedPayload.content;
+        editBody['isEncrypted'] = true;
+        editBody['encryptionAlgorithm'] =
+            encryptedPayload.encryptionAlgorithm;
+        editBody['senderKeyVersion'] = encryptedPayload.senderKeyVersion;
+        editBody['encryptionIv'] = encryptedPayload.encryptionIv;
       }
 
       final response = await authProvider
@@ -3584,23 +3617,13 @@ class ConversationProvider extends ChangeNotifier {
         }
         return true;
       }
-      // Rollback on failure
-      if (originalMessage != null &&
-          index != -1 &&
-          index < _currentMessages.length) {
-        _currentMessages[index] = originalMessage;
-        notifyListeners();
-      }
-      return false;
+      return failAndRollback(
+        _parseE2eeRequiredReason(response) ??
+            'Message not edited (${response.statusCode})',
+      );
     } catch (e) {
       debugPrint("Failed to edit message: $e");
-      if (originalMessage != null &&
-          index != -1 &&
-          index < _currentMessages.length) {
-        _currentMessages[index] = originalMessage;
-        notifyListeners();
-      }
-      return false;
+      return failAndRollback('Message not edited. Check your connection.');
     }
   }
 
