@@ -88,6 +88,7 @@ class ConversationProvider extends ChangeNotifier {
   final Set<String> _failedDecryptMessageIds = {};
   bool _hasMissingServerE2eeKey = false;
   bool _e2eeKeySyncInProgress = false;
+  bool _e2eeKeyStorageError = false;
   bool _callInProgress = false; // guard: prevent duplicate popups
 
   bool isMessageDecrypting(String messageId) =>
@@ -96,6 +97,34 @@ class ConversationProvider extends ChangeNotifier {
       _failedDecryptMessageIds.contains(messageId);
   bool get hasMissingServerE2eeKey => _hasMissingServerE2eeKey;
   bool get e2eeKeySyncInProgress => _e2eeKeySyncInProgress;
+  bool get e2eeKeyStorageError => _e2eeKeyStorageError;
+
+  void _setE2eeKeyStorageError(E2eeKeyStorageException error) {
+    _e2eeKeyStorageError = true;
+    _errorMessage = error.message;
+  }
+
+  /// Retries reading or writing the E2EE identity keyring after a storage
+  /// error without generating or uploading a replacement key.
+  Future<bool> retryE2eeKeyStorage(AuthProvider authProvider) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return false;
+    E2eeService.instance.clearMemoryCaches();
+    try {
+      await E2eeService.instance.ensureIdentityKeyUploaded(authProvider);
+      if (_validCacheUserId(authProvider) != expectedUserId) return false;
+      _e2eeKeyStorageError = false;
+      _errorMessage = null;
+      await _refreshMissingServerKeyStatus(authProvider, forceRefresh: true);
+      notifyListeners();
+      unawaited(retryDecryptPendingMessages(authProvider));
+      return true;
+    } on E2eeKeyStorageException catch (e) {
+      _setE2eeKeyStorageError(e);
+      notifyListeners();
+      return false;
+    }
+  }
 
   @visibleForTesting
   void debugSeedActiveMessages(
@@ -479,11 +508,18 @@ class ConversationProvider extends ChangeNotifier {
       if (last == null || !last.isEncrypted || last.decryptedContent != null) {
         continue;
       }
-      final decrypted = await E2eeService.instance.decryptMessage(
-        authProvider,
-        last,
-        conversation: conv,
-      );
+      final MessageResponse decrypted;
+      try {
+        decrypted = await E2eeService.instance.decryptMessage(
+          authProvider,
+          last,
+          conversation: conv,
+        );
+      } on E2eeKeyStorageException catch (e) {
+        _setE2eeKeyStorageError(e);
+        notifyListeners();
+        return;
+      }
       if (epoch != _sessionEpoch ||
           _validCacheUserId(authProvider) != expectedUserId) {
         return;
@@ -601,6 +637,11 @@ class ConversationProvider extends ChangeNotifier {
           anyFailed = true;
           stateChanged = true;
         }
+      } on E2eeKeyStorageException catch (e) {
+        _decryptingMessageIds.remove(msg.id);
+        _setE2eeKeyStorageError(e);
+        notifyListeners();
+        return;
       } catch (_) {
         _decryptingMessageIds.remove(msg.id);
         _failedDecryptMessageIds.add(msg.id);
@@ -652,11 +693,19 @@ class ConversationProvider extends ChangeNotifier {
     final conv = _conversations
         .where((c) => c.id == msg.conversationId)
         .firstOrNull;
-    final decrypted = await E2eeService.instance.decryptMessage(
-      authProvider,
-      msg,
-      conversation: conv,
-    );
+    final MessageResponse decrypted;
+    try {
+      decrypted = await E2eeService.instance.decryptMessage(
+        authProvider,
+        msg,
+        conversation: conv,
+      );
+    } on E2eeKeyStorageException catch (e) {
+      _decryptingMessageIds.remove(msg.id);
+      _setE2eeKeyStorageError(e);
+      notifyListeners();
+      return;
+    }
     _decryptingMessageIds.remove(msg.id);
     if (epoch != _sessionEpoch ||
         _validCacheUserId(authProvider) != expectedUserId) {
@@ -698,7 +747,13 @@ class ConversationProvider extends ChangeNotifier {
     if (expectedUserId == null) return;
     final epoch = _sessionEpoch;
     await CallDeviceIdentity.getOrCreate();
-    await E2eeService.instance.ensureIdentityKeyUploaded(authProvider);
+    try {
+      await E2eeService.instance.ensureIdentityKeyUploaded(authProvider);
+    } on E2eeKeyStorageException catch (e) {
+      _setE2eeKeyStorageError(e);
+      notifyListeners();
+      return;
+    }
     if (epoch != _sessionEpoch ||
         _validCacheUserId(authProvider) != expectedUserId) {
       return;
@@ -813,11 +868,18 @@ class ConversationProvider extends ChangeNotifier {
             last.decryptedContent != null) {
           continue;
         }
-        final decrypted = await E2eeService.instance.decryptMessage(
-          authProvider,
-          last,
-          conversation: conv,
-        );
+        final MessageResponse decrypted;
+        try {
+          decrypted = await E2eeService.instance.decryptMessage(
+            authProvider,
+            last,
+            conversation: conv,
+          );
+        } on E2eeKeyStorageException catch (e) {
+          _setE2eeKeyStorageError(e);
+          notifyListeners();
+          return;
+        }
         if (epoch != _sessionEpoch ||
             _validCacheUserId(authProvider) != expectedUserId) {
           return;
@@ -862,11 +924,19 @@ class ConversationProvider extends ChangeNotifier {
               _activeConversationId != activeConvId) {
             break;
           }
-          final decrypted = await E2eeService.instance.decryptMessage(
-            authProvider,
-            msg,
-            conversation: activeConv,
-          );
+          final MessageResponse decrypted;
+          try {
+            decrypted = await E2eeService.instance.decryptMessage(
+              authProvider,
+              msg,
+              conversation: activeConv,
+            );
+          } on E2eeKeyStorageException catch (e) {
+            _decryptingMessageIds.remove(msg.id);
+            _setE2eeKeyStorageError(e);
+            notifyListeners();
+            return;
+          }
           if (epoch != _sessionEpoch ||
               _validCacheUserId(authProvider) != expectedUserId ||
               _activeConversationId != activeConvId) {
@@ -945,6 +1015,9 @@ class ConversationProvider extends ChangeNotifier {
       final updated =
           _currentMessages.where((m) => m.id == messageId).firstOrNull;
       return updated?.decryptedContent != null;
+    } on E2eeKeyStorageException catch (e) {
+      _setE2eeKeyStorageError(e);
+      return false;
     } finally {
       if (messageId != null && messageId.isNotEmpty) {
         _decryptingMessageIds.remove(messageId);
@@ -969,6 +1042,9 @@ class ConversationProvider extends ChangeNotifier {
         await retryDecryptPendingMessages(authProvider);
       }
       return ok;
+    } on E2eeKeyStorageException catch (e) {
+      _setE2eeKeyStorageError(e);
+      return false;
     } finally {
       _e2eeKeySyncInProgress = false;
       notifyListeners();
@@ -2006,12 +2082,24 @@ class ConversationProvider extends ChangeNotifier {
             .firstOrNull;
         final hasBotMember = conv != null && conv.members.any((m) => m.isBot);
         if (!hasBotMember) {
-          encryptedPayload = await E2eeService.instance
-              .encryptMessageForConversation(
-                authProvider,
-                conversation: conv,
-                plaintext: content,
-              );
+          if (_e2eeKeyStorageError) {
+            _errorMessage =
+                'Encrypted key storage unavailable. Tap Retry to unlock keys.';
+            _markOptimisticFailed(tempId, _errorMessage!);
+            return false;
+          }
+          try {
+            encryptedPayload = await E2eeService.instance
+                .encryptMessageForConversation(
+                  authProvider,
+                  conversation: conv,
+                  plaintext: content,
+                );
+          } on E2eeKeyStorageException catch (e) {
+            _setE2eeKeyStorageError(e);
+            _markOptimisticFailed(tempId, _errorMessage!);
+            return false;
+          }
           if (encryptedPayload != null) {
             if (encryptedPayload.content.length > 65536) {
               _errorMessage =
@@ -3986,6 +4074,7 @@ class ConversationProvider extends ChangeNotifier {
     _failedDecryptMessageIds.clear();
     _hasMissingServerE2eeKey = false;
     _e2eeKeySyncInProgress = false;
+    _e2eeKeyStorageError = false;
     _stompService.disconnect();
     _callSignaling?.dispose();
     _callSignaling = null;

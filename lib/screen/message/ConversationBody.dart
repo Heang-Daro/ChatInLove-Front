@@ -319,6 +319,70 @@ class _ConversationBodyState extends State<ConversationBody> {
     }
   }
 
+  Widget _buildKeyStorageErrorBanner(
+    BuildContext context,
+    AuthProvider authProvider,
+    ConversationProvider convoProvider,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.redAccent.withValues(alpha: 0.16)
+            : Colors.red.shade50,
+        border: Border(
+          bottom: BorderSide(
+            color: Colors.redAccent.withValues(alpha: 0.4),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.error_outline_rounded,
+            size: 18,
+            color: isDark ? Colors.red.shade200 : Colors.red.shade700,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Unable to access encryption keys in secure storage. Sending encrypted messages is paused.',
+              style: TextStyle(
+                fontSize: 12,
+                color: isDark ? Colors.red.shade100 : Colors.red.shade900,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () async {
+              final ok = await convoProvider.retryE2eeKeyStorage(authProvider);
+              if (!context.mounted) return;
+              if (!ok) {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Could not unlock encryption keys. Please try again.',
+                      ),
+                    ),
+                  );
+              }
+            },
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Retry', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildLockedKeyBanner(
     BuildContext context,
     AuthProvider authProvider,
@@ -939,12 +1003,22 @@ class _ConversationBodyState extends State<ConversationBody> {
               return messageWidget;
             },
           );
-          if (!hasLockedIncoming || _dismissedLockedKeyBanner) {
+          final showStorageError = convoProvider.e2eeKeyStorageError;
+          final showLockedBanner =
+              hasLockedIncoming && !_dismissedLockedKeyBanner;
+          if (!showStorageError && !showLockedBanner) {
             return listView;
           }
           return Column(
             children: [
-              _buildLockedKeyBanner(context, authProvider, convoProvider),
+              if (showStorageError)
+                _buildKeyStorageErrorBanner(
+                  context,
+                  authProvider,
+                  convoProvider,
+                ),
+              if (showLockedBanner)
+                _buildLockedKeyBanner(context, authProvider, convoProvider),
               Expanded(child: listView),
             ],
           );

@@ -72,6 +72,21 @@ class EncryptedMessagePayload {
   });
 }
 
+class E2eeKeyStorageException implements Exception {
+  final String message;
+  final bool isReadError;
+  final Object? cause;
+
+  const E2eeKeyStorageException(
+    this.message, {
+    required this.isReadError,
+    this.cause,
+  });
+
+  @override
+  String toString() => 'E2eeKeyStorageException($message)';
+}
+
 class _DeviceKeyRecord {
   final SimpleKeyPair keyPair;
   final String publicKeyBase64;
@@ -97,7 +112,13 @@ class E2eeService {
   static const Duration _missingKeyRetryCooldown = Duration(seconds: 60);
   static const Duration _peerKeyCacheTtl = Duration(minutes: 2);
 
-  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
+  FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+
+  @visibleForTesting
+  void debugSetSecureStorage(FlutterSecureStorage? storage) {
+    _secureStorage = storage ?? const FlutterSecureStorage();
+    clearMemoryCaches();
+  }
 
   final X25519 _x25519 = X25519();
   final AesGcm _aesGcm = AesGcm.with256bits();
@@ -198,7 +219,12 @@ class E2eeService {
         pubB64 = await _secureStorage.read(key: _pubStorageKey(userId));
         keyringRaw = await _secureStorage.read(key: _keyringStorageKey(userId));
       } catch (e) {
-        debugPrint('[E2EE] SecureStorage read fallback error: $e');
+        debugPrint('[E2EE] SecureStorage read error: $e');
+        throw E2eeKeyStorageException(
+          'Unable to read encrypted identity keys from secure storage.',
+          isReadError: true,
+          cause: e,
+        );
       }
 
       final records = <_DeviceKeyRecord>[];
@@ -233,7 +259,18 @@ class E2eeService {
         } catch (_) {}
       }
 
+      final hasStoredData =
+          (privB64 != null && privB64.isNotEmpty) ||
+          (pubB64 != null && pubB64.isNotEmpty) ||
+          (keyringRaw != null && keyringRaw.isNotEmpty);
+
       if (records.isEmpty) {
+        if (hasStoredData) {
+          throw const E2eeKeyStorageException(
+            'Stored identity keys could not be decoded.',
+            isReadError: true,
+          );
+        }
         final keyPair = await _x25519.newKeyPair();
         final pubKey = await keyPair.extractPublicKey();
         final newPubB64 = base64Encode(pubKey.bytes);
@@ -244,13 +281,15 @@ class E2eeService {
         );
         records.add(created);
         await _persistKeyring(userId, records, active: created);
-      } else {
+      } else if (keyringRaw == null || keyringRaw.isEmpty) {
         await _persistKeyring(userId, records, active: records.first);
       }
 
       _keyringCache[userId] = records;
       _identityCache[userId] = records.first;
       return records;
+    } on E2eeKeyStorageException {
+      rethrow;
     } catch (e) {
       debugPrint('[E2EE] Failed to load or create identity keyring: $e');
       return const [];
@@ -280,9 +319,6 @@ class E2eeService {
       });
     }
 
-    _keyringCache[userId] = ordered;
-    _identityCache[userId] = active;
-
     try {
       if (activePrivB64 != null) {
         await _secureStorage.write(
@@ -300,7 +336,15 @@ class E2eeService {
       );
     } catch (e) {
       debugPrint('[E2EE] SecureStorage write error: $e');
+      throw E2eeKeyStorageException(
+        'Unable to save encrypted identity keys to secure storage.',
+        isReadError: false,
+        cause: e,
+      );
     }
+
+    _keyringCache[userId] = ordered;
+    _identityCache[userId] = active;
   }
 
   Future<Set<String>> _loadSiblingPublicKeys(String userId) async {
@@ -431,17 +475,17 @@ class E2eeService {
               }
             } catch (_) {}
           }
-          await prefs.setString(
-            _uploadedPubPrefsKey(userId),
-            identity.publicKeyBase64,
-          );
-          await prefs.setInt(_verPrefsKey(userId), version);
           final updated = _DeviceKeyRecord(
             keyPair: identity.keyPair,
             publicKeyBase64: identity.publicKeyBase64,
             keyVersion: version,
           );
           await _persistKeyring(userId, keyring, active: updated);
+          await prefs.setString(
+            _uploadedPubPrefsKey(userId),
+            identity.publicKeyBase64,
+          );
+          await prefs.setInt(_verPrefsKey(userId), version);
           final selfKey = PeerE2eeKey(
             userId: userId,
             identityPublicKey: updated.publicKeyBase64,
@@ -461,6 +505,8 @@ class E2eeService {
             '[E2EE] Key upload returned ${response.statusCode}: ${response.body}',
           );
         }
+      } on E2eeKeyStorageException {
+        rethrow;
       } catch (e) {
         debugPrint('[E2EE] Error uploading identity public key: $e');
       }
