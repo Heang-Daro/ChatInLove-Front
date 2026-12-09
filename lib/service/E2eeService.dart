@@ -72,6 +72,33 @@ class EncryptedMessagePayload {
   });
 }
 
+class KeySyncApprovalRequest {
+  final String requesterUserId;
+  final String deviceId;
+  final String? deviceName;
+  final String publicKey;
+  final int keyVersion;
+  final String fingerprint;
+  final DateTime receivedAt;
+  final DateTime expiresAt;
+
+  const KeySyncApprovalRequest({
+    required this.requesterUserId,
+    required this.deviceId,
+    this.deviceName,
+    required this.publicKey,
+    required this.keyVersion,
+    required this.fingerprint,
+    required this.receivedAt,
+    required this.expiresAt,
+  });
+
+  bool isExpiredAt([DateTime? now]) =>
+      (now ?? DateTime.now()).isAfter(expiresAt);
+
+  bool get isExpired => isExpiredAt();
+}
+
 class E2eeKeyStorageException implements Exception {
   final String message;
   final bool isReadError;
@@ -123,6 +150,36 @@ class E2eeService {
   final X25519 _x25519 = X25519();
   final AesGcm _aesGcm = AesGcm.with256bits();
   final Hkdf _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+  static final Sha256 _sha256 = Sha256();
+
+  /// Computes a short verification fingerprint (first 8 bytes of SHA-256,
+  /// formatted like `AB12-CD34-EF56-7890`) from a base64 public key.
+  static Future<String> computePublicKeyFingerprint(
+    String publicKeyBase64,
+  ) async {
+    final normalized = publicKeyBase64.trim();
+    List<int> inputBytes;
+    try {
+      inputBytes = base64Decode(normalized);
+    } catch (_) {
+      inputBytes = utf8.encode(normalized);
+    }
+    final digest = await _sha256.hash(inputBytes);
+    final hex = digest.bytes
+        .take(8)
+        .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+        .join();
+    return '${hex.substring(0, 4)}-${hex.substring(4, 8)}-'
+        '${hex.substring(8, 12)}-${hex.substring(12, 16)}';
+  }
+
+  Future<String?> getOwnPublicKeyFingerprint(AuthProvider authProvider) async {
+    final userId = authProvider.currentUserId?.trim() ?? '';
+    if (userId.isEmpty) return null;
+    final keyring = await _loadOrCreateKeyring(userId);
+    if (keyring.isEmpty) return null;
+    return computePublicKeyFingerprint(keyring.first.publicKeyBase64);
+  }
 
   final Map<String, _DeviceKeyRecord> _identityCache = {};
   final Map<String, List<_DeviceKeyRecord>> _keyringCache = {};
@@ -133,6 +190,10 @@ class E2eeService {
   final Map<String, Future<PeerE2eeKey?>> _inFlightPeerFetch = {};
   final Map<String, SecretKey> _derivedKeyCache = {};
   final Map<String, String> _decryptedTextCache = {};
+  final Map<String, DateTime> _outgoingSyncRequests = {};
+  final Map<String, DateTime> _approvedSyncTargets = {};
+
+  static const Duration _syncApprovalWindow = Duration(minutes: 5);
 
   static String _privStorageKey(String userId) => 'e2ee_x25519_priv_$userId';
   static String _pubStorageKey(String userId) => 'e2ee_x25519_pub_$userId';
@@ -153,6 +214,11 @@ class E2eeService {
     _missingPeerKeysAt.clear();
     _derivedKeyCache.clear();
     _decryptedTextCache.clear();
+  }
+
+  void clearKeySyncSessions() {
+    _outgoingSyncRequests.clear();
+    _approvedSyncTargets.clear();
   }
 
   bool _isPeerKeyFresh(PeerE2eeKey key) {
@@ -1024,6 +1090,9 @@ class E2eeService {
 
       // Also wrap for every known own-device key (active, keyring, sibling pubs)
       // keyed by that device's public key under `selfKeys`.
+      // Interim design note: keep `selfKeys` multi-device wrapping here for
+      // now; future work will migrate to per-device keys without sharing
+      // private keys across devices.
       final ownPubKeys = <String>{
         myIdentity.publicKeyBase64,
         for (final rec in keyring) rec.publicKeyBase64,
@@ -1299,21 +1368,138 @@ class E2eeService {
   // 6. Multi-Device Encrypted Key Sync (over STOMP /app/signal/$userId)
   // ---------------------------------------------------------------------------
 
+  Future<_DeviceKeyRecord?> _validatedRecordFromBase64({
+    required String privB64,
+    required String pubB64,
+    required int keyVersion,
+  }) async {
+    final cleanPriv = privB64.trim();
+    final cleanPub = pubB64.trim();
+    if (cleanPriv.isEmpty || cleanPub.isEmpty) return null;
+    try {
+      final privBytes = base64Decode(cleanPriv);
+      final pubBytes = base64Decode(cleanPub);
+      if (privBytes.length != 32 || pubBytes.length != 32) return null;
+      final keyPair = await _x25519.newKeyPairFromSeed(privBytes);
+      final derivedPub = await keyPair.extractPublicKey();
+      if (!listEquals(derivedPub.bytes, pubBytes)) {
+        return null;
+      }
+      return _DeviceKeyRecord(
+        keyPair: keyPair,
+        publicKeyBase64: cleanPub,
+        keyVersion: keyVersion,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _isWithinWindow(Map<String, DateTime> map, String key) {
+    final ts = map[key];
+    if (ts == null) return false;
+    if (DateTime.now().difference(ts) > _syncApprovalWindow) {
+      map.remove(key);
+      return false;
+    }
+    return true;
+  }
+
   Future<Map<String, dynamic>?> buildKeySyncRequest(
     AuthProvider authProvider, {
     required String deviceId,
+    String? deviceName,
   }) async {
     final userId = authProvider.currentUserId?.trim() ?? '';
     if (userId.isEmpty || deviceId.isEmpty) return null;
     final keyring = await _loadOrCreateKeyring(userId);
     if (keyring.isEmpty) return null;
+    _outgoingSyncRequests['$userId:$deviceId'] = DateTime.now();
+    final cleanName = deviceName?.trim();
     return {
       'type': 'E2EE_KEY_SYNC_REQUEST',
       'fromUserId': userId,
       'deviceId': deviceId,
+      if (cleanName != null && cleanName.isNotEmpty) 'deviceName': cleanName,
       'publicKey': keyring.first.publicKeyBase64,
       'keyVersion': keyring.first.keyVersion,
     };
+  }
+
+  Future<KeySyncApprovalRequest?> parseKeySyncRequest(
+    AuthProvider authProvider,
+    Map<String, dynamic> msg, {
+    required String myDeviceId,
+    Duration ttl = const Duration(minutes: 2),
+    DateTime? now,
+  }) async {
+    final userId = authProvider.currentUserId?.trim() ?? '';
+    if (userId.isEmpty || myDeviceId.isEmpty) return null;
+
+    final rawType = msg['type']?.toString().toUpperCase();
+    if (rawType != 'E2EE_KEY_SYNC_REQUEST') return null;
+
+    final fromUser = msg['fromUserId']?.toString().trim() ?? '';
+    final senderDeviceId = msg['deviceId']?.toString().trim() ?? '';
+    if (fromUser != userId ||
+        senderDeviceId.isEmpty ||
+        senderDeviceId == myDeviceId) {
+      return null;
+    }
+
+    final requesterPub = msg['publicKey']?.toString().trim() ?? '';
+    if (requesterPub.isEmpty) return null;
+    try {
+      if (base64Decode(requesterPub).length != 32) return null;
+    } catch (_) {
+      return null;
+    }
+
+    final fingerprint = await computePublicKeyFingerprint(requesterPub);
+    final rawName = msg['deviceName']?.toString().trim();
+    final receivedAt = now ?? DateTime.now();
+    return KeySyncApprovalRequest(
+      requesterUserId: userId,
+      deviceId: senderDeviceId,
+      deviceName: (rawName != null && rawName.isNotEmpty) ? rawName : null,
+      publicKey: requesterPub,
+      keyVersion:
+          msg['keyVersion'] is num ? (msg['keyVersion'] as num).toInt() : 1,
+      fingerprint: fingerprint,
+      receivedAt: receivedAt,
+      expiresAt: receivedAt.add(ttl),
+    );
+  }
+
+  /// Encrypts the local private keyring for [request] ONLY after explicit user
+  /// approval, and remembers the requester public key only after bundle
+  /// generation succeeds.
+  Future<Map<String, dynamic>?> approveAndBuildKeySyncBundle(
+    AuthProvider authProvider, {
+    required KeySyncApprovalRequest request,
+    required String myDeviceId,
+    DateTime? now,
+  }) async {
+    final userId = authProvider.currentUserId?.trim() ?? '';
+    if (userId.isEmpty ||
+        myDeviceId.isEmpty ||
+        request.requesterUserId != userId ||
+        request.deviceId == myDeviceId ||
+        request.isExpiredAt(now)) {
+      return null;
+    }
+    final bundle = await _encryptKeyBundleForPeer(
+      userId: userId,
+      myDeviceId: myDeviceId,
+      targetDeviceId: request.deviceId,
+      targetPublicKey: request.publicKey,
+      replyBack: true,
+    );
+    if (bundle == null) return null;
+    _approvedSyncTargets['$userId:$myDeviceId:${request.publicKey}'] =
+        DateTime.now();
+    await _rememberSiblingPublicKey(userId, request.publicKey);
+    return bundle;
   }
 
   Future<Map<String, dynamic>?> _encryptKeyBundleForPeer({
@@ -1368,6 +1554,7 @@ class E2eeService {
     AuthProvider authProvider,
     Map<String, dynamic> msg, {
     required String myDeviceId,
+    bool approveKeySyncRequest = false,
   }) async {
     final userId = authProvider.currentUserId?.trim() ?? '';
     if (userId.isEmpty || myDeviceId.isEmpty) {
@@ -1384,17 +1571,21 @@ class E2eeService {
 
     final rawType = msg['type']?.toString().toUpperCase();
     if (rawType == 'E2EE_KEY_SYNC_REQUEST') {
-      final requesterPub = msg['publicKey']?.toString().trim() ?? '';
-      if (requesterPub.isEmpty) {
+      if (!approveKeySyncRequest) {
         return (keysImported: false, replyPayload: null);
       }
-      await _rememberSiblingPublicKey(userId, requesterPub);
-      final reply = await _encryptKeyBundleForPeer(
-        userId: userId,
+      final approvedReq = await parseKeySyncRequest(
+        authProvider,
+        msg,
         myDeviceId: myDeviceId,
-        targetDeviceId: senderDeviceId,
-        targetPublicKey: requesterPub,
-        replyBack: true,
+      );
+      if (approvedReq == null) {
+        return (keysImported: false, replyPayload: null);
+      }
+      final reply = await approveAndBuildKeySyncBundle(
+        authProvider,
+        request: approvedReq,
+        myDeviceId: myDeviceId,
       );
       return (keysImported: false, replyPayload: reply);
     }
@@ -1411,7 +1602,18 @@ class E2eeService {
         return (keysImported: false, replyPayload: null);
       }
 
-      await _rememberSiblingPublicKey(userId, senderPub);
+      final hasOutgoingRequest = _isWithinWindow(
+        _outgoingSyncRequests,
+        '$userId:$myDeviceId',
+      );
+      final isApprovedPeer = _isWithinWindow(
+        _approvedSyncTargets,
+        '$userId:$myDeviceId:$senderPub',
+      );
+      if (!hasOutgoingRequest && !isApprovedPeer) {
+        return (keysImported: false, replyPayload: null);
+      }
+
       final keyring = await _loadOrCreateKeyring(userId);
       if (keyring.isEmpty) {
         return (keysImported: false, replyPayload: null);
@@ -1441,6 +1643,8 @@ class E2eeService {
         return (keysImported: false, replyPayload: null);
       }
 
+      await _rememberSiblingPublicKey(userId, senderPub);
+
       final incomingKeys = (decoded['keys'] as List?) ?? const [];
       final updatedRing = List<_DeviceKeyRecord>.from(keyring);
       final knownPubs = updatedRing.map((r) => r.publicKeyBase64).toSet();
@@ -1450,21 +1654,28 @@ class E2eeService {
         final priv = item['priv']?.toString() ?? '';
         final pub = item['pub']?.toString() ?? '';
         final kv = item['kv'] is num ? (item['kv'] as num).toInt() : 1;
-        if (priv.isEmpty || pub.isEmpty) continue;
-        await _rememberSiblingPublicKey(userId, pub);
-        if (knownPubs.add(pub)) {
-          try {
-            updatedRing.add(
-              _recordFromBase64(privB64: priv, pubB64: pub, keyVersion: kv),
-            );
-            importedNew = true;
-          } catch (_) {}
+        final validated = await _validatedRecordFromBase64(
+          privB64: priv,
+          pubB64: pub,
+          keyVersion: kv,
+        );
+        if (validated == null) continue;
+        await _rememberSiblingPublicKey(userId, validated.publicKeyBase64);
+        if (knownPubs.add(validated.publicKeyBase64)) {
+          updatedRing.add(validated);
+          importedNew = true;
         }
       }
 
       final siblingList = (decoded['siblingPubs'] as List?) ?? const [];
       for (final pub in siblingList) {
-        await _rememberSiblingPublicKey(userId, pub.toString());
+        final normalized = pub.toString().trim();
+        if (normalized.isEmpty) continue;
+        try {
+          if (base64Decode(normalized).length == 32) {
+            await _rememberSiblingPublicKey(userId, normalized);
+          }
+        } catch (_) {}
       }
 
       if (importedNew) {
@@ -1482,7 +1693,9 @@ class E2eeService {
       }
 
       Map<String, dynamic>? reply;
-      if (msg['replyBack'] == true) {
+      if (msg['replyBack'] == true &&
+          _isWithinWindow(_outgoingSyncRequests, '$userId:$myDeviceId')) {
+        _outgoingSyncRequests.remove('$userId:$myDeviceId');
         reply = await _encryptKeyBundleForPeer(
           userId: userId,
           myDeviceId: myDeviceId,
@@ -1490,6 +1703,8 @@ class E2eeService {
           targetPublicKey: senderPub,
           replyBack: false,
         );
+      } else if (isApprovedPeer) {
+        _approvedSyncTargets.remove('$userId:$myDeviceId:$senderPub');
       }
 
       return (keysImported: importedNew, replyPayload: reply);

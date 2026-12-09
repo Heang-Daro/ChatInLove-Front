@@ -51,6 +51,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _selectedIndex = 0;
   bool _notificationsEnabled = true;
   bool _pwaBannerDismissed = false;
+  bool _showingKeySyncDialog = false;
   StreamSubscription<RemoteMessage>? _fcmOpenedSub;
   StreamSubscription<web_notif.WebCallNotificationEvent>? _webCallNotifSub;
   AuthProvider? _authProvider;
@@ -247,6 +248,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
         unawaited(CallKitService.endAllCalls());
       };
+      conversationProvider.onKeySyncApprovalRequested = (request) async {
+        if (!mounted) return false;
+        return await _showKeySyncApprovalDialog(request);
+      };
+      final pendingKeySync = conversationProvider.pendingKeySyncRequest;
+      if (pendingKeySync != null && mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final current = conversationProvider.pendingKeySyncRequest;
+          if (current == null || current != pendingKeySync) return;
+          unawaited(() async {
+            final approved = await _showKeySyncApprovalDialog(current);
+            if (!mounted) return;
+            if (approved && !current.isExpired) {
+              await conversationProvider.approvePendingKeySyncRequest(
+                authProvider,
+                request: current,
+              );
+            } else {
+              conversationProvider.denyPendingKeySyncRequest(request: current);
+            }
+          }());
+        });
+      }
       conversationProvider.onCallWaiting = (offer) {
         if (!mounted) return;
         // If there is no active call on this device, treat it as a normal
@@ -546,7 +571,88 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _fcmOpenedSub?.cancel();
     _webCallNotifSub?.cancel();
+    _conversationProvider?.onKeySyncApprovalRequested = null;
     super.dispose();
+  }
+
+  Future<bool> _showKeySyncApprovalDialog(
+    KeySyncApprovalRequest request,
+  ) async {
+    if (!mounted || _showingKeySyncDialog || request.isExpired) return false;
+    _showingKeySyncDialog = true;
+    try {
+      final result = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogCtx) => AlertDialog(
+          title: const Text('Allow encryption key restore?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Another signed-in device is requesting a copy of your encryption keys.',
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Device: ${request.deviceName ?? 'Unknown device'}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                'Device ID: ${request.deviceId}',
+                style: const TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Verification code:',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: SelectableText(
+                  request.fingerprint,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Verify this code matches your requesting device before approving. Requests expire after 2 minutes.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Deny'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.of(dialogCtx).pop(!request.isExpired),
+              child: const Text('Approve'),
+            ),
+          ],
+        ),
+      );
+      return result == true && !request.isExpired;
+    } finally {
+      _showingKeySyncDialog = false;
+    }
   }
 
   Future<void> _enableWebNotifications() async {

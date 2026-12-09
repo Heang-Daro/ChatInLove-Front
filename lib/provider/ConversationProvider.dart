@@ -88,7 +88,9 @@ class ConversationProvider extends ChangeNotifier {
   StreamSubscription? _takeoverRequestSub;
   Function(StompFrame)? _keySyncSignalCallback;
   VoidCallback? _stompConnectCallback;
-  DateTime? _lastKeySyncRequestAt;
+  DateTime? _lastIncomingKeySyncPromptAt;
+  KeySyncApprovalRequest? _pendingKeySyncRequest;
+  String? _ownKeySyncFingerprint;
   bool _retryingPendingDecrypt = false;
   final Set<String> _decryptingMessageIds = {};
   final Set<String> _failedDecryptMessageIds = {};
@@ -97,6 +99,19 @@ class ConversationProvider extends ChangeNotifier {
   bool _e2eeKeyStorageError = false;
   bool _callInProgress = false; // guard: prevent duplicate popups
 
+  Future<bool> Function(KeySyncApprovalRequest request)?
+      onKeySyncApprovalRequested;
+
+  @visibleForTesting
+  void Function(String userId, Map<String, dynamic> payload)?
+      debugKeySyncSignalObserver;
+
+  @visibleForTesting
+  Duration debugKeySyncRequestTtl = const Duration(minutes: 2);
+
+  @visibleForTesting
+  Duration debugKeySyncPromptCooldown = const Duration(minutes: 1);
+
   bool isMessageDecrypting(String messageId) =>
       _decryptingMessageIds.contains(messageId);
   bool isMessageDecryptionFailed(String messageId) =>
@@ -104,6 +119,25 @@ class ConversationProvider extends ChangeNotifier {
   bool get hasMissingServerE2eeKey => _hasMissingServerE2eeKey;
   bool get e2eeKeySyncInProgress => _e2eeKeySyncInProgress;
   bool get e2eeKeyStorageError => _e2eeKeyStorageError;
+  String? get ownKeySyncFingerprint => _ownKeySyncFingerprint;
+
+  KeySyncApprovalRequest? get pendingKeySyncRequest {
+    final req = _pendingKeySyncRequest;
+    if (req != null && req.isExpired) {
+      _pendingKeySyncRequest = null;
+      return null;
+    }
+    return req;
+  }
+
+  @visibleForTesting
+  Future<void> debugHandleKeySyncFrame(StompFrame frame) =>
+      _handleKeySyncFrame(frame);
+
+  @visibleForTesting
+  void debugSeedPendingKeySyncRequest(KeySyncApprovalRequest? request) {
+    _pendingKeySyncRequest = request;
+  }
 
   void _setE2eeKeyStorageError(E2eeKeyStorageException error) {
     _e2eeKeyStorageError = true;
@@ -503,7 +537,6 @@ class ConversationProvider extends ChangeNotifier {
     if (expectedUserId == null) return;
     final epoch = _sessionEpoch;
     bool anyUpdated = false;
-    bool anyFailed = false;
     final snapshot = List<ConversationResponse>.from(_conversations);
     for (final conv in snapshot) {
       if (epoch != _sessionEpoch ||
@@ -538,8 +571,6 @@ class ConversationProvider extends ChangeNotifier {
           );
           anyUpdated = true;
         }
-      } else if (_isE2eeDecryptableType(last.type)) {
-        anyFailed = true;
       }
     }
     if (epoch != _sessionEpoch ||
@@ -549,9 +580,6 @@ class ConversationProvider extends ChangeNotifier {
     if (anyUpdated) {
       _scheduleConversationCacheSave(authProvider);
       notifyListeners();
-    }
-    if (anyFailed) {
-      unawaited(_requestE2eeKeySyncIfAllowed(authProvider));
     }
   }
 
@@ -670,7 +698,6 @@ class ConversationProvider extends ChangeNotifier {
       )) {
         stateChanged = true;
       }
-      unawaited(_requestE2eeKeySyncIfAllowed(authProvider));
     } else if (_hasMissingServerE2eeKey) {
       if (await _refreshMissingServerKeyStatus(authProvider)) {
         stateChanged = true;
@@ -722,7 +749,6 @@ class ConversationProvider extends ChangeNotifier {
         _failedDecryptMessageIds.add(msg.id);
         await _refreshMissingServerKeyStatus(authProvider, forceRefresh: true);
         notifyListeners();
-        unawaited(_requestE2eeKeySyncIfAllowed(authProvider));
       }
       return;
     }
@@ -748,6 +774,49 @@ class ConversationProvider extends ChangeNotifier {
     if (changed || _decryptingMessageIds.isEmpty) notifyListeners();
   }
 
+  void _sendKeySyncSignal(String userId, Map<String, dynamic> payload) {
+    debugKeySyncSignalObserver?.call(userId, payload);
+    _stompService.sendSignal(userId, payload);
+  }
+
+  String _resolveDeviceLabel() {
+    if (kIsWeb) return 'Web browser';
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        return 'Android device';
+      case TargetPlatform.iOS:
+        return 'iOS device';
+      case TargetPlatform.macOS:
+        return 'macOS device';
+      case TargetPlatform.windows:
+        return 'Windows device';
+      case TargetPlatform.linux:
+        return 'Linux device';
+      case TargetPlatform.fuchsia:
+        return 'Fuchsia device';
+    }
+  }
+
+  Future<String?> loadOwnKeySyncFingerprint(AuthProvider authProvider) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null) return null;
+    try {
+      final fp = await E2eeService.instance.getOwnPublicKeyFingerprint(
+        authProvider,
+      );
+      if (_validCacheUserId(authProvider) == expectedUserId &&
+          fp != _ownKeySyncFingerprint) {
+        _ownKeySyncFingerprint = fp;
+        notifyListeners();
+      }
+      return fp;
+    } on E2eeKeyStorageException catch (e) {
+      _setE2eeKeyStorageError(e);
+      notifyListeners();
+      return null;
+    }
+  }
+
   Future<void> _initE2eeKeySync(AuthProvider authProvider) async {
     final expectedUserId = _validCacheUserId(authProvider);
     if (expectedUserId == null) return;
@@ -764,39 +833,94 @@ class ConversationProvider extends ChangeNotifier {
         _validCacheUserId(authProvider) != expectedUserId) {
       return;
     }
+    _ownKeySyncFingerprint =
+        await E2eeService.instance.getOwnPublicKeyFingerprint(authProvider);
     final missingChanged = await _refreshMissingServerKeyStatus(authProvider);
-    if (missingChanged) {
+    if (missingChanged || _ownKeySyncFingerprint != null) {
       notifyListeners();
     }
-    await _requestE2eeKeySyncIfAllowed(authProvider);
   }
 
   Future<void> _requestE2eeKeySyncIfAllowed(
     AuthProvider authProvider, {
     bool force = false,
   }) async {
+    if (!force) return;
     final expectedUserId = _validCacheUserId(authProvider);
     if (expectedUserId == null) return;
-    final now = DateTime.now();
-    if (!force &&
-        _lastKeySyncRequestAt != null &&
-        now.difference(_lastKeySyncRequestAt!) < const Duration(seconds: 30)) {
-      return;
-    }
-    _lastKeySyncRequestAt = now;
 
     final epoch = _sessionEpoch;
     final deviceId = await CallDeviceIdentity.getOrCreate();
+    final fp = await E2eeService.instance.getOwnPublicKeyFingerprint(
+      authProvider,
+    );
+    if (fp != null && _validCacheUserId(authProvider) == expectedUserId) {
+      _ownKeySyncFingerprint = fp;
+      notifyListeners();
+    }
     final req = await E2eeService.instance.buildKeySyncRequest(
       authProvider,
       deviceId: deviceId,
+      deviceName: _resolveDeviceLabel(),
     );
     if (req == null ||
         epoch != _sessionEpoch ||
         _validCacheUserId(authProvider) != expectedUserId) {
       return;
     }
-    _stompService.sendSignal(expectedUserId, req);
+    _sendKeySyncSignal(expectedUserId, req);
+  }
+
+  Future<bool> approvePendingKeySyncRequest(
+    AuthProvider authProvider, {
+    KeySyncApprovalRequest? request,
+  }) async {
+    final target = request ?? _pendingKeySyncRequest;
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (target == null || expectedUserId == null) return false;
+    if (target.isExpired || target.requesterUserId != expectedUserId) {
+      if (_pendingKeySyncRequest == target) {
+        _pendingKeySyncRequest = null;
+        notifyListeners();
+      }
+      return false;
+    }
+    final epoch = _sessionEpoch;
+    final deviceId = await CallDeviceIdentity.getOrCreate();
+    if (epoch != _sessionEpoch ||
+        _validCacheUserId(authProvider) != expectedUserId) {
+      return false;
+    }
+    try {
+      final bundle = await E2eeService.instance.approveAndBuildKeySyncBundle(
+        authProvider,
+        request: target,
+        myDeviceId: deviceId,
+      );
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId ||
+          target.isExpired ||
+          bundle == null) {
+        return false;
+      }
+      _sendKeySyncSignal(expectedUserId, bundle);
+      if (_pendingKeySyncRequest == target) {
+        _pendingKeySyncRequest = null;
+        notifyListeners();
+      }
+      return true;
+    } on E2eeKeyStorageException catch (e) {
+      _setE2eeKeyStorageError(e);
+      notifyListeners();
+      return false;
+    }
+  }
+
+  void denyPendingKeySyncRequest({KeySyncApprovalRequest? request}) {
+    if (request == null || _pendingKeySyncRequest == request) {
+      _pendingKeySyncRequest = null;
+      notifyListeners();
+    }
   }
 
   Future<void> _handleKeySyncFrame(StompFrame frame) async {
@@ -828,18 +952,69 @@ class ConversationProvider extends ChangeNotifier {
       return;
     }
 
-    final result = await E2eeService.instance.handleKeySyncSignal(
-      auth,
-      decoded,
-      myDeviceId: deviceId,
-    );
+    if (type == 'E2EE_KEY_SYNC_REQUEST') {
+      final req = await E2eeService.instance.parseKeySyncRequest(
+        auth,
+        decoded,
+        myDeviceId: deviceId,
+        ttl: debugKeySyncRequestTtl,
+      );
+      if (req == null ||
+          epoch != _sessionEpoch ||
+          _validCacheUserId(auth) != expectedUserId) {
+        return;
+      }
+
+      final now = DateTime.now();
+      if (_lastIncomingKeySyncPromptAt != null &&
+          now.difference(_lastIncomingKeySyncPromptAt!) <
+              debugKeySyncPromptCooldown) {
+        return;
+      }
+      _lastIncomingKeySyncPromptAt = now;
+      _pendingKeySyncRequest = req;
+      notifyListeners();
+
+      final handler = onKeySyncApprovalRequested;
+      if (handler != null) {
+        bool approved = false;
+        try {
+          approved = await handler(req);
+        } catch (_) {
+          approved = false;
+        }
+        if (epoch != _sessionEpoch ||
+            _validCacheUserId(auth) != expectedUserId) {
+          return;
+        }
+        if (approved && !req.isExpired) {
+          await approvePendingKeySyncRequest(auth, request: req);
+        } else {
+          denyPendingKeySyncRequest(request: req);
+        }
+      }
+      return;
+    }
+
+    final ({bool keysImported, Map<String, dynamic>? replyPayload}) result;
+    try {
+      result = await E2eeService.instance.handleKeySyncSignal(
+        auth,
+        decoded,
+        myDeviceId: deviceId,
+      );
+    } on E2eeKeyStorageException catch (e) {
+      _setE2eeKeyStorageError(e);
+      notifyListeners();
+      return;
+    }
     if (epoch != _sessionEpoch || _validCacheUserId(auth) != expectedUserId) {
       return;
     }
 
     final reply = result.replyPayload;
     if (reply != null) {
-      _stompService.sendSignal(expectedUserId, reply);
+      _sendKeySyncSignal(expectedUserId, reply);
     }
     if (result.keysImported) {
       await _refreshMissingServerKeyStatus(auth, forceRefresh: true);
@@ -990,11 +1165,16 @@ class ConversationProvider extends ChangeNotifier {
     }
   }
 
-  /// Requests key sync from sibling devices and retries decrypting pending
-  /// messages (optionally focused on [messageId]).
+  /// Explicitly restores keys from another signed-in device on user action.
+  Future<bool> requestKeySyncFromOtherDevice(AuthProvider authProvider) =>
+      retryDecryptMessage(authProvider, requestKeySync: true);
+
+  /// Requests key sync from sibling devices (when [requestKeySync] is true)
+  /// and retries decrypting pending messages (optionally focused on [messageId]).
   Future<bool> retryDecryptMessage(
     AuthProvider authProvider, {
     String? messageId,
+    bool requestKeySync = true,
   }) async {
     final expectedUserId = _validCacheUserId(authProvider);
     if (expectedUserId == null) return false;
@@ -1008,7 +1188,9 @@ class ConversationProvider extends ChangeNotifier {
 
     try {
       await E2eeService.instance.ensureIdentityKeyUploaded(authProvider);
-      await _requestE2eeKeySyncIfAllowed(authProvider, force: true);
+      if (requestKeySync) {
+        await _requestE2eeKeySyncIfAllowed(authProvider, force: true);
+      }
       await retryDecryptPendingMessages(authProvider);
       await _refreshMissingServerKeyStatus(authProvider, forceRefresh: true);
       if (epoch != _sessionEpoch ||
@@ -4211,6 +4393,7 @@ class ConversationProvider extends ChangeNotifier {
     onCallBusy = null;
     onActiveCallOnAnotherDevice = null;
     onCancelRinging = null;
+    onKeySyncApprovalRequested = null;
     if (_keySyncSignalCallback != null) {
       _stompService.unsubscribeFromSignaling(_keySyncSignalCallback!);
       _keySyncSignalCallback = null;
@@ -4219,7 +4402,9 @@ class ConversationProvider extends ChangeNotifier {
       _stompService.removeOnConnectListener(_stompConnectCallback!);
       _stompConnectCallback = null;
     }
-    _lastKeySyncRequestAt = null;
+    _lastIncomingKeySyncPromptAt = null;
+    _pendingKeySyncRequest = null;
+    _ownKeySyncFingerprint = null;
     _retryingPendingDecrypt = false;
     _decryptingMessageIds.clear();
     _failedDecryptMessageIds.clear();
@@ -4230,6 +4415,7 @@ class ConversationProvider extends ChangeNotifier {
     _callSignaling?.dispose();
     _callSignaling = null;
     E2eeService.instance.clearMemoryCaches();
+    E2eeService.instance.clearKeySyncSessions();
     EncryptedMediaService.instance.clearMemoryCaches();
     PresenceService().clear();
     CallRegistry().clear();

@@ -378,7 +378,11 @@ class _VideoMessageBubbleState extends State<VideoMessageBubble>
         final auth = Provider.of<AuthProvider>(context, listen: false);
         await context
             .read<ConversationProvider>()
-            .retryDecryptMessage(auth, messageId: msg.id);
+            .retryDecryptMessage(
+              auth,
+              messageId: msg.id,
+              requestKeySync: false,
+            );
         if (!mounted || epoch != _startEpoch) return;
         desc = widget.message?.encryptedMediaDescriptor;
       }

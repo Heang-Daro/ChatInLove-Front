@@ -34,6 +34,7 @@ class ConversationBody extends StatefulWidget {
 class _ConversationBodyState extends State<ConversationBody> {
   String? _editingMessageId;
   bool _dismissedLockedKeyBanner = false;
+  bool _requestedOwnFingerprint = false;
   final TextEditingController _editController = TextEditingController();
 
   @override
@@ -390,6 +391,14 @@ class _ConversationBodyState extends State<ConversationBody> {
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final syncing = convoProvider.e2eeKeySyncInProgress;
+    final ownFingerprint = convoProvider.ownKeySyncFingerprint;
+    if (ownFingerprint == null && !_requestedOwnFingerprint) {
+      _requestedOwnFingerprint = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        convoProvider.loadOwnKeySyncFingerprint(authProvider);
+      });
+    }
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -404,98 +413,149 @@ class _ConversationBodyState extends State<ConversationBody> {
         ),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            Icons.vpn_key_outlined,
-            size: 18,
-            color: isDark ? Colors.amber.shade300 : Colors.amber.shade800,
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(
+              Icons.vpn_key_outlined,
+              size: 18,
+              color: isDark ? Colors.amber.shade300 : Colors.amber.shade800,
+            ),
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              'Some incoming media/messages were encrypted for another device session.',
-              style: TextStyle(
-                fontSize: 12,
-                color: isDark ? Colors.amber.shade100 : Colors.amber.shade900,
-              ),
-            ),
-          ),
-          TextButton(
-            onPressed: syncing
-                ? null
-                : () async {
-                    await convoProvider.retryDecryptMessage(authProvider);
-                    if (!context.mounted) return;
-                    if (convoProvider.hasMissingServerE2eeKey) {
-                      ScaffoldMessenger.of(context)
-                        ..hideCurrentSnackBar()
-                        ..showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Still waiting for key sync. Keep your other device online or tap Use Phone for new messages.',
-                            ),
-                          ),
-                        );
-                    }
-                  },
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: syncing
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('Sync', style: TextStyle(fontSize: 12)),
-          ),
-          TextButton(
-            onPressed: syncing
-                ? null
-                : () async {
-                    final confirmed = await showDialog<bool>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Use this phone for new messages?'),
-                        content: const Text(
-                          'Contacts will encrypt all new incoming photos and messages for this phone. Older messages locked on another device stay locked until that device connects online to sync.',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Some incoming media/messages were encrypted for another device session.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark ? Colors.amber.shade100 : Colors.amber.shade900,
+                  ),
+                ),
+                if (ownFingerprint != null && ownFingerprint.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Your device code: $ownFingerprint',
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color:
+                          isDark ? Colors.amber.shade200 : Colors.amber.shade900,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    TextButton(
+                      onPressed: syncing
+                          ? null
+                          : () async {
+                              await convoProvider
+                                  .requestKeySyncFromOtherDevice(authProvider);
+                              if (!context.mounted) return;
+                              final code = convoProvider.ownKeySyncFingerprint;
+                              if (convoProvider.hasMissingServerE2eeKey) {
+                                final codeHint = (code != null && code.isNotEmpty)
+                                    ? ' Verify code $code on your other device, or tap Use Phone.'
+                                    : ' Keep your other device online or tap Use Phone for new messages.';
+                                ScaffoldMessenger.of(context)
+                                  ..hideCurrentSnackBar()
+                                  ..showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Approval required on your other device.$codeHint',
+                                      ),
+                                    ),
+                                  );
+                              }
+                            },
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
                         ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(ctx, false),
-                            child: const Text('Cancel'),
-                          ),
-                          FilledButton(
-                            onPressed: () => Navigator.pop(ctx, true),
-                            child: const Text('Use This Phone'),
-                          ),
-                        ],
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
-                    );
-                    if (confirmed != true || !context.mounted) return;
-                    final ok = await convoProvider
-                        .activateCurrentDeviceE2eeKey(authProvider);
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context)
-                      ..hideCurrentSnackBar()
-                      ..showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            ok
-                                ? 'Updated! New incoming messages will decrypt on this phone.'
-                                : 'Could not update encryption key. Check connection.',
-                          ),
+                      child: syncing
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text(
+                              'Restore keys from another device',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                    ),
+                    TextButton(
+                      onPressed: syncing
+                          ? null
+                          : () async {
+                              final confirmed = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text(
+                                    'Use this phone for new messages?',
+                                  ),
+                                  content: const Text(
+                                    'Contacts will encrypt all new incoming photos and messages for this phone. Older messages locked on another device stay locked until that device connects online to sync.',
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.pop(ctx, false),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(ctx, true),
+                                      child: const Text('Use This Phone'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (confirmed != true || !context.mounted) return;
+                              final ok = await convoProvider
+                                  .activateCurrentDeviceE2eeKey(authProvider);
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context)
+                                ..hideCurrentSnackBar()
+                                ..showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      ok
+                                          ? 'Updated! New incoming messages will decrypt on this phone.'
+                                          : 'Could not update encryption key. Check connection.',
+                                    ),
+                                  ),
+                                );
+                            },
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
                         ),
-                      );
-                  },
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text(
+                        'Use Phone',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
-            child: const Text('Use Phone', style: TextStyle(fontSize: 12)),
           ),
           InkWell(
             onTap: () => setState(() => _dismissedLockedKeyBanner = true),
