@@ -160,15 +160,17 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
       return UrlSource(resolvedUrl);
     }
 
+    final authed = auth;
+
     Future<String?> refreshToken() async {
-      final ok = await auth!.refreshAccessToken();
-      return ok ? auth.accessToken : null;
+      final ok = await authed.refreshAccessToken();
+      return ok ? authed.accessToken : null;
     }
 
     if (kIsWeb) {
       _cachedWebBytes ??= await ResumableDownloader().downloadBytes(
         fileUrl: resolvedUrl,
-        accessToken: auth.accessToken,
+        accessToken: authed.accessToken,
         onRefreshToken: refreshToken,
       );
       final bytes = _cachedWebBytes;
@@ -189,7 +191,7 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
         fileUrl: resolvedUrl,
         fileName: cacheName,
         targetFileOverride: targetFile,
-        accessToken: auth.accessToken,
+        accessToken: authed.accessToken,
         onRefreshToken: refreshToken,
       );
     }

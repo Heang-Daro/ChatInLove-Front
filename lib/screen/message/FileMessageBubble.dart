@@ -77,6 +77,7 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
       return;
     }
 
+    final authed = auth;
     setState(() => _downloading = true);
     try {
       final safeName =
@@ -89,14 +90,14 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
           : 'file_${resolved.hashCode.toUnsigned(32)}';
 
       Future<String?> refreshToken() async {
-        final ok = await auth!.refreshAccessToken();
-        return ok ? auth.accessToken : null;
+        final ok = await authed.refreshAccessToken();
+        return ok ? authed.accessToken : null;
       }
 
       if (kIsWeb) {
         final bytes = await ResumableDownloader().downloadBytes(
           fileUrl: resolved,
-          accessToken: auth.accessToken,
+          accessToken: authed.accessToken,
           onRefreshToken: refreshToken,
         );
         if (!mounted) return;
@@ -139,7 +140,7 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
         fileUrl: resolved,
         fileName: label,
         targetFileOverride: targetFile,
-        accessToken: auth.accessToken,
+        accessToken: authed.accessToken,
         onRefreshToken: refreshToken,
       );
       if (!mounted) return;
