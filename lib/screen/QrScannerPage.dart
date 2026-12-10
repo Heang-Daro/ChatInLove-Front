@@ -1,13 +1,14 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:provider/provider.dart';
 
 import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/util/QrProfileLinkHelper.dart';
 
-/// Fullscreen QR Code Camera Scanner Page.
-/// Scans profile QR codes and returns the parsed username string.
+/// Fullscreen QR Code Camera Scanner & Image Gallery QR Analyzer Page.
+/// Scans profile QR codes via live camera feed or uploaded image from gallery.
 class QrScannerPage extends StatefulWidget {
   const QrScannerPage({super.key});
 
@@ -23,6 +24,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
 
   bool _isTorchOn = false;
   bool _hasScanned = false;
+  bool _analyzingImage = false;
 
   @override
   void dispose() {
@@ -44,6 +46,59 @@ class _QrScannerPageState extends State<QrScannerPage> {
         Navigator.pop(context, username);
         break;
       }
+    }
+  }
+
+  Future<void> _pickAndAnalyzeImage() async {
+    if (_analyzingImage || _hasScanned) return;
+    setState(() => _analyzingImage = true);
+
+    try {
+      final ImagePicker picker = ImagePicker();
+      final XFile? file = await picker.pickImage(source: ImageSource.gallery);
+
+      if (file == null) {
+        setState(() => _analyzingImage = false);
+        return;
+      }
+
+      final BarcodeCapture? capture =
+          await _scannerController.analyzeImage(file.path);
+
+      if (!mounted) return;
+
+      if (capture != null && capture.barcodes.isNotEmpty) {
+        for (final barcode in capture.barcodes) {
+          final rawValue = barcode.rawValue;
+          if (rawValue == null || rawValue.isEmpty) continue;
+
+          final username = QrProfileLinkHelper.extractUsername(rawValue);
+          if (username != null && username.isNotEmpty) {
+            setState(() => _hasScanned = true);
+            Navigator.pop(context, username);
+            return;
+          }
+        }
+      }
+
+      // No valid QR code found in selected gallery image
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'No valid profile QR code found in the selected image.',
+            style: TextStyle(fontWeight: FontWeight.w500, height: 1.35),
+          ),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+    } catch (e) {
+      debugPrint('QrScannerPage: Error analyzing gallery image: $e');
+    } finally {
+      if (mounted) setState(() => _analyzingImage = false);
     }
   }
 
@@ -160,37 +215,72 @@ class _QrScannerPageState extends State<QrScannerPage> {
                     ),
                   ),
 
-                  // Torch Toggle
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(20),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                      child: Container(
-                        color: Colors.black.withValues(alpha: 0.4),
-                        child: IconButton(
-                          icon: Icon(
-                            _isTorchOn
-                                ? Icons.flash_on_rounded
-                                : Icons.flash_off_rounded,
-                            color: _isTorchOn
-                                ? Colors.amberAccent
-                                : Colors.white,
-                            size: 22,
+                  // Right Action Controls: Gallery Upload + Torch Toggle
+                  Row(
+                    children: [
+                      // Upload Image from Gallery
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(20),
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                          child: Container(
+                            color: Colors.black.withValues(alpha: 0.4),
+                            child: IconButton(
+                              tooltip: 'Upload QR Image',
+                              icon: _analyzingImage
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.photo_library_rounded,
+                                      color: Colors.white,
+                                      size: 20,
+                                    ),
+                              onPressed: _pickAndAnalyzeImage,
+                            ),
                           ),
-                          onPressed: () async {
-                            await _scannerController.toggleTorch();
-                            setState(() => _isTorchOn = !_isTorchOn);
-                          },
                         ),
                       ),
-                    ),
+                      const SizedBox(width: 8),
+
+                      // Torch Toggle
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(20),
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                          child: Container(
+                            color: Colors.black.withValues(alpha: 0.4),
+                            child: IconButton(
+                              icon: Icon(
+                                _isTorchOn
+                                    ? Icons.flash_on_rounded
+                                    : Icons.flash_off_rounded,
+                                color: _isTorchOn
+                                    ? Colors.amberAccent
+                                    : Colors.white,
+                                size: 20,
+                              ),
+                              onPressed: () async {
+                                await _scannerController.toggleTorch();
+                                setState(() => _isTorchOn = !_isTorchOn);
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
           ),
 
-          // ── 4. Bottom Hint Card ──────────────────────────────────────────
+          // ── 4. Bottom Hint & Quick Action Card ───────────────────────────
           Positioned(
             left: 24,
             right: 24,
@@ -201,7 +291,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
                 filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                 child: Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.55),
                     borderRadius: BorderRadius.circular(24),
@@ -214,17 +304,54 @@ class _QrScannerPageState extends State<QrScannerPage> {
                       Icon(
                         Icons.qr_code_scanner_rounded,
                         color: colors.primary,
-                        size: 28,
+                        size: 26,
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 12),
                       const Expanded(
                         child: Text(
-                          'Point your camera at a ChatInLove profile QR code to search.',
+                          'Point camera at QR code or upload from gallery.',
                           style: TextStyle(
                             color: Colors.white,
-                            fontSize: 13,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w500,
                             height: 1.35,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+
+                      // Gallery Button
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: _pickAndAnalyzeImage,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.primary,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.photo_library_rounded,
+                                color: Colors.white,
+                                size: 15,
+                              ),
+                              SizedBox(width: 5),
+                              Text(
+                                'Gallery',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
