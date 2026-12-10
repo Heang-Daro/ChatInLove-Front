@@ -108,6 +108,7 @@ flutter:
     - assets/icon/app_icon.png
     - assets/background/
     - assets/sounds/ringtone.mp3
+    - assets/images/
     - assets/sounds/ringback.wav
     - assets/sounds/call_calling.wav
     - assets/sounds/call_connected.wav

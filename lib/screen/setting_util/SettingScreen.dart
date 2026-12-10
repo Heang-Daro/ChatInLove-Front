@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/provider/LanguageProvider.dart';
+import 'package:love_in_chat/service/ChatAppearanceService.dart';
 import 'package:love_in_chat/service/pwa_install_service.dart';
 import 'package:love_in_chat/theme/app_colors.dart';
 import 'package:love_in_chat/util/LanguagePicker.dart';
@@ -32,7 +33,7 @@ class SettingScreen extends StatelessWidget {
 
     return ListView(
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
       children: [
         // ── 1. PREFERENCES SECTION ──────────────────────────────────────────
         _SectionHeader(title: lang.tr('preferences').toUpperCase()),
@@ -45,6 +46,50 @@ class SettingScreen extends StatelessWidget {
               title: lang.tr('language'),
               subtitle: '${lang.currentLanguage.flag} ${lang.currentLanguage.nativeName} (${lang.currentLanguage.englishName})',
               onTap: () => showLanguagePickerSheet(context),
+            ),
+            ValueListenableBuilder<bool>(
+              valueListenable: ChatAppearanceService.isWaterDropletEnabled,
+              builder: (context, enabled, _) {
+                return SwitchListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 2,
+                  ),
+                  secondary: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.water_drop_rounded,
+                      color: AppColors.primary,
+                      size: 20,
+                    ),
+                  ),
+                  title: Text(
+                    lang.tr('water_droplets_effect'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14.5,
+                      height: 1.3,
+                    ),
+                  ),
+                  subtitle: Text(
+                    lang.tr('water_droplets_effect_subtitle'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      height: 1.35,
+                    ),
+                  ),
+                  value: enabled,
+                  activeTrackColor: AppColors.primary,
+                  onChanged: (val) =>
+                      ChatAppearanceService.toggleWaterDroplet(val),
+                );
+              },
             ),
             if (kIsWeb && !PwaInstallService.isStandalone)
               _SettingsTile(

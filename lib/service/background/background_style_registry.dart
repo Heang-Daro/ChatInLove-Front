@@ -11,6 +11,7 @@ import 'sakura_lake_background_style.dart';
 import 'sakura_tree_background_style.dart';
 import 'sakura_valley_background_style.dart';
 import 'starry_night_background_style.dart';
+import 'water_droplets_background_style.dart';
 
 /// Central Registry of all available background strategies.
 class BackgroundStyleRegistry {
@@ -27,6 +28,7 @@ class BackgroundStyleRegistry {
     StarryNightBackgroundStyle(),
     BubbleFloatBackgroundStyle(),
     AuroraWavesBackgroundStyle(),
+    WaterDropletsBackgroundStyle(),
     MinimalBackgroundStyle(),
     CustomColorBackgroundStyle(),
   ];

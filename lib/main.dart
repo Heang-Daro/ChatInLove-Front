@@ -23,6 +23,7 @@ import 'package:love_in_chat/service/DeepLinkService.dart';
 import 'package:love_in_chat/service/NotificationService.dart';
 import 'package:love_in_chat/theme/app_theme.dart';
 import 'package:love_in_chat/widget/pwa_onboarding_overlay.dart';
+import 'package:love_in_chat/widget/water_droplet_overlay.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -145,7 +146,21 @@ class _MyAppState extends State<MyApp> {
       debugShowCheckedModeBanner: false,
       builder: (context, child) {
         if (child == null) return const SizedBox.shrink();
-        return RootPipCallHost(child: child);
+        return ValueListenableBuilder<bool>(
+          valueListenable: ChatAppearanceService.isWaterDropletEnabled,
+          builder: (context, dropletsEnabled, _) {
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                RootPipCallHost(child: child),
+                if (dropletsEnabled)
+                  const Positioned.fill(
+                    child: WaterDropletOverlay(),
+                  ),
+              ],
+            );
+          },
+        );
       },
       themeMode: _themeMode,
       theme: AppTheme.lightTheme,

@@ -130,6 +130,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _selectedIndex = 0;
+  double _pageOffset = 0.0;
   bool _notificationsEnabled = true;
   bool _pwaBannerDismissed = false;
   bool _showingKeySyncDialog = false;
@@ -163,6 +164,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+
+    _pageController.addListener(() {
+      if (_pageController.hasClients &&
+          _pageController.position.hasContentDimensions) {
+        final double? page = _pageController.page;
+        if (page != null && mounted) {
+          final double clamped = page.clamp(0.0, 3.0);
+          final int rounded = clamped.round();
+          if (_pageOffset != clamped || _selectedIndex != rounded) {
+            setState(() {
+              _pageOffset = clamped;
+              _selectedIndex = rounded;
+            });
+          }
+        }
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final authProvider = context.read<AuthProvider>();
       final conversationProvider = context.read<ConversationProvider>();
@@ -954,6 +972,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     isDarkAppBar ? Colors.white : Colors.black87;
 
                 return Scaffold(
+                  extendBody: true,
                   appBar: AppBar(
                     backgroundColor: activeAppBarColor,
                     foregroundColor: appBarFg,
@@ -1136,14 +1155,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   bottomNavigationBar: GlassmorphicBottomNavBar(
                     selectedIndex: _selectedIndex,
+                    pageOffset: _pageOffset,
                     onDestinationSelected: (index) {
                       if (_selectedIndex != index) {
-                        setState(() => _selectedIndex = index);
-                        _pageController.animateToPage(
-                          index,
-                          duration: const Duration(milliseconds: 300),
-                          curve: Curves.easeOutCubic,
+                        setState(() {
+                          _selectedIndex = index;
+                          _pageOffset = index.toDouble();
+                        });
+                        if (_pageController.hasClients) {
+                          _pageController.animateToPage(
+                            index,
+                            duration: const Duration(milliseconds: 280),
+                            curve: Curves.easeOutCubic,
+                          );
+                        }
+                      }
+                    },
+                    onScrubFraction: (fraction, viewportWidth) {
+                      if (_pageController.hasClients && viewportWidth > 0) {
+                        final double maxScroll =
+                            _pageController.position.maxScrollExtent;
+                        final double targetScroll =
+                            (fraction / 3.0) * maxScroll;
+                        _pageController.jumpTo(
+                          targetScroll.clamp(0.0, maxScroll),
                         );
+                        final int rounded = fraction.round().clamp(0, 3);
+                        setState(() {
+                          _selectedIndex = rounded;
+                          _pageOffset = fraction;
+                        });
                       }
                     },
                     activeBottomBarColor: activeBottomBarColor,

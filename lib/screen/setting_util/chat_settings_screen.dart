@@ -78,7 +78,62 @@ class ChatSettingsScreen extends StatelessWidget {
           ),
           const SizedBox(height: 24),
 
-          // ── 3. Chrome Color Customizer (AppBar, BottomBar & Icons) ────────
+          // ── 3. Dedicated 3D Liquid Glass Water Droplets Feature Switch ─────
+          Divider(color: colors.outlineVariant.withValues(alpha: 0.3)),
+          const SizedBox(height: 20),
+          ValueListenableBuilder<bool>(
+            valueListenable: ChatAppearanceService.isWaterDropletEnabled,
+            builder: (context, enabled, _) {
+              return Container(
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: colors.outlineVariant.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: SwitchListTile(
+                  secondary: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.water_drop_rounded,
+                      color: colors.primary,
+                      size: 22,
+                    ),
+                  ),
+                  title: Text(
+                    lang.tr('water_droplets_effect'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                      height: 1.3,
+                    ),
+                  ),
+                  subtitle: Text(
+                    lang.tr('water_droplets_effect_subtitle'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.onSurfaceVariant,
+                      height: 1.35,
+                    ),
+                  ),
+                  value: enabled,
+                  activeTrackColor: colors.primary,
+                  onChanged: (val) =>
+                      ChatAppearanceService.toggleWaterDroplet(val),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
+          // ── 4. Chrome Color Customizer (AppBar, BottomBar & Icons) ────────
           Divider(color: colors.outlineVariant.withValues(alpha: 0.3)),
           const SizedBox(height: 20),
           Text(
@@ -97,7 +152,7 @@ class ChatSettingsScreen extends StatelessWidget {
           _ChromeColorCustomizer(lang: lang),
           const SizedBox(height: 24),
 
-          // ── 4. Conversation Wallpaper Colors ──────────────────────────────
+          // ── 5. Conversation Wallpaper Colors ──────────────────────────────
           ValueListenableBuilder<String>(
             valueListenable: ChatAppearanceService.homeBackgroundStyle,
             builder: (context, currentStyleId, _) {

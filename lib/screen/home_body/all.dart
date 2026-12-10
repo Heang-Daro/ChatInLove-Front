@@ -249,7 +249,7 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
                         customColor: customColor,
                       ),
                     ),
-                    mainContent,
+                    Positioned.fill(child: mainContent),
                   ],
                 );
               },

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Shared, persisted appearance choices for conversations, chrome colors, and background styles.
+/// Shared, persisted appearance choices for conversations, chrome colors, background styles, and 3D glass water droplet overlay.
 class ChatAppearanceService {
   ChatAppearanceService._();
 
@@ -10,6 +10,7 @@ class ChatAppearanceService {
   static const _appBarColorKey = 'chrome_app_bar_color';
   static const _bottomBarColorKey = 'chrome_bottom_bar_color';
   static const _iconColorKey = 'chrome_icon_color';
+  static const _waterDropletOverlayKey = 'water_droplet_overlay_enabled';
 
   static const Color defaultPink = Color(0xFFFF4D8D);
   static const Color defaultBackground = Color(0xFFFFF7FA);
@@ -22,6 +23,10 @@ class ChatAppearanceService {
   /// 'bubble_float', 'aurora_waves', 'minimal', 'custom_color'
   static final ValueNotifier<String> homeBackgroundStyle =
       ValueNotifier<String>('animated_hearts');
+
+  // 3D Glass Water Droplets Overlay Notifier
+  static final ValueNotifier<bool> isWaterDropletEnabled =
+      ValueNotifier<bool>(false);
 
   // Chrome Color Customization Notifiers
   static final ValueNotifier<Color> appBarColor =
@@ -56,6 +61,10 @@ class ChatAppearanceService {
       final savedStyle = preferences.getString(_stylePreferenceKey);
       if (savedStyle != null && savedStyle.isNotEmpty) {
         homeBackgroundStyle.value = savedStyle;
+      }
+      final savedDroplets = preferences.getBool(_waterDropletOverlayKey);
+      if (savedDroplets != null) {
+        isWaterDropletEnabled.value = savedDroplets;
       }
       final savedAppBarColor = preferences.getInt(_appBarColorKey);
       if (savedAppBarColor != null) {
@@ -96,6 +105,18 @@ class ChatAppearanceService {
     }
   }
 
+  static Future<void> toggleWaterDroplet(bool value) async {
+    isWaterDropletEnabled.value = value;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setBool(_waterDropletOverlayKey, value);
+    } catch (error) {
+      debugPrint(
+        'ChatAppearanceService: could not save waterDropletOverlay: $error',
+      );
+    }
+  }
+
   static Future<void> setAppBarColor(Color color) async {
     appBarColor.value = color;
     try {
@@ -132,11 +153,13 @@ class ChatAppearanceService {
     appBarColor.value = defaultPink;
     bottomBarColor.value = defaultPink;
     iconColor.value = defaultPink;
+    isWaterDropletEnabled.value = false;
     try {
       final preferences = await SharedPreferences.getInstance();
       await preferences.remove(_appBarColorKey);
       await preferences.remove(_bottomBarColorKey);
       await preferences.remove(_iconColorKey);
+      await preferences.remove(_waterDropletOverlayKey);
     } catch (error) {
       debugPrint('ChatAppearanceService: could not reset chrome colors: $error');
     }

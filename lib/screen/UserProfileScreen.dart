@@ -520,7 +520,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                           email: email,
                           onBlock: () => _toast('User blocked', error: true),
                         ),
-                      const SizedBox(height: 32),
+                      const SizedBox(height: 100),
                     ],
                   ),
                 ),

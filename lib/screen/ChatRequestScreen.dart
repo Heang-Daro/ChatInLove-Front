@@ -306,7 +306,7 @@ class _ChatRequestScreenState extends State<ChatRequestScreen> {
                         customColor: customColor,
                       ),
                     ),
-                    mainContent,
+                    Positioned.fill(child: mainContent),
                   ],
                 );
               },
