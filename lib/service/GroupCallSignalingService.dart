@@ -728,6 +728,9 @@ class GroupCallSignalingService {
 
     pc.onTrack = (event) async {
       if (_disposed) return;
+      if (event.track.kind == 'audio') {
+        event.track.enabled = true;
+      }
       MediaStream stream;
       if (event.streams.isNotEmpty) {
         stream = event.streams.first;
@@ -735,6 +738,9 @@ class GroupCallSignalingService {
         p.remoteStream ??= await createLocalMediaStream('remote_${p.userId}');
         p.remoteStream!.addTrack(event.track);
         stream = p.remoteStream!;
+      }
+      for (final t in stream.getAudioTracks()) {
+        t.enabled = true;
       }
       p.remoteStream = stream;
 
@@ -788,7 +794,7 @@ class GroupCallSignalingService {
 
   // ── Helpers ────────────────────────────────────────────────────────────────
   Future<MediaStream> _getUserMedia() async {
-    return navigator.mediaDevices.getUserMedia({
+    final stream = await navigator.mediaDevices.getUserMedia({
       'audio': {
         'echoCancellation': true,
         'noiseSuppression': true,
@@ -796,6 +802,10 @@ class GroupCallSignalingService {
       },
       'video': video ? _videoConstraints : false,
     });
+    for (final t in stream.getAudioTracks()) {
+      t.enabled = true;
+    }
+    return stream;
   }
 
   String _usernameOf(String userId) =>

@@ -4,6 +4,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/data/repositories/chat_repository.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
@@ -850,7 +851,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 subtitle:
                 const Text('Show alerts when someone sends a message'),
                 value: _notificationsEnabled,
-                activeColor: Colors.pinkAccent,
+                activeTrackColor: Colors.pinkAccent,
                 onChanged: (value) {
                   setDialogState(() => _notificationsEnabled = value);
                   setState(() => _notificationsEnabled = value);
@@ -879,6 +880,72 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildAppBarIcon(BuildContext context) {
+    if (_selectedIndex == 2) {
+      final user = context.watch<AuthProvider>().currentUser;
+      final avatarUrl = user?.profileImageUrl?.trim();
+      final hasUrl = avatarUrl != null && avatarUrl.isNotEmpty;
+      final name = user?.displayName ?? user?.username ?? '';
+      final initial = name.isNotEmpty ? name[0].toUpperCase() : '?';
+
+      return Container(
+        width: 28,
+        height: 28,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: Colors.white, width: 1.5),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.15),
+              blurRadius: 4,
+            ),
+          ],
+        ),
+        child: CircleAvatar(
+          radius: 13,
+          backgroundColor: Colors.white.withValues(alpha: 0.25),
+          child: hasUrl
+              ? ClipOval(
+                  child: Image.network(
+                    resolveFileUrl(avatarUrl),
+                    width: 26,
+                    height: 26,
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stackTrace) => Text(
+                      initial,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                )
+              : Text(
+                  initial,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+        ),
+      );
+    } else if (_selectedIndex == 3) {
+      return const Icon(
+        Icons.settings_rounded,
+        color: Colors.white,
+        size: 26,
+      );
+    } else {
+      return const Icon(
+        Icons.favorite_rounded,
+        color: Colors.white,
+        size: 26,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -888,22 +955,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         shape: AppBarStyle.bottomBorder,
         title: Row(
           children: [
-            Icon(
-              _selectedIndex == 2
-                  ? Icons.person
-                  : _selectedIndex == 3
-                  ? Icons.settings
-                  : Icons.favorite,
-              color: Colors.white,
-              size: 26,
-            ),
+            _buildAppBarIcon(context),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
                 _selectedIndex == 2
-                    ? 'My Profile'
+                    ? context.watch<LanguageProvider>().tr('my_profile')
                     : _selectedIndex == 3
-                    ? 'Settings'
+                    ? context.watch<LanguageProvider>().tr('nav_settings')
                     : 'In Love',
                 style: AppBarStyle.titleStyle,
               ),
@@ -913,7 +972,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 tooltip: 'Search people',
                 onPressed: () => showSearch(
                   context: context,
-                  delegate: ChatSearchDelegate(),
+                  delegate: ChatSearchDelegate(
+                    lang: context.read<LanguageProvider>(),
+                  ),
                 ),
                 icon: const Icon(Icons.search_rounded, color: Colors.white),
               ),

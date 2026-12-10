@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
+
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
+import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/util/DateTimeHelper.dart';
+import '../UserProfileScreen.dart';
 import 'ImageMessageBubble.dart';
 import 'VideoMessageBubble.dart';
 
@@ -21,6 +25,8 @@ class MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final timeString = DateTimeHelper.formatTime(message.createdAt);
+    final url = senderAvatarUrl?.trim();
+    final hasUrl = url != null && url.isNotEmpty;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 10),
@@ -32,18 +38,53 @@ class MessageBubble extends StatelessWidget {
         children: [
           // Facebook Messenger style: Show sender avatar for incoming messages
           if (!isMe) ...[
-            CircleAvatar(
-              radius: 14,
-              backgroundColor: Colors.pink.shade100,
-              child: Text(
-                message.senderUsername.isNotEmpty
-                    ? message.senderUsername[0].toUpperCase()
-                    : "?",
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.pinkAccent,
-                ),
+            GestureDetector(
+              onTap: () {
+                final user = UserResponse(
+                  id: message.senderId,
+                  username: message.senderUsername,
+                  email: '',
+                  profileImageUrl: senderAvatarUrl,
+                );
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => UserProfileScreen.visitor(user: user),
+                  ),
+                );
+              },
+              child: CircleAvatar(
+                radius: 14,
+                backgroundColor: Colors.pink.shade100,
+                child: hasUrl
+                    ? ClipOval(
+                        child: Image.network(
+                          resolveFileUrl(url),
+                          width: 28,
+                          height: 28,
+                          fit: BoxFit.cover,
+                          errorBuilder: (context, error, stackTrace) => Text(
+                            message.senderUsername.isNotEmpty
+                                ? message.senderUsername[0].toUpperCase()
+                                : "?",
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.pinkAccent,
+                            ),
+                          ),
+                        ),
+                      )
+                    : Text(
+                        message.senderUsername.isNotEmpty
+                            ? message.senderUsername[0].toUpperCase()
+                            : "?",
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.pinkAccent,
+                        ),
+                      ),
               ),
             ),
             const SizedBox(width: 8),

@@ -20,6 +20,34 @@ class CallRingtoneService {
   static final _cuePlayer = AudioPlayer();
   static bool _playingLoop = false;
   static int _loopEpoch = 0;
+  static bool _audioContextConfigured = false;
+
+  static Future<void> _ensureAudioContexts() async {
+    if (_audioContextConfigured || kIsWeb) return;
+    _audioContextConfigured = true;
+    final voipContext = AudioContext(
+      android: const AudioContextAndroid(
+        isSpeakerphoneOn: false,
+        stayAwake: false,
+        contentType: AndroidContentType.sonification,
+        usageType: AndroidUsageType.voiceCommunicationSignalling,
+        audioFocus: AndroidAudioFocus.none,
+      ),
+      iOS: AudioContextIOS(
+        category: AVAudioSessionCategory.playAndRecord,
+        options: const {
+          AVAudioSessionOptions.mixWithOthers,
+          AVAudioSessionOptions.allowBluetooth,
+        },
+      ),
+    );
+    try {
+      await _loopPlayer.setAudioContext(voipContext);
+    } catch (_) {}
+    try {
+      await _cuePlayer.setAudioContext(voipContext);
+    } catch (_) {}
+  }
 
   // ── Caller ringback (looping while waiting for answer) ────────────────────
 
@@ -81,6 +109,7 @@ class CallRingtoneService {
     _playingLoop = false;
     if (!wasPlaying) return;
     try {
+      await _ensureAudioContexts();
       await _loopPlayer.stop();
     } catch (_) {}
   }
@@ -105,6 +134,7 @@ class CallRingtoneService {
       }
     }
     try {
+      await _ensureAudioContexts();
       await _loopPlayer.stop();
       if (epoch != _loopEpoch) return;
       await _loopPlayer.setReleaseMode(ReleaseMode.loop);
@@ -123,6 +153,7 @@ class CallRingtoneService {
 
   static Future<void> _playCue(String assetPath) async {
     try {
+      await _ensureAudioContexts();
       await _cuePlayer.stop();
       await _cuePlayer.setReleaseMode(ReleaseMode.stop);
       await _cuePlayer.play(AssetSource(assetPath));

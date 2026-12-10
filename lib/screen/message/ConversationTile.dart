@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
@@ -7,18 +8,19 @@ import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/provider/LanguageProvider.dart';
+import 'package:love_in_chat/theme/app_colors.dart';
 import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
-import 'GroupCallMessageCard.dart';
 import '../../util/AnimatedComponents.dart';
 import '../../util/BotBadge.dart';
 import '../../util/DateTimeHelper.dart';
 import '../ConversationPage.dart';
+import 'GroupCallMessageCard.dart';
 import 'message_shortcuts.dart';
 
 class ConversationTile extends StatelessWidget {
   final ConversationResponse chat;
-  final String currentUserId; // required: used to find the OTHER member
+  final String currentUserId;
 
   const ConversationTile({
     super.key,
@@ -35,13 +37,11 @@ class ConversationTile extends StatelessWidget {
       final isVideo = callType == 'VIDEO';
       bool isActive = false;
       try {
-        isActive = context
-            .select<ConversationProvider, bool>(
-              (p) =>
-                  p.activeGroupCalls.containsKey(sessionId) ||
-                  p.activeGroupCalls.values
-                      .any((c) => c.conversationId == chat.id),
-            );
+        isActive = context.select<ConversationProvider, bool>(
+          (p) =>
+              p.activeGroupCalls.containsKey(sessionId) ||
+              p.activeGroupCalls.values.any((c) => c.conversationId == chat.id),
+        );
       } catch (_) {}
       final base = isVideo ? 'Group video call' : 'Group voice call';
       return isActive ? '$base · Ongoing' : base;
@@ -90,17 +90,33 @@ class ConversationTile extends StatelessWidget {
           (rawGroupAvatar != null && rawGroupAvatar.isNotEmpty)
               ? resolveFileUrl(rawGroupAvatar)
               : null;
-      final groupAvatar = resolvedGroupAvatar != null
-          ? CircleAvatar(
-              backgroundColor: Colors.pinkAccent.withValues(alpha: 0.15),
-              backgroundImage: NetworkImage(resolvedGroupAvatar),
-              onBackgroundImageError: (_, _) {},
-            )
-          : const CircleAvatar(
-              backgroundColor: Colors.pinkAccent,
-              child: Icon(Icons.group, color: Colors.white),
-            );
+
+      final groupAvatar = CircleAvatar(
+        radius: 24,
+        backgroundColor: const Color(0xFFF3E8FF),
+        child: resolvedGroupAvatar != null
+            ? ClipOval(
+                child: Image.network(
+                  resolvedGroupAvatar,
+                  width: 48,
+                  height: 48,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) => const Icon(
+                    Icons.groups_rounded,
+                    color: AppColors.primary,
+                    size: 26,
+                  ),
+                ),
+              )
+            : const Icon(
+                Icons.groups_rounded,
+                color: AppColors.primary,
+                size: 26,
+              ),
+      );
+
       if (activeGroupCall == null) return groupAvatar;
+
       return Stack(
         clipBehavior: Clip.none,
         children: [
@@ -115,7 +131,7 @@ class ConversationTile extends StatelessWidget {
                 color: const Color(0xFF16A34A),
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: Theme.of(context).scaffoldBackgroundColor,
+                  color: Theme.of(context).cardColor,
                   width: 2,
                 ),
               ),
@@ -137,31 +153,44 @@ class ConversationTile extends StatelessWidget {
           (m) => m.userId.trim() != currentUserId.trim() && m.leftAt == null,
         )
         .firstOrNull;
-    final avatarUrl = other?.profileImageUrl;
+    final avatarUrl = other?.profileImageUrl?.trim();
+    final hasUrl = avatarUrl != null && avatarUrl.isNotEmpty;
     final initials = (other?.username.isNotEmpty == true)
         ? other!.username[0].toUpperCase()
         : '?';
 
-    final avatarWidget = (avatarUrl != null && avatarUrl.isNotEmpty)
-        ? CircleAvatar(
-            backgroundColor: Colors.pinkAccent.withValues(alpha: 0.15),
-            backgroundImage: NetworkImage(avatarUrl),
-            onBackgroundImageError: (_, __) {},
-          )
-        : CircleAvatar(
-            backgroundColor: Colors.pinkAccent,
-            child: Text(
+    final avatarWidget = CircleAvatar(
+      radius: 24,
+      backgroundColor: AppColors.primary.withValues(alpha: 0.14),
+      child: hasUrl
+          ? ClipOval(
+              child: Image.network(
+                resolveFileUrl(avatarUrl),
+                width: 48,
+                height: 48,
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stackTrace) => Text(
+                  initials,
+                  style: const TextStyle(
+                    color: AppColors.primary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
+                  ),
+                ),
+              ),
+            )
+          : Text(
               initials,
               style: const TextStyle(
-                color: Colors.white,
+                color: AppColors.primary,
                 fontWeight: FontWeight.bold,
+                fontSize: 18,
               ),
             ),
-          );
+    );
 
-    final isOnline = other != null
-        ? PresenceService().isOnline(other.userId)
-        : false;
+    final isOnline =
+        other != null ? PresenceService().isOnline(other.userId) : false;
 
     if (!isOnline) {
       return avatarWidget;
@@ -172,16 +201,16 @@ class ConversationTile extends StatelessWidget {
       children: [
         avatarWidget,
         Positioned(
-          right: 0,
-          bottom: 0,
+          right: 1,
+          bottom: 1,
           child: Container(
             width: 12,
             height: 12,
             decoration: BoxDecoration(
-              color: Colors.greenAccent.shade400,
+              color: Colors.greenAccent.shade700,
               shape: BoxShape.circle,
               border: Border.all(
-                color: Theme.of(context).scaffoldBackgroundColor,
+                color: Theme.of(context).cardColor,
                 width: 2,
               ),
             ),
@@ -194,21 +223,20 @@ class ConversationTile extends StatelessWidget {
   IconData? _getMessageIcon(MessageType type) {
     switch (type) {
       case MessageType.IMAGE:
-        return Icons.image;
+        return Icons.image_rounded;
       case MessageType.VIDEO:
-        return Icons.videocam;
+        return Icons.videocam_rounded;
       case MessageType.VOICE:
-        return Icons.mic;
+        return Icons.mic_rounded;
       case MessageType.FILE:
-        return Icons.insert_drive_file;
+        return Icons.insert_drive_file_rounded;
       case MessageType.CALL:
         return null;
       case MessageType.LIVE_LOCATION:
         return Icons.share_location_rounded;
       case MessageType.SYSTEM:
-        return Icons.info_outline;
+        return Icons.info_outline_rounded;
       case MessageType.TEXT:
-      default:
         return null;
     }
   }
@@ -216,11 +244,11 @@ class ConversationTile extends StatelessWidget {
   String _getMessageLabel(BuildContext context, MessageResponse lastMsg) {
     switch (lastMsg.type) {
       case MessageType.IMAGE:
-        return "Image";
+        return "Photo";
       case MessageType.VIDEO:
         return "Video";
       case MessageType.VOICE:
-        return "Voice Note";
+        return "Voice message";
       case MessageType.FILE:
         return "Document";
       case MessageType.CALL:
@@ -252,14 +280,16 @@ class ConversationTile extends StatelessWidget {
     bool isMyMessage,
     bool hasUnreadMessage,
   ) {
+    final colors = Theme.of(context).colorScheme;
     final Color textColor = hasUnreadMessage
-        ? Colors.pinkAccent
-        : Theme.of(context).colorScheme.onSurfaceVariant;
+        ? colors.onSurface
+        : colors.onSurfaceVariant;
 
     final TextStyle textStyle = TextStyle(
-      fontSize: 13,
-      fontWeight: hasUnreadMessage ? FontWeight.bold : FontWeight.normal,
+      fontSize: 13.5,
+      fontWeight: hasUnreadMessage ? FontWeight.w600 : FontWeight.normal,
       color: textColor,
+      height: 1.35,
     );
 
     if (lastMsg == null) {
@@ -287,8 +317,6 @@ class ConversationTile extends StatelessWidget {
                 : textColor.withValues(alpha: 0.72),
           ),
           const SizedBox(width: 4),
-        ],
-        if (isMyMessage) ...[
           Text(
             context.watch<LanguageProvider>().tr('you_prefix'),
             style: textStyle,
@@ -313,6 +341,8 @@ class ConversationTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isGroup = chat.type == ConversationType.GROUP;
+    final colors = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     String chatName = chat.name ?? "";
 
@@ -359,106 +389,121 @@ class ConversationTile extends StatelessWidget {
       } catch (_) {}
     }
 
+    final Color cardBg = hasUnreadMessage
+        ? (isDark
+            ? colors.surfaceContainerHighest.withValues(alpha: 0.55)
+            : const Color(0xFFFDF0F4))
+        : Colors.transparent;
+
+    final Border? cardBorder = hasUnreadMessage
+        ? Border.all(
+            color: Colors.pinkAccent.withValues(alpha: isDark ? 0.25 : 0.15),
+            width: 1,
+          )
+        : null;
+
     return ListenableBuilder(
       listenable: PresenceService(),
       builder: (context, child) {
-        return Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: () {
-              Navigator.push(
-                context,
-                AnimatedPageRoute(
-                  page: ConversationPage(
-                    conversationId: chat.id,
-                    chatName: chatName,
-                    avatar: avatarIcon,
-                    isGroup: isGroup,
+        return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(20),
+            border: cardBorder,
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(20),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  AnimatedPageRoute(
+                    page: ConversationPage(
+                      conversationId: chat.id,
+                      chatName: chatName,
+                      avatar: avatarIcon,
+                      isGroup: isGroup,
+                    ),
                   ),
-                ),
-              );
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Row(
-                children: [
-                  _buildAvatar(
-                    context,
-                    isGroup,
-                    currentUserId,
-                    activeGroupCall: activeGroupCall,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      chatName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: hasUnreadMessage
-                                            ? FontWeight.w900
-                                            : FontWeight.bold,
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.onSurface,
+                );
+              },
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                child: Row(
+                  children: [
+                    _buildAvatar(
+                      context,
+                      isGroup,
+                      currentUserId,
+                      activeGroupCall: activeGroupCall,
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        chatName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 15.5,
+                                          fontWeight: hasUnreadMessage
+                                              ? FontWeight.w800
+                                              : FontWeight.w700,
+                                          color: colors.onSurface,
+                                          height: 1.3,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  if (!isGroup &&
-                                      chat.members.any((m) => m.isBot))
-                                    const BotBadge(),
-                                ],
+                                    if (!isGroup &&
+                                        chat.members.any((m) => m.isBot))
+                                      const BotBadge(),
+                                  ],
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              DateTimeHelper.formatConversationPreview(
-                                chat.lastMessageAt,
-                              ),
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: hasUnreadMessage
-                                    ? Colors.pinkAccent
-                                    : Theme.of(
-                                        context,
-                                      ).colorScheme.onSurfaceVariant,
-                                fontWeight: hasUnreadMessage
-                                    ? FontWeight.bold
-                                    : FontWeight.normal,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _buildSubtitleContent(
-                                context,
-                                lastMsg,
-                                isMyMessage,
-                                hasUnreadMessage,
-                              ),
-                            ),
-                            if (activeGroupCall != null) ...[
                               const SizedBox(width: 8),
-                              Material(
-                                color: const Color(0xFF16A34A),
-                                borderRadius: BorderRadius.circular(14),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(14),
+                              Text(
+                                DateTimeHelper.formatConversationPreview(
+                                  chat.lastMessageAt,
+                                ),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: hasUnreadMessage
+                                      ? Colors.pinkAccent
+                                      : colors.onSurfaceVariant,
+                                  fontWeight: hasUnreadMessage
+                                      ? FontWeight.bold
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _buildSubtitleContent(
+                                  context,
+                                  lastMsg,
+                                  isMyMessage,
+                                  hasUnreadMessage,
+                                ),
+                              ),
+                              if (activeGroupCall != null) ...[
+                                const SizedBox(width: 8),
+                                GestureDetector(
                                   onTap: () {
                                     final callerMember = chat.members
                                         .where((m) =>
@@ -480,53 +525,60 @@ class ConversationTile extends StatelessWidget {
                                           activeGroupCall.callSessionId,
                                     );
                                   },
-                                  child: Padding(
+                                  child: Container(
                                     padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 3,
+                                      horizontal: 10,
+                                      vertical: 4,
                                     ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          activeGroupCall.isVideo
-                                              ? Icons.videocam_rounded
-                                              : Icons.call_rounded,
-                                          color: Colors.white,
-                                          size: 12,
-                                        ),
-                                        const SizedBox(width: 4),
-                                        const Text(
-                                          'Join',
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ],
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFE6F4EA),
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: const Text(
+                                      'Join',
+                                      style: TextStyle(
+                                        color: Color(0xFF1E8E3E),
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ],
-                            if (hasUnreadMessage) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                width: 9,
-                                height: 9,
-                                decoration: const BoxDecoration(
-                                  color: Colors.pinkAccent,
-                                  shape: BoxShape.circle,
+                              ],
+                              if (hasUnreadMessage) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 20,
+                                    minHeight: 20,
+                                  ),
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFFB0124A),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Center(
+                                    child: Text(
+                                      '1',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                              ),
+                              ],
                             ],
-                          ],
-                        ),
-                      ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

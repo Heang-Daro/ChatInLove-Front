@@ -994,8 +994,15 @@ class CallSignalingService {
     };
 
     _pc!.onTrack = (event) {
+      if (event.track.kind == 'audio') {
+        event.track.enabled = true;
+      }
       if (event.streams.isNotEmpty) {
-        _emitRemoteStream(event.streams.first);
+        final stream = event.streams.first;
+        for (final t in stream.getAudioTracks()) {
+          t.enabled = true;
+        }
+        _emitRemoteStream(stream);
       } else if (event.track.kind == 'audio' || event.track.kind == 'video') {
         createLocalMediaStream('remote_${event.track.id}').then((ms) {
           ms.addTrack(event.track);
@@ -1188,9 +1195,11 @@ class CallSignalingService {
 
   void _handleAnswer(Map<String, dynamic> msg) async {
     await CallRingtoneService.stop();
-    await CallKitService.endAllCalls();
 
     _adoptServerSessionId(msg);
+    if (_callSessionId != null && _callSessionId!.isNotEmpty) {
+      async.unawaited(CallKitService.markCallConnected(_callSessionId!));
+    }
 
     final sdpMap = msg['sdp'] as Map<String, dynamic>?;
     if (sdpMap == null || _pc == null) return;
@@ -1250,7 +1259,7 @@ class CallSignalingService {
     };
     if (video) {
       try {
-        return await navigator.mediaDevices.getUserMedia({
+        final stream = await navigator.mediaDevices.getUserMedia({
           'audio': audioConstraints,
           'video': {
             'facingMode': 'user',
@@ -1258,6 +1267,10 @@ class CallSignalingService {
             'height': {'ideal': 720},
           },
         });
+        for (final t in stream.getAudioTracks()) {
+          t.enabled = true;
+        }
+        return stream;
       } catch (e) {
         debugPrint(
           '[WebRTC] Camera getUserMedia failed ($e); falling back to audio.',
@@ -1266,17 +1279,25 @@ class CallSignalingService {
     }
 
     try {
-      return await navigator.mediaDevices.getUserMedia({
+      final stream = await navigator.mediaDevices.getUserMedia({
         'audio': audioConstraints,
         'video': false,
       });
+      for (final t in stream.getAudioTracks()) {
+        t.enabled = true;
+      }
+      return stream;
     } catch (e) {
       if (kIsWeb) {
         // Fallback for iOS Safari WebKit constraints rejection.
-        return await navigator.mediaDevices.getUserMedia({
+        final stream = await navigator.mediaDevices.getUserMedia({
           'audio': true,
           'video': false,
         });
+        for (final t in stream.getAudioTracks()) {
+          t.enabled = true;
+        }
+        return stream;
       }
       rethrow;
     }

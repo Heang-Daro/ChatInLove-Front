@@ -2,42 +2,54 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationStatus.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/provider/LanguageProvider.dart';
+import 'package:love_in_chat/service/ChatAppearanceService.dart';
+import 'package:love_in_chat/service/background/background_style_registry.dart';
+import 'package:love_in_chat/theme/app_colors.dart';
 import 'package:love_in_chat/util/BotBadge.dart';
+import 'package:love_in_chat/widget/coc_cloud_search_overlay.dart';
 import 'ConversationPage.dart';
 import 'UserProfileScreen.dart';
 
-const Color _brand = Colors.pinkAccent;
 const Duration _debounce = Duration(milliseconds: 350);
 
+/// Material 3 SearchDelegate for searching users by username or display name.
 class ChatSearchDelegate extends SearchDelegate<UserResponse?> {
   final Map<String, Future<List<UserResponse>>> _searches = {};
 
-  ChatSearchDelegate() : super(searchFieldLabel: 'Search people by username');
+  ChatSearchDelegate({LanguageProvider? lang})
+      : super(
+          searchFieldLabel: lang?.tr('search_people_by_username') ??
+              'Search people by username',
+        );
 
   @override
   ThemeData appBarTheme(BuildContext context) {
     final base = Theme.of(context);
+
     return base.copyWith(
-      scaffoldBackgroundColor: base.colorScheme.surface,
+      scaffoldBackgroundColor: base.colorScheme.surfaceContainerLowest,
       appBarTheme: base.appBarTheme.copyWith(
-        backgroundColor: _brand,
+        backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
         iconTheme: const IconThemeData(color: Colors.white),
         actionsIconTheme: const IconThemeData(color: Colors.white),
-        systemOverlayStyle: SystemUiOverlayStyle.light, // readable status bar
+        systemOverlayStyle: SystemUiOverlayStyle.light,
         elevation: 0,
+        scrolledUnderElevation: 0,
       ),
       textSelectionTheme: const TextSelectionThemeData(
         cursorColor: Colors.white,
         selectionHandleColor: Colors.white,
       ),
       inputDecorationTheme: const InputDecorationTheme(
-        hintStyle: TextStyle(color: Colors.white70),
+        hintStyle: TextStyle(color: Colors.white70, fontSize: 16),
         border: InputBorder.none,
       ),
     );
@@ -45,110 +57,183 @@ class ChatSearchDelegate extends SearchDelegate<UserResponse?> {
 
   @override
   TextStyle? get searchFieldStyle => const TextStyle(
-    color: Colors.white,
-    fontSize: 18,
-    fontWeight: FontWeight.w500,
-  );
+        color: Colors.white,
+        fontSize: 16,
+        fontWeight: FontWeight.w500,
+      );
 
   @override
-  List<Widget> buildActions(BuildContext context) => [
-    if (query.isNotEmpty)
-      IconButton(
-        tooltip: 'Clear search',
-        icon: const Icon(Icons.close_rounded),
-        onPressed: () => query = '',
-      ),
-  ];
+  List<Widget> buildActions(BuildContext context) {
+    final lang = context.watch<LanguageProvider>();
+    return [
+      if (query.isNotEmpty)
+        IconButton(
+          tooltip: lang.tr('clear_search'),
+          icon: const Icon(Icons.close_rounded),
+          onPressed: () => query = '',
+        ),
+    ];
+  }
 
   @override
-  Widget? buildLeading(BuildContext context) => IconButton(
-    tooltip: 'Back',
-    icon: const Icon(Icons.arrow_back_rounded),
-    onPressed: () => close(context, null),
-  );
+  Widget? buildLeading(BuildContext context) {
+    final lang = context.watch<LanguageProvider>();
+    return IconButton(
+      tooltip: lang.tr('back'),
+      icon: const Icon(Icons.arrow_back_rounded),
+      onPressed: () => close(context, null),
+    );
+  }
 
   @override
   Widget buildResults(BuildContext context) => _buildResults(context);
 
   @override
   Widget buildSuggestions(BuildContext context) {
+    final lang = context.watch<LanguageProvider>();
     if (query.trim().isEmpty) {
-      return const _SearchState(
-        icon: Icons.person_search_rounded,
-        title: 'Find someone to chat with',
-        message: 'Type a username above to find people on In Love.',
+      return _wrapWithActiveBackground(
+        context,
+        _SearchState(
+          icon: Icons.person_search_rounded,
+          title: lang.tr('find_someone_to_chat'),
+          message: lang.tr('find_someone_hint'),
+        ),
       );
     }
     return _buildResults(context);
   }
 
-  /// Waits briefly so we don't hit the server on every keystroke.
-  /// If the user kept typing, the outdated request is skipped.
   Future<List<UserResponse>> _search(
-      ConversationProvider conversations,
-      AuthProvider auth,
-      String term,
-      ) async {
+    ConversationProvider conversations,
+    AuthProvider auth,
+    String term,
+  ) async {
     await Future.delayed(_debounce);
     if (term != query.trim()) {
-      _searches.remove(term); // don't cache a skipped search
+      _searches.remove(term);
       return const [];
     }
     return conversations.searchUsersFuture(auth, term);
   }
 
+  Widget _wrapWithActiveBackground(BuildContext context, Widget child) {
+    return ValueListenableBuilder<String>(
+      valueListenable: ChatAppearanceService.homeBackgroundStyle,
+      builder: (context, styleId, _) {
+        final activeStyle = BackgroundStyleRegistry.findStyle(styleId);
+
+        return ValueListenableBuilder<Color>(
+          valueListenable: ChatAppearanceService.backgroundColor,
+          builder: (context, customColor, _) {
+            return Stack(
+              children: [
+                Positioned.fill(
+                  child: activeStyle.buildBackgroundLayer(
+                    context,
+                    customColor: customColor,
+                  ),
+                ),
+                Positioned.fill(child: child),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   Widget _buildResults(BuildContext context) {
     final auth = context.read<AuthProvider>();
     final conversations = context.read<ConversationProvider>();
+    final lang = context.watch<LanguageProvider>();
     final currentUserId = auth.currentUserId ?? '';
     final term = query.trim();
     final future = _searches.putIfAbsent(
       term,
-          () => _search(conversations, auth, term),
+      () => _search(conversations, auth, term),
     );
 
-    return FutureBuilder<List<UserResponse>>(
-      key: ValueKey(term),
-      future: future,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator(color: _brand));
-        }
-        if (snapshot.hasError) {
-          return _SearchState(
-            icon: Icons.cloud_off_outlined,
-            title: 'Search unavailable',
-            message: 'Check your connection and try again.',
-            onRetry: () {
-              _searches.remove(term);
-              showResults(context);
-            },
-          );
-        }
+    return ValueListenableBuilder<String>(
+      valueListenable: ChatAppearanceService.homeBackgroundStyle,
+      builder: (context, styleId, _) {
+        final activeStyle = BackgroundStyleRegistry.findStyle(styleId);
 
-        final filtered = (snapshot.data ?? const <UserResponse>[])
-            .where((u) => u.id != currentUserId)
-            .toList();
+        return ValueListenableBuilder<Color>(
+          valueListenable: ChatAppearanceService.backgroundColor,
+          builder: (context, customColor, _) {
+            return FutureBuilder<List<UserResponse>>(
+              key: ValueKey(term),
+              future: future,
+              builder: (context, snapshot) {
+                final bool isSearching =
+                    snapshot.connectionState == ConnectionState.waiting;
 
-        if (filtered.isEmpty) {
-          return _SearchState(
-            icon: Icons.person_off_outlined,
-            title: 'No people found',
-            message: 'Nobody matches "$term". Check the spelling or try another username.',
-          );
-        }
+                Widget body;
 
-        return ListView.separated(
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          itemCount: filtered.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 10),
-          itemBuilder: (context, index) {
-            final user = filtered[index];
-            return _UserSearchCard(
-              key: ValueKey(user.id),
-              user: user,
-              onViewProfile: () => _openProfile(context, user),
+                if (snapshot.hasError) {
+                  body = _SearchState(
+                    icon: Icons.cloud_off_outlined,
+                    title: lang.tr('search_unavailable'),
+                    message: lang.tr('check_connection_hint'),
+                    retryLabel: lang.tr('try_again'),
+                    onRetry: () {
+                      _searches.remove(term);
+                      showResults(context);
+                    },
+                  );
+                } else {
+                  final filtered = (snapshot.data ?? const <UserResponse>[])
+                      .where((u) => u.id != currentUserId)
+                      .toList();
+
+                  if (filtered.isEmpty && !isSearching) {
+                    final noMatchesMsg = lang
+                        .tr('nobody_matches_hint')
+                        .replaceAll('{term}', term);
+                    body = _SearchState(
+                      icon: Icons.person_off_outlined,
+                      title: lang.tr('no_people_found'),
+                      message: noMatchesMsg,
+                    );
+                  } else {
+                    body = ListView.separated(
+                      physics: const BouncingScrollPhysics(),
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                      itemCount: filtered.length,
+                      separatorBuilder: (context, index) =>
+                          const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        final user = filtered[index];
+                        return _UserSearchCard(
+                          key: ValueKey(user.id),
+                          user: user,
+                          onViewProfile: () => _openProfile(context, user),
+                        );
+                      },
+                    );
+                  }
+                }
+
+                return Stack(
+                  children: [
+                    Positioned.fill(
+                      child: activeStyle.buildBackgroundLayer(
+                        context,
+                        customColor: customColor,
+                      ),
+                    ),
+                    Positioned.fill(child: body),
+                    Positioned.fill(
+                      child: CocCloudSearchOverlay(
+                        isSearching: isSearching,
+                      ),
+                    ),
+                  ],
+                );
+              },
             );
           },
         );
@@ -157,27 +242,11 @@ class ChatSearchDelegate extends SearchDelegate<UserResponse?> {
   }
 
   void _openProfile(BuildContext context, UserResponse user) {
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => Scaffold(
-        appBar: AppBar(
-          backgroundColor: _brand,
-          foregroundColor: Colors.white,
-          title: Row(
-            children: [
-              Flexible(
-                child: Text(
-                  user.username,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (user.isBot) const BotBadge(),
-            ],
-          ),
-          elevation: 0,
-        ),
-        body: UserProfileScreen.visitor(user: user),
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => UserProfileScreen.visitor(user: user),
       ),
-    ));
+    );
   }
 }
 
@@ -204,11 +273,19 @@ class _UserSearchCardState extends State<_UserSearchCard> {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text(message),
-        backgroundColor: error ? Colors.redAccent : _brand,
-        behavior: SnackBarBehavior.floating,
-      ));
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            message,
+            style: const TextStyle(fontWeight: FontWeight.w500, height: 1.35),
+          ),
+          backgroundColor: error ? Colors.redAccent : AppColors.primary,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
   }
 
   Future<void> _message() async {
@@ -220,7 +297,8 @@ class _UserSearchCardState extends State<_UserSearchCard> {
 
     ConversationResponse? conversation;
     try {
-      conversation = await convos.createPrivateConversation(auth, widget.user.id);
+      conversation =
+          await convos.createPrivateConversation(auth, widget.user.id);
     } catch (_) {
       conversation = null;
     }
@@ -235,108 +313,167 @@ class _UserSearchCardState extends State<_UserSearchCard> {
 
     if (conversation.status == ConversationStatus.PENDING) {
       setState(() => _requested = true);
-      _toast('Request sent to ${widget.user.username}. You can chat once they accept.');
+      _toast(
+        'Request sent to ${widget.user.displayName ?? widget.user.username}.',
+      );
       return;
     }
 
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ConversationPage(
-        conversationId: conversation!.id,
-        chatName: widget.user.username,
-        avatar: Icons.person,
-        isGroup: false,
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ConversationPage(
+          conversationId: conversation!.id,
+          chatName: widget.user.displayName ?? widget.user.username,
+          avatar: Icons.person,
+          isGroup: false,
+        ),
       ),
-    ));
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final user = widget.user;
-    final scheme = Theme.of(context).colorScheme;
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final lang = context.watch<LanguageProvider>();
+    final displayName = user.displayName ?? user.username;
 
-    return Card(
-      margin: EdgeInsets.zero,
-      color: _brand.withValues(alpha: 0.055),
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: _brand.withValues(alpha: 0.12)),
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark
+            ? colorScheme.surfaceContainer
+            : Colors.white.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.35),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
       ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: widget.onViewProfile,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Row(children: [
-            _InitialAvatar(
-                name: user.username, url: user.profileImageUrl, radius: 26),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: widget.onViewProfile,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                _SearchUserAvatar(
+                  name: displayName,
+                  url: user.profileImageUrl,
+                  radius: 24,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Flexible(
-                        child: Text(user.username,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontWeight: FontWeight.w700, fontSize: 15)),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15.5,
+                                height: 1.3,
+                              ),
+                            ),
+                          ),
+                          if (user.isBot) ...[
+                            const SizedBox(width: 4),
+                            const BotBadge(),
+                          ],
+                        ],
                       ),
-                      if (user.isBot) const BotBadge(),
+                      const SizedBox(height: 2),
+                      Text(
+                        user.username.isNotEmpty
+                            ? '@${user.username}'
+                            : user.email,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: colorScheme.onSurfaceVariant,
+                          height: 1.35,
+                        ),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(user.email,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 12, color: scheme.onSurfaceVariant)),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                _requested
+                    ? OutlinedButton(
+                        onPressed: null,
+                        style: OutlinedButton.styleFrom(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: Text(
+                          lang.tr('requested'),
+                          style: const TextStyle(fontSize: 12, height: 1.35),
+                        ),
+                      )
+                    : FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor:
+                              AppColors.primary.withValues(alpha: 0.12),
+                          foregroundColor: AppColors.primary,
+                          minimumSize: const Size(0, 38),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: _sending ? null : _message,
+                        icon: _sending
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppColors.primary,
+                                ),
+                              )
+                            : const Icon(Icons.chat_bubble_outline_rounded,
+                                size: 16),
+                        label: Text(
+                          lang.tr('message_btn'),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+              ],
             ),
-            const SizedBox(width: 8),
-            _requested
-                ? const OutlinedButton(
-              onPressed: null,
-              child: Text('Requested', style: TextStyle(fontSize: 12)),
-            )
-                : FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: _brand,
-                foregroundColor: Colors.white,
-                minimumSize: const Size(0, 40), // comfortable tap target
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-              ),
-              onPressed: _sending ? null : _message,
-              icon: _sending
-                  ? const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: Colors.white))
-                  : const Icon(Icons.chat_bubble_outline_rounded,
-                  size: 16),
-              label: const Text('Message',
-                  style: TextStyle(fontSize: 12)),
-            ),
-          ]),
+          ),
         ),
       ),
     );
   }
 }
 
-// ── Avatar: image if it loads, otherwise the first letter ────────────────────
-class _InitialAvatar extends StatelessWidget {
+// ── Avatar Component ────────────────────────────────────────────────────────
+class _SearchUserAvatar extends StatelessWidget {
   final String name;
   final String? url;
   final double radius;
 
-  const _InitialAvatar({
+  const _SearchUserAvatar({
     required this.name,
     required this.url,
     required this.radius,
@@ -344,29 +481,38 @@ class _InitialAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final initial = Container(
-      color: _brand.withValues(alpha: 0.16),
-      alignment: Alignment.center,
-      child: Text(
-        name.isNotEmpty ? name[0].toUpperCase() : '?',
-        style: const TextStyle(
-            color: _brand, fontWeight: FontWeight.w800, fontSize: 18),
+    final hasUrl = url != null && url!.trim().isNotEmpty;
+    final initial = name.trim().isNotEmpty ? name.trim()[0].toUpperCase() : '?';
+
+    final fallback = Text(
+      initial,
+      style: const TextStyle(
+        color: AppColors.primary,
+        fontWeight: FontWeight.bold,
+        fontSize: 18,
       ),
     );
 
-    return ClipOval(
-      child: SizedBox(
-        width: radius * 2,
-        height: radius * 2,
-        child: url == null || url!.isEmpty
-            ? initial
-            : Image.network(
-          url!,
-          fit: BoxFit.cover,
-          loadingBuilder: (_, child, progress) =>
-          progress == null ? child : initial,
-          errorBuilder: (_, __, ___) => initial,
-        ),
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: const BoxDecoration(
+        gradient: AppColors.brandGradient,
+        shape: BoxShape.circle,
+      ),
+      child: CircleAvatar(
+        radius: radius,
+        backgroundColor: Theme.of(context).cardColor,
+        child: hasUrl
+            ? ClipOval(
+                child: Image.network(
+                  resolveFileUrl(url!.trim()),
+                  width: radius * 2,
+                  height: radius * 2,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) => fallback,
+                ),
+              )
+            : fallback,
       ),
     );
   }
@@ -377,52 +523,92 @@ class _SearchState extends StatelessWidget {
   final IconData icon;
   final String title;
   final String message;
+  final String? retryLabel;
   final VoidCallback? onRetry;
 
   const _SearchState({
     required this.icon,
     required this.title,
     required this.message,
+    this.retryLabel,
     this.onRetry,
   });
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: _brand.withValues(alpha: 0.1),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, size: 38, color: _brand),
+        child: Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: isDark
+                ? colorScheme.surfaceContainer
+                : Colors.white.withValues(alpha: 0.92),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(
+              color: colorScheme.outlineVariant.withValues(alpha: 0.35),
             ),
-            const SizedBox(height: 16),
-            Text(title,
-                textAlign: TextAlign.center,
-                style: Theme.of(context)
-                    .textTheme
-                    .titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 6),
-            Text(message,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: scheme.onSurfaceVariant)),
-            if (onRetry != null) ...[
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Try again'),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
               ),
             ],
-          ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 40, color: AppColors.primary),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.4,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+              if (onRetry != null) ...[
+                const SizedBox(height: 16),
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: Text(
+                    retryLabel ?? 'Try again',
+                    style: const TextStyle(height: 1.35),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );

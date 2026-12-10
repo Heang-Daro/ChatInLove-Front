@@ -330,7 +330,7 @@ class _CallScreenState extends State<CallScreen> {
 
   Future<void> _onRemoteStreamReady(MediaStream stream) async {
     _ringTimer?.cancel();
-    await CallRingtoneService.playConnected();
+    unawaited(CallRingtoneService.playConnected());
     if (!mounted) return;
     _connectedAtMs ??= DateTime.now().millisecondsSinceEpoch;
     setState(() {

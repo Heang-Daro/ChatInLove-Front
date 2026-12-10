@@ -19,16 +19,23 @@ class CallOverlayController {
   static String? _activeGroupConversationId;
 
   static void registerPipCallBuilder(WidgetBuilder? builder) {
-    pipCallBuilderNotifier.value = builder;
-    notifyPipUpdated();
+    if (pipCallBuilderNotifier.value == builder) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      pipCallBuilderNotifier.value = builder;
+      notifyPipUpdated();
+    });
   }
 
   static void notifyPipUpdated() {
-    pipRevisionNotifier.value = pipRevisionNotifier.value + 1;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      pipRevisionNotifier.value = pipRevisionNotifier.value + 1;
+    });
   }
 
   static void clearPipCallBuilder() {
-    pipCallBuilderNotifier.value = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      pipCallBuilderNotifier.value = null;
+    });
   }
 
   static void setMinimized(bool value) {

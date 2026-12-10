@@ -5,6 +5,9 @@ class UserResponse {
   final String? profileImageUrl;
   final String? foregroundImageUrl;
   final bool isBot;
+  final String? shareToken;
+  final String? displayName;
+  final String? bio;
 
   const UserResponse({
     required this.id,
@@ -13,6 +16,9 @@ class UserResponse {
     this.profileImageUrl,
     this.foregroundImageUrl,
     this.isBot = false,
+    this.shareToken,
+    this.displayName,
+    this.bio,
   });
 
   factory UserResponse.fromJson(Map<String, dynamic> json) {
@@ -23,8 +29,23 @@ class UserResponse {
       profileImageUrl: json['profileImageUrl']?.toString(),
       foregroundImageUrl: json['foregroundImageUrl']?.toString(),
       isBot: json['isBot'] == true,
+      shareToken: json['shareToken']?.toString(),
+      displayName: json['displayName']?.toString(),
+      bio: json['bio']?.toString(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'username': username,
+        'email': email,
+        if (profileImageUrl != null) 'profileImageUrl': profileImageUrl,
+        if (foregroundImageUrl != null) 'foregroundImageUrl': foregroundImageUrl,
+        'isBot': isBot,
+        if (shareToken != null) 'shareToken': shareToken,
+        if (displayName != null) 'displayName': displayName,
+        if (bio != null) 'bio': bio,
+      };
 
   UserResponse copyWith({
     String? id,
@@ -33,6 +54,9 @@ class UserResponse {
     String? profileImageUrl,
     String? foregroundImageUrl,
     bool? isBot,
+    String? shareToken,
+    String? displayName,
+    String? bio,
   }) => UserResponse(
         id: id ?? this.id,
         username: username ?? this.username,
@@ -40,5 +64,8 @@ class UserResponse {
         profileImageUrl: profileImageUrl ?? this.profileImageUrl,
         foregroundImageUrl: foregroundImageUrl ?? this.foregroundImageUrl,
         isBot: isBot ?? this.isBot,
+        shareToken: shareToken ?? this.shareToken,
+        displayName: displayName ?? this.displayName,
+        bio: bio ?? this.bio,
       );
 }

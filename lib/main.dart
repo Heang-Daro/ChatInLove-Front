@@ -21,6 +21,7 @@ import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/ChatAppearanceService.dart';
 import 'package:love_in_chat/service/DeepLinkService.dart';
 import 'package:love_in_chat/service/NotificationService.dart';
+import 'package:love_in_chat/theme/app_theme.dart';
 import 'package:love_in_chat/widget/pwa_onboarding_overlay.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -147,41 +148,8 @@ class _MyAppState extends State<MyApp> {
         return RootPipCallHost(child: child);
       },
       themeMode: _themeMode,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.pink,
-          primary: Colors.pinkAccent,
-          secondary: Colors.pink.shade300,
-        ),
-        useMaterial3: true,
-        navigationBarTheme: NavigationBarThemeData(
-          indicatorColor: Colors.pink.shade100,
-          labelTextStyle: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.selected)) {
-              return const TextStyle(color: Colors.pinkAccent, fontWeight: FontWeight.bold);
-            }
-            return const TextStyle(color: Colors.grey);
-          }),
-        ),
-      ),
-      darkTheme: ThemeData(
-        brightness: Brightness.dark,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.pink,
-          brightness: Brightness.dark,
-          primary: Colors.pinkAccent,
-        ),
-        useMaterial3: true,
-        navigationBarTheme: NavigationBarThemeData(
-          indicatorColor: Colors.pink.shade900,
-          labelTextStyle: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.selected)) {
-              return const TextStyle(color: Colors.pinkAccent, fontWeight: FontWeight.bold);
-            }
-            return const TextStyle(color: Colors.grey);
-          }),
-        ),
-      ),
+      theme: AppTheme.lightTheme,
+      darkTheme: AppTheme.darkTheme,
       home: _AppRootGate(
         onThemeChanged: _setThemeMode,
         currentThemeMode: _themeMode,

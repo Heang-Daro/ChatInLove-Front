@@ -12,6 +12,9 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -58,6 +61,9 @@ class MainActivity : FlutterActivity() {
     private var activeCallId: String? = null
     private var activeCallTitle: String = "In Love"
     private var lastPipAspect: Rational = Rational(3, 4)
+    private var isCallAudioConfigured = false
+    private var savedAudioMode: Int? = null
+    private var callAudioFocusRequest: AudioFocusRequest? = null
     private var isPipReceiverRegistered = false
     private var pipChannel: MethodChannel? = null
     private var pendingFileResult: MethodChannel.Result? = null
@@ -97,7 +103,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         CallConnectionService.onMuteStateChanged = { muted ->
-            if (muted != isMutedForPip) {
+            if (isCallActiveForPip && muted != isMutedForPip) {
                 isMutedForPip = muted
                 refreshPipParams()
                 runOnUiThread {
@@ -135,6 +141,7 @@ class MainActivity : FlutterActivity() {
                         if (!title.isNullOrBlank()) activeCallTitle = title
                         if (!callId.isNullOrBlank()) activeCallId = callId
                         lastPipAspect = safePipAspect(numerator, denominator)
+                        configureCallAudio()
                         refreshPipParams()
                         result.success(true)
                     }
@@ -213,6 +220,7 @@ class MainActivity : FlutterActivity() {
                         if (muted != null) {
                             isMutedForPip = muted
                         }
+                        configureCallAudio()
                         refreshPipParams()
 
                         val resolvedCallId = activeCallId ?: "ongoing_call"
@@ -252,6 +260,9 @@ class MainActivity : FlutterActivity() {
                     "stopOngoingCall" -> {
                         stopOngoingCallService()
                         CallConnectionService.endCall(activeCallId)
+                        if (!isCallActiveForPip) {
+                            restoreNormalAudio()
+                        }
                         result.success(true)
                     }
 
@@ -262,6 +273,7 @@ class MainActivity : FlutterActivity() {
                         stopOngoingCallService()
                         CallConnectionService.endCall(activeCallId)
                         activeCallId = null
+                        restoreNormalAudio()
                         val exitPip = call.argument<Boolean>("exitPip") ?: true
                         refreshPipParams()
                         if (exitPip &&
@@ -621,6 +633,71 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun configureCallAudio() {
+        volumeControlStream = AudioManager.STREAM_VOICE_CALL
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (!isCallAudioConfigured) {
+            savedAudioMode = audioManager.mode
+            isCallAudioConfigured = true
+        }
+        if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+            try {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (callAudioFocusRequest == null) {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    callAudioFocusRequest = AudioFocusRequest.Builder(
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                    )
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(true)
+                        .build()
+                }
+                callAudioFocusRequest?.let { audioManager.requestAudioFocus(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun restoreNormalAudio() {
+        volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                callAudioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {
+        }
+        callAudioFocusRequest = null
+        if (isCallAudioConfigured) {
+            try {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+                audioManager.mode = savedAudioMode ?: AudioManager.MODE_NORMAL
+            } catch (_: Exception) {
+            }
+            savedAudioMode = null
+            isCallAudioConfigured = false
+        }
+    }
+
     private fun stopOngoingCallService() {
         val svcIntent = Intent(
             this,
@@ -646,6 +723,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        restoreNormalAudio()
         OngoingCallForegroundService.onHangupRequested = null
         CallConnectionService.onHangupRequested = null
         CallConnectionService.onMuteStateChanged = null

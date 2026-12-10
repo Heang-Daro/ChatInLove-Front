@@ -67,26 +67,32 @@ class CallMessageBubble extends StatelessWidget {
               : fgColor,
         ),
         const SizedBox(width: 8),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: fgColor,
-                fontWeight: FontWeight.w600,
-                fontSize: 14,
-              ),
-            ),
-            if (!notConnected && rest.isNotEmpty) ...[
-              const SizedBox(height: 2),
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
               Text(
-                rest,
-                style: TextStyle(fontSize: 11, color: dimColor),
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: fgColor,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                ),
               ),
+              if (!notConnected && rest.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  rest,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: dimColor),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ],
     );

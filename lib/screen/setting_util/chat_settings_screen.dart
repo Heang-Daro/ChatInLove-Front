@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../../provider/LanguageProvider.dart';
 import '../../service/ChatAppearanceService.dart';
+import '../../service/background/background_style_registry.dart';
 import '../../util/AppBarStyle.dart';
+import '../../widget/background/background_style_carousel_client.dart';
+import '../../widget/background/live_app_preview_card.dart';
 
 class ChatSettingsScreen extends StatelessWidget {
   const ChatSettingsScreen({super.key});
@@ -9,89 +14,137 @@ class ChatSettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final lang = context.watch<LanguageProvider>();
 
     return Scaffold(
-      appBar: AppBarStyle.build(title: 'Chat settings'),
+      appBar: AppBarStyle.build(title: lang.tr('appearance_and_wallpapers')),
       body: ListView(
+        physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.all(20),
         children: [
+          // ── Live Interactive Mockup Preview ───────────────────────────────
           Text(
-            'Conversation appearance',
+            lang.tr('live_preview'),
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.8,
+                  color: colors.onSurfaceVariant,
+                  height: 1.35,
+                ),
+          ),
+          const SizedBox(height: 8),
+          ValueListenableBuilder<String>(
+            valueListenable: ChatAppearanceService.homeBackgroundStyle,
+            builder: (context, currentStyleId, _) {
+              final activeStyle =
+                  BackgroundStyleRegistry.findStyle(currentStyleId);
+              return ValueListenableBuilder<Color>(
+                valueListenable: ChatAppearanceService.backgroundColor,
+                builder: (context, customColor, _) {
+                  return LiveAppPreviewCard(
+                    style: activeStyle,
+                    customColor: customColor,
+                  );
+                },
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
+          // ── App & Chat List Background Styles (Horizontal Carousel Client) ─
+          Text(
+            lang.tr('app_background_style'),
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
+                  fontWeight: FontWeight.w800,
+                  height: 1.35,
+                ),
           ),
           const SizedBox(height: 6),
           Text(
-            'Choose a background for all your conversations on this device.',
-            style: TextStyle(color: colors.onSurfaceVariant),
+            lang.tr('appearance_and_wallpapers_subtitle'),
+            style: TextStyle(color: colors.onSurfaceVariant, height: 1.35),
           ),
-          const SizedBox(height: 20),
-          ValueListenableBuilder<Color>(
-            valueListenable: ChatAppearanceService.backgroundColor,
-            builder: (context, selectedColor, _) => Container(
-              height: 190,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: selectedColor,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: colors.outlineVariant),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: _PreviewBubble(
-                      text: 'Hi! This is your chat background.',
-                      color: colors.surface,
-                      textColor: colors.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: _PreviewBubble(
-                      text: 'Looks lovely 💕',
-                      color: Colors.pinkAccent,
-                      textColor: Colors.white,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          const SizedBox(height: 16),
+
+          ValueListenableBuilder<String>(
+            valueListenable: ChatAppearanceService.homeBackgroundStyle,
+            builder: (context, currentStyleId, _) {
+              return BackgroundStyleCarouselClient(
+                selectedStyleId: currentStyleId,
+                onStyleSelected: (newStyleId) =>
+                    ChatAppearanceService.setHomeBackgroundStyle(newStyleId),
+              );
+            },
           ),
           const SizedBox(height: 24),
-          Text(
-            'Background colors',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 12),
-          ValueListenableBuilder<Color>(
-            valueListenable: ChatAppearanceService.backgroundColor,
-            builder: (context, selectedColor, _) => Wrap(
-              spacing: 14,
-              runSpacing: 14,
-              children: [
-                for (final color in ChatAppearanceService.availableColors)
-                  _ColorChoice(
-                    color: color,
-                    selected: color.toARGB32() == selectedColor.toARGB32(),
-                    onTap: () => ChatAppearanceService.setBackgroundColor(color),
+
+          // ── Conditionally Reveal Conversation Wallpaper Color Palette ──────
+          ValueListenableBuilder<String>(
+            valueListenable: ChatAppearanceService.homeBackgroundStyle,
+            builder: (context, currentStyleId, _) {
+              final activeStyle =
+                  BackgroundStyleRegistry.findStyle(currentStyleId);
+              final showColorPalette = activeStyle.requiresColorPicker;
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Divider(color: colors.outlineVariant.withValues(alpha: 0.3)),
+                  const SizedBox(height: 20),
+                  Text(
+                    lang.tr('conversation_wallpaper'),
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          height: 1.35,
+                        ),
                   ),
-              ],
-            ),
+                  const SizedBox(height: 6),
+                  Text(
+                    showColorPalette
+                        ? 'Select a custom wallpaper color for your chat list and conversations.'
+                        : 'Choose a wallpaper color for inside chat conversations.',
+                    style: TextStyle(
+                      color: colors.onSurfaceVariant,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  ValueListenableBuilder<Color>(
+                    valueListenable: ChatAppearanceService.backgroundColor,
+                    builder: (context, selectedColor, _) => Wrap(
+                      spacing: 14,
+                      runSpacing: 14,
+                      children: [
+                        for (final color
+                            in ChatAppearanceService.availableColors)
+                          _ColorChoice(
+                            color: color,
+                            selected:
+                                color.toARGB32() == selectedColor.toARGB32(),
+                            onTap: () =>
+                                ChatAppearanceService.setBackgroundColor(color),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                ],
+              );
+            },
           ),
-          const SizedBox(height: 18),
+
           OutlinedButton.icon(
-            onPressed: () => ChatAppearanceService.setBackgroundColor(
-              ChatAppearanceService.defaultBackground,
-            ),
+            onPressed: () {
+              ChatAppearanceService.setBackgroundColor(
+                ChatAppearanceService.defaultBackground,
+              );
+              ChatAppearanceService.setHomeBackgroundStyle('animated_hearts');
+            },
             icon: const Icon(Icons.restart_alt_rounded),
-            label: const Text('Reset to default'),
+            label: Text(
+              'Reset to default',
+              style: const TextStyle(height: 1.35),
+            ),
           ),
         ],
       ),
@@ -138,33 +191,6 @@ class _ColorChoice extends StatelessWidget {
                 )
               : null,
         ),
-      ),
-    );
-  }
-}
-
-class _PreviewBubble extends StatelessWidget {
-  final String text;
-  final Color color;
-  final Color textColor;
-
-  const _PreviewBubble({
-    required this.text,
-    required this.color,
-    required this.textColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(color: textColor, fontSize: 13),
       ),
     );
   }

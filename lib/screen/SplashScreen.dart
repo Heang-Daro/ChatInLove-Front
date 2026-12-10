@@ -175,7 +175,7 @@ class _AnimatedSplashScreenState extends State<AnimatedSplashScreen>
                               child: Image.asset(
                                 'assets/icon/app_icon.png',
                                 fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Container(
+                                errorBuilder: (context, error, stackTrace) => Container(
                                   decoration: const BoxDecoration(
                                     shape: BoxShape.circle,
                                     gradient: LinearGradient(

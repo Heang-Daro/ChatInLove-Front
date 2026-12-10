@@ -532,8 +532,10 @@ class CallKitService {
           break;
         case Event.actionCallEnded:
           _handledCallIds.clear();
-          if (_suppressEnded) {
+          final endedIdBG = _sessionIdOf(extra);
+          if (_suppressEnded || (endedIdBG.isNotEmpty && _acceptedSessions.contains(endedIdBG))) {
             _suppressEnded = false;
+            debugPrint('[CallKit BG] actionCallEnded suppressed for active/accepted session: $endedIdBG');
             break;
           }
           _acceptedSessions.clear();
@@ -596,8 +598,10 @@ class CallKitService {
           break;
         case Event.actionCallEnded:
           _handledCallIds.clear();
-          if (_suppressEnded) {
+          final endedIdFG = _sessionIdOf(extra);
+          if (_suppressEnded || (endedIdFG.isNotEmpty && _acceptedSessions.contains(endedIdFG))) {
             _suppressEnded = false;
+            debugPrint('[CallKit FG] actionCallEnded suppressed for active/accepted session: $endedIdFG');
             break;
           }
           _acceptedSessions.clear();

@@ -10,7 +10,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:love_in_chat/api/api.dart';
-import 'package:love_in_chat/config/firebase_web_config.dart';
 import 'package:love_in_chat/model/Request/LoginRequest.dart';
 import 'package:love_in_chat/model/Request/RegisterRequest.dart';
 import 'package:love_in_chat/model/Response/AuthResponse.dart';
@@ -25,6 +24,18 @@ import '../service/DeviceLocationService.dart';
 import '../service/PresenceService.dart';
 
 typedef ConversationProviderResetter = void Function();
+
+class SavedAccountLoginResult {
+  final bool success;
+  final String? emailOrUsername;
+  final String? error;
+
+  SavedAccountLoginResult({
+    required this.success,
+    this.emailOrUsername,
+    this.error,
+  });
+}
 
 class AuthProvider extends ChangeNotifier {
   final String baseUrl = "${REST_URL}/api/auth";
@@ -49,6 +60,9 @@ class AuthProvider extends ChangeNotifier {
   DateTime? _authCooldownUntil;
   Timer? _authCooldownTimer;
   StreamSubscription<GoogleSignInAuthenticationEvent>? _googleAuthEventsSub;
+
+  List<SavedAccount> _savedAccounts = [];
+  List<SavedAccount> get savedAccounts => List.unmodifiable(_savedAccounts);
 
   String? get accessToken => _accessToken;
   bool get isLoading => _isLoading;
@@ -126,7 +140,83 @@ class AuthProvider extends ChangeNotifier {
 
   AuthProvider() { _init(); }
 
+  Future<void> loadSavedAccounts() async {
+    _savedAccounts = await AccountManager.getAll();
+    notifyListeners();
+  }
+
+  Future<bool> isCurrentAccountSaved() async {
+    final uid = currentUserId;
+    if (uid == null || uid.isEmpty) return false;
+    final accounts = await AccountManager.getAll();
+    return accounts.any((a) => a.userId == uid);
+  }
+
+  Future<void> saveCurrentAccount() async {
+    final uid = currentUserId;
+    final user = _currentUser;
+    final rt = _refreshToken;
+    if (uid != null && uid.isNotEmpty && rt != null && rt.isNotEmpty) {
+      await AccountManager.saveAccount(SavedAccount(
+        userId: uid,
+        email: user?.email ?? '',
+        username: user?.username ?? '',
+        profileImageUrl: user?.profileImageUrl,
+        refreshToken: rt,
+        accessToken: _accessToken,
+      ));
+      await loadSavedAccounts();
+    }
+  }
+
+  Future<void> removeSavedAccount(String userId) async {
+    await AccountManager.removeAccount(userId);
+    await loadSavedAccounts();
+  }
+
+  Future<SavedAccountLoginResult> loginWithSavedAccount(String userId) async {
+    if (_isLoading) return SavedAccountLoginResult(success: false);
+    final account = await AccountManager.getAccount(userId);
+    if (account == null) {
+      return SavedAccountLoginResult(
+        success: false,
+        error: 'Saved account profile not found.',
+      );
+    }
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final ok = await switchToAccount(userId);
+      _isLoading = false;
+      notifyListeners();
+      if (ok) {
+        await loadSavedAccounts();
+        return SavedAccountLoginResult(success: true);
+      } else {
+        _errorMessage =
+            'Session expired for ${account.username}. Please enter your password.';
+        return SavedAccountLoginResult(
+          success: false,
+          emailOrUsername: account.email.isNotEmpty ? account.email : account.username,
+          error: _errorMessage,
+        );
+      }
+    } catch (e) {
+      _isLoading = false;
+      _errorMessage = 'Could not sign in to ${account.username}.';
+      notifyListeners();
+      return SavedAccountLoginResult(
+        success: false,
+        emailOrUsername: account.email.isNotEmpty ? account.email : account.username,
+        error: _errorMessage,
+      );
+    }
+  }
+
   Future<void> _init() async {
+    await loadSavedAccounts();
     final prefs = await SharedPreferences.getInstance();
     _accessToken = prefs.getString(_accessKey);
     _refreshToken = prefs.getString(_refreshKey);
@@ -136,7 +226,7 @@ class AuthProvider extends ChangeNotifier {
         final success = await refreshAccessToken();
         if (success && _accessToken != null) await _fetchUserProfile(_accessToken!);
       } else {
-        await logout();
+        await logout(removeSaved: false);
       }
     } else if (_accessToken != null) {
       await _fetchUserProfile(_accessToken!);
@@ -146,10 +236,6 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> _fetchUserProfile(String token, {bool syncTokens = true}) async {
-    // The backend only exposes GET /api/auth/principal (there is no
-    // /api/users/me). Calling the missing path from web fails the CORS
-    // preflight and throws, which used to skip the fallback and leave
-    // currentUser null -> the Profile tab showed "My profile".
     try {
       final response = await http.get(
         Uri.parse('$baseUrl/principal'),
@@ -177,9 +263,6 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// Re-fetches the signed-in user's profile (username, avatar, banner) from
-  /// the server. Call this when a screen opens so changes made on another
-  /// device (e.g. the mobile app) show up on web without a full reload.
   Future<void> refreshProfile() async {
     final token = _accessToken;
     if (token == null || token.isEmpty) return;
@@ -202,40 +285,7 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> syncFcmToken() async {
-    if (_accessToken == null || _accessToken!.isEmpty) return;
-    try {
-      if (kIsWeb) {
-        final settings =
-            await FirebaseMessaging.instance.getNotificationSettings();
-        if (settings.authorizationStatus != AuthorizationStatus.authorized &&
-            settings.authorizationStatus != AuthorizationStatus.provisional) {
-          return;
-        }
-      }
-      final fcmToken = await FirebaseMessaging.instance.getToken(
-        vapidKey: kIsWeb ? kFirebaseWebVapidKey : null,
-      );
-      if (fcmToken != null && fcmToken.isNotEmpty) {
-        final deviceId = await CallDeviceIdentity.getOrCreate();
-        final res = await authorizedRequest((token) => http.post(
-              Uri.parse('$REST_URL/api/users/fcm-token'),
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer $token',
-                if (deviceId.isNotEmpty) 'X-Device-Id': deviceId,
-              },
-              body: json.encode({
-                'fcmToken': fcmToken,
-                if (deviceId.isNotEmpty) 'deviceId': deviceId,
-              }),
-            ));
-        debugPrint(
-          '[FCM Token] Synced with /api/users/fcm-token -> HTTP ${res.statusCode}',
-        );
-      }
-    } catch (e) {
-      debugPrint('[FCM Token] Sync error: $e');
-    }
+    await syncPushTokens();
   }
 
   bool _isExpired(String token) {
@@ -280,7 +330,7 @@ class AuthProvider extends ChangeNotifier {
 
   Future<bool> _doRefresh() async {
     final rt = _refreshToken;
-    if (rt == null || rt.trim().isEmpty) { await logout(); return false; }
+    if (rt == null || rt.trim().isEmpty) { await logout(removeSaved: false); return false; }
     try {
       final response = await http.post(Uri.parse('$baseUrl/refresh'),
           headers: {'Content-Type': 'application/json'}, body: json.encode({'refreshToken': rt})).timeout(_timeout);
@@ -295,7 +345,9 @@ class AuthProvider extends ChangeNotifier {
             refreshToken: nextRt,
             username: _currentUser!.username,
             profileImageUrl: _currentUser!.profileImageUrl,
+            accessToken: auth.accessToken,
           );
+          await loadSavedAccounts();
         }
         return true;
       }
@@ -315,11 +367,11 @@ class AuthProvider extends ChangeNotifier {
           response,
           'Access denied by security policy.',
         );
-        await logout();
+        await logout(removeSaved: false);
         return false;
       }
       _errorMessage = 'Session expired. Please log in again.';
-      await logout();
+      await logout(removeSaved: false);
       return false;
     } catch (_) { return false; }
   }
@@ -327,32 +379,27 @@ class AuthProvider extends ChangeNotifier {
   Future<http.Response> authorizedRequest(Future<http.Response> Function(String token) send) async {
     var token = _accessToken;
     if (token == null) {
-      // No token at all — user is not logged in. Don't logout (already logged out).
       throw StateError('Not authenticated');
     }
     if (_isExpired(token)) {
       final refreshed = await refreshAccessToken();
       if (!refreshed) {
-        // Refresh failed — session truly expired. Log out silently.
-        await logout();
+        await logout(removeSaved: false);
         throw StateError('Session expired');
       }
       token = _accessToken!;
     }
     var response = await send(token).timeout(_timeout);
-    // 401 = token rejected by server (e.g. revoked session). Try one refresh.
-    // 403 = resource-level permission denial — return as-is to the caller.
     if (response.statusCode == 401) {
       final refreshed = await refreshAccessToken();
       if (refreshed) {
         response = await send(_accessToken!).timeout(_timeout);
         if (response.statusCode == 401) {
-          // Still 401 after refresh — session is invalid. Log out.
-          await logout();
+          await logout(removeSaved: false);
           throw StateError('Unauthorized access');
         }
       } else {
-        await logout();
+        await logout(removeSaved: false);
         throw StateError('Session refresh failed');
       }
     }
@@ -405,6 +452,15 @@ class AuthProvider extends ChangeNotifier {
       }, body: json.encode({'username': username.trim(), 'email': email.trim()})));
       if (response.statusCode == 200) {
         _currentUser = UserResponse.fromJson(json.decode(response.body));
+        if (_currentUser != null) {
+          await AccountManager.updateAccount(
+            userId: _currentUser!.id,
+            email: _currentUser!.email,
+            username: _currentUser!.username,
+            profileImageUrl: _currentUser!.profileImageUrl,
+          );
+          await loadSavedAccounts();
+        }
         notifyListeners();
         return null;
       }
@@ -412,21 +468,13 @@ class AuthProvider extends ChangeNotifier {
     } catch (error) { return _friendlyError(error); }
   }
 
-  /// Uploads a profile avatar or foreground image using the authenticated
-  /// multipart API. Returns null on success, otherwise a displayable error.
   Future<String?> uploadUserImage(XFile image, {required bool foreground}) async {
-    // Use a longer timeout for file uploads (cold-start servers can be slow).
     const uploadTimeout = Duration(seconds: 60);
     try {
       final bytes = await image.readAsBytes();
       final endpoint = foreground ? 'profile/foreground' : 'profile/image';
-
-      // Resolve MIME type from the file so the backend content-type validation passes.
-      // XFile.mimeType is available on mobile; fall back to extension detection.
       String mimeType = image.mimeType ?? _mimeFromExtension(image.name);
 
-      // Build and send the multipart request directly so we can apply our own
-      // timeout — authorizedRequest's 15-second timeout is too short for uploads.
       var token = _accessToken;
       if (token == null) return 'Not authenticated. Please log in again.';
       if (_isExpired(token)) {
@@ -448,18 +496,24 @@ class AuthProvider extends ChangeNotifier {
 
       var response = await doUpload(token);
 
-      // Transparent token refresh on 401 (expired token) only.
       if (response.statusCode == 401) {
         if (await refreshAccessToken()) {
           response = await doUpload(_accessToken!);
         } else {
-          await logout();
+          await logout(removeSaved: false);
           return 'Session expired. Please log in again.';
         }
       }
 
       if (response.statusCode == 200) {
         _currentUser = UserResponse.fromJson(json.decode(response.body));
+        if (_currentUser != null) {
+          await AccountManager.updateAccount(
+            userId: _currentUser!.id,
+            profileImageUrl: _currentUser!.profileImageUrl,
+          );
+          await loadSavedAccounts();
+        }
         notifyListeners();
         return null;
       }
@@ -473,7 +527,6 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// Returns a best-guess MIME type for common image extensions.
   String _mimeFromExtension(String filename) {
     final ext = filename.split('.').last.toLowerCase();
     switch (ext) {
@@ -484,7 +537,7 @@ class AuthProvider extends ChangeNotifier {
       case 'webp': return 'image/webp';
       case 'heic':
       case 'heif': return 'image/heic';
-      default:     return 'image/jpeg'; // safe default for phone gallery picks
+      default:     return 'image/jpeg';
     }
   }
 
@@ -508,7 +561,7 @@ class AuthProvider extends ChangeNotifier {
 
   String _friendlyError(Object error) {
     if (error is TimeoutException) return 'Request timed out. Please try again.';
-    if (error is StateError) return error.message; // e.g. 'Session expired', 'Not authenticated'
+    if (error is StateError) return error.message;
     return 'Connection error. Please try again.';
   }
 
@@ -599,8 +652,6 @@ class AuthProvider extends ChangeNotifier {
   ) async {
     switch (event) {
       case GoogleSignInAuthenticationEventSignIn(:final user):
-        // Mobile triggers GoogleSignIn.instance.authenticate() directly inside
-        // loginWithGoogle(), which also broadcasts onto authenticationEvents.
         if (GoogleSignIn.instance.supportsAuthenticate()) return;
         if (isAuthenticated || _isLoading || _googleTokenExchangeInFlight) {
           return;
@@ -686,7 +737,9 @@ class AuthProvider extends ChangeNotifier {
         username: _currentUser!.username,
         profileImageUrl: _currentUser!.profileImageUrl,
         refreshToken: auth.refreshToken,
+        accessToken: auth.accessToken,
       ));
+      await loadSavedAccounts();
     }
     _needsUsernameSetup = auth.isNewUser;
     _errorMessage = null;
@@ -802,8 +855,6 @@ class AuthProvider extends ChangeNotifier {
     final token = _accessToken;
     if (token == null || token.isEmpty) return false;
     try {
-      // Backend: PUT /api/auth/devices/location (flat DeviceLocationRequest).
-      // /api/auth/devices/current only exists for GET and is blocked on web.
       final location = await DeviceLocationService.requestLocation(askPermission: askPermission);
       final response = await http.put(
         Uri.parse('$baseUrl/devices/location'),
@@ -847,7 +898,7 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> logout() async {
+  Future<void> logout({bool removeSaved = false}) async {
     final token = _accessToken;
     if (token != null && token.isNotEmpty) {
       try {
@@ -873,9 +924,12 @@ class AuthProvider extends ChangeNotifier {
     }
     if (userId != null && userId.isNotEmpty) {
       await CacheService.clearUser(userId);
-      await AccountManager.removeAccount(userId);
+      if (removeSaved) {
+        await AccountManager.removeAccount(userId);
+      }
     }
     await AccountManager.clearActiveUserId();
+    await loadSavedAccounts();
     E2eeService.instance.clearMemoryCaches();
     PresenceService().clear();
     CallRegistry().clear();
@@ -892,12 +946,9 @@ class AuthProvider extends ChangeNotifier {
         ).timeout(const Duration(seconds: 5));
       } catch (_) {}
     }
-    await logout();
+    await logout(removeSaved: true);
   }
 
-  /// Switches to a different already-saved account using its stored refresh
-  /// token. Returns true on success. The caller should reset the
-  /// ConversationProvider after switching.
   Future<bool> switchToAccount(String userId) async {
     final saved = await AccountManager.getAccount(userId);
     if (saved == null || saved.refreshToken.isEmpty) return false;
@@ -914,18 +965,19 @@ class AuthProvider extends ChangeNotifier {
         final auth = AuthResponse.fromJson(json.decode(response.body));
         await _saveTokens(auth.accessToken, auth.refreshToken);
         await _fetchUserProfile(auth.accessToken);
-        // Update the stored refresh token so next switch also works.
         await AccountManager.updateAccount(
           userId: userId,
           refreshToken: auth.refreshToken,
           username: _currentUser?.username,
           profileImageUrl: _currentUser?.profileImageUrl,
+          accessToken: auth.accessToken,
         );
         await AccountManager.setActiveUserId(userId);
+        await loadSavedAccounts();
         _isLoading = false; notifyListeners(); return true;
       }
-      // Refresh failed — the saved session expired. Remove it.
       await AccountManager.removeAccount(userId);
+      await loadSavedAccounts();
       _isLoading = false; notifyListeners(); return false;
     } catch (e) {
       debugPrint('switchToAccount error: $e');
@@ -933,9 +985,6 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// Switches from the current account to [userId] WITHOUT calling `/logout`
-  /// on the server, so the current account's refresh token stays valid and
-  /// the user can switch back and forth freely.
   Future<bool> switchAccount(String userId, ConversationProviderResetter? resetter) async {
     final oldUserId = currentUserId;
     final oldRt = _refreshToken;
@@ -945,6 +994,7 @@ class AuthProvider extends ChangeNotifier {
         refreshToken: oldRt,
         username: _currentUser?.username,
         profileImageUrl: _currentUser?.profileImageUrl,
+        accessToken: _accessToken,
       );
     }
 
@@ -961,9 +1011,6 @@ class AuthProvider extends ChangeNotifier {
     return ok;
   }
 
-  /// Clears the local active session tokens and in-memory state WITHOUT
-  /// calling `/logout` on the server and WITHOUT removing the account from
-  /// the saved accounts list. Used when "Add account" is tapped.
   Future<void> softLogout() async {
     final oldUserId = currentUserId;
     final oldRt = _refreshToken;
@@ -973,6 +1020,7 @@ class AuthProvider extends ChangeNotifier {
         refreshToken: oldRt,
         username: _currentUser?.username,
         profileImageUrl: _currentUser?.profileImageUrl,
+        accessToken: _accessToken,
       );
     }
     final prefs = await SharedPreferences.getInstance();
@@ -986,6 +1034,7 @@ class AuthProvider extends ChangeNotifier {
     _currentUser = null;
     _needsUsernameSetup = false;
     _errorMessage = null;
+    await loadSavedAccounts();
     E2eeService.instance.clearMemoryCaches();
     PresenceService().clear();
     CallRegistry().clear();

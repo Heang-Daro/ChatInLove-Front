@@ -1,14 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import '../../util/AnimatedComponents.dart';
 import '../message/ConversationTile.dart';
 
-class PrivateChat extends StatelessWidget {
+class PrivateChat extends StatefulWidget {
   final List<ConversationResponse> chats;
+
   const PrivateChat({super.key, required this.chats});
+
+  @override
+  State<PrivateChat> createState() => _PrivateChatState();
+}
+
+class _PrivateChatState extends State<PrivateChat>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
 
   Future<void> _refresh(BuildContext context) async {
     final authProvider = Provider.of<AuthProvider>(context, listen: false);
@@ -18,20 +29,20 @@ class PrivateChat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // watch so the list rebuilds when the user loads
+    super.build(context);
     final currentUserId = context.watch<AuthProvider>().currentUserId ?? "";
     final isLoading = context.watch<ConversationProvider>().isLoading;
 
-    if (isLoading && chats.isEmpty) {
+    if (isLoading && widget.chats.isEmpty) {
       return const ConversationListSkeleton();
     }
 
-    if (chats.isEmpty) {
+    if (widget.chats.isEmpty) {
       return const Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.lock_outline, size: 64, color: Colors.grey),
+            Icon(Icons.lock_outline_rounded, size: 60, color: Colors.grey),
             SizedBox(height: 12),
             Text(
               "No private chats found",
@@ -51,12 +62,14 @@ class PrivateChat extends StatelessWidget {
       color: Colors.pinkAccent,
       onRefresh: () => _refresh(context),
       child: ListView.builder(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        itemCount: chats.length,
+        key: const PageStorageKey('private_chats_list'),
+        physics:
+            const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        itemCount: widget.chats.length,
         itemBuilder: (context, index) {
           return ConversationTile(
-            chat: chats[index],
+            chat: widget.chats[index],
             currentUserId: currentUserId,
           );
         },

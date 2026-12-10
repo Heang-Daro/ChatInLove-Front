@@ -1,66 +1,90 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// A single saved account stored on the device.
+/// A single saved account profile stored securely on the device.
 class SavedAccount {
   final String userId;
   final String email;
   final String username;
+  final String? name;
   final String? profileImageUrl;
-  /// The refresh token is stored so the session can be restored without
+
+  /// The refresh token stored securely so the session can be restored without
   /// asking for the password again.
   final String refreshToken;
+
+  /// Optional auth token.
+  final String? accessToken;
 
   const SavedAccount({
     required this.userId,
     required this.email,
     required this.username,
+    this.name,
     this.profileImageUrl,
     required this.refreshToken,
+    this.accessToken,
   });
+
+  String get displayName {
+    if (name != null && name!.trim().isNotEmpty) return name!.trim();
+    if (username.trim().isNotEmpty) return username.trim();
+    return email;
+  }
 
   Map<String, dynamic> toJson() => {
         'userId': userId,
         'email': email,
         'username': username,
+        'name': name,
         'profileImageUrl': profileImageUrl,
         'refreshToken': refreshToken,
+        'accessToken': accessToken,
       };
 
   factory SavedAccount.fromJson(Map<String, dynamic> j) => SavedAccount(
         userId: j['userId']?.toString() ?? '',
         email: j['email']?.toString() ?? '',
         username: j['username']?.toString() ?? '',
-        profileImageUrl: j['profileImageUrl']?.toString(),
+        name: j['name']?.toString(),
+        profileImageUrl:
+            j['profileImageUrl']?.toString() ?? j['avatarUrl']?.toString(),
         refreshToken: j['refreshToken']?.toString() ?? '',
+        accessToken: j['accessToken']?.toString(),
       );
 
   SavedAccount copyWith({
+    String? email,
     String? username,
+    String? name,
     String? profileImageUrl,
     String? refreshToken,
+    String? accessToken,
   }) =>
       SavedAccount(
         userId: userId,
-        email: email,
+        email: email ?? this.email,
         username: username ?? this.username,
+        name: name ?? this.name,
         profileImageUrl: profileImageUrl ?? this.profileImageUrl,
         refreshToken: refreshToken ?? this.refreshToken,
+        accessToken: accessToken ?? this.accessToken,
       );
 }
 
-/// Manages a list of saved accounts on this device.
-///
-/// • When a user logs in successfully, call [saveAccount] to persist them.
-/// • When a user logs out of only the current account, call [removeAccount].
-/// • To switch, call [getAccount] to get the refresh token, restore the
-///   session in [AuthProvider], and call [setActiveUserId].
+/// Manages a list of saved accounts on this device using FlutterSecureStorage.
 class AccountManager {
   AccountManager._();
 
-  static const _listKey = 'saved_accounts_v1';
-  static const _activeKey = 'active_account_id';
+  static const _secureStorage = FlutterSecureStorage();
+  static const _listKey = 'saved_accounts_secure_v1';
+  static const _activeKey = 'active_account_id_secure_v1';
+
+  // Legacy keys for fallback migration
+  static const _legacyListKey = 'saved_accounts_v1';
+  static const _legacyActiveKey = 'active_account_id';
 
   // ---------------------------------------------------------------------------
   // Read
@@ -68,8 +92,14 @@ class AccountManager {
 
   static Future<List<SavedAccount>> getAll() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_listKey);
+      String? raw = await _secureStorage.read(key: _listKey);
+      if (raw == null || raw.isEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        raw = prefs.getString(_legacyListKey);
+        if (raw != null && raw.isNotEmpty) {
+          await _secureStorage.write(key: _listKey, value: raw);
+        }
+      }
       if (raw == null || raw.isEmpty) return [];
       final list = json.decode(raw) as List<dynamic>;
       return list
@@ -83,8 +113,16 @@ class AccountManager {
   }
 
   static Future<String?> getActiveUserId() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_activeKey);
+    try {
+      String? activeId = await _secureStorage.read(key: _activeKey);
+      if (activeId == null || activeId.isEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        activeId = prefs.getString(_legacyActiveKey);
+      }
+      return activeId;
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<SavedAccount?> getAccount(String userId) async {
@@ -118,36 +156,46 @@ class AccountManager {
   }
 
   static Future<void> setActiveUserId(String userId) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_activeKey, userId);
+    try {
+      await _secureStorage.write(key: _activeKey, value: userId);
+    } catch (e) {
+      debugPrint('AccountManager.setActiveUserId error: $e');
+    }
   }
 
   static Future<void> clearActiveUserId() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_activeKey);
+    try {
+      await _secureStorage.delete(key: _activeKey);
+    } catch (e) {
+      debugPrint('AccountManager.clearActiveUserId error: $e');
+    }
   }
 
-  /// Updates only the mutable fields (profile picture, username, token)
-  /// without replacing the whole record.
+  /// Updates only the mutable fields without replacing the whole record.
   static Future<void> updateAccount({
     required String userId,
+    String? email,
     String? username,
+    String? name,
     String? profileImageUrl,
     String? refreshToken,
+    String? accessToken,
   }) async {
     final all = await getAll();
     final idx = all.indexWhere((a) => a.userId == userId);
     if (idx < 0) return;
     all[idx] = all[idx].copyWith(
+      email: email,
       username: username,
+      name: name,
       profileImageUrl: profileImageUrl,
       refreshToken: refreshToken,
+      accessToken: accessToken,
     );
     await _persist(all);
   }
 
-  /// Removes a saved account. Does NOT touch the active-account pointer —
-  /// the caller must handle switching to another account.
+  /// Removes a saved account.
   static Future<void> removeAccount(String userId) async {
     final all = await getAll();
     all.removeWhere((a) => a.userId == userId);
@@ -155,10 +203,13 @@ class AccountManager {
   }
 
   static Future<void> _persist(List<SavedAccount> accounts) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _listKey,
-      json.encode(accounts.map((a) => a.toJson()).toList()),
-    );
+    try {
+      await _secureStorage.write(
+        key: _listKey,
+        value: json.encode(accounts.map((a) => a.toJson()).toList()),
+      );
+    } catch (e) {
+      debugPrint('AccountManager._persist error: $e');
+    }
   }
 }

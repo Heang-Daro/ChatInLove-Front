@@ -200,7 +200,6 @@ class _ConversationBodyState extends State<ConversationBody> {
         return SystemMessageBubble(message: message);
 
       case MessageType.TEXT:
-      default:
         final isEditingThis = _editingMessageId == message.id;
 
         if (isEditingThis) {
@@ -760,23 +759,24 @@ class _ConversationBodyState extends State<ConversationBody> {
                       alignment: isMe
                           ? Alignment.centerRight
                           : Alignment.centerLeft,
-                      child: GestureDetector(
-                        onTap: message.isFailed && isMe
-                            ? () => convoProvider.retrySendMessage(
-                                  authProvider,
-                                  message.id,
-                                )
-                            : null,
-                        onLongPress: isPendingOrFailed
-                            ? null
-                            : () => MessageOptionsSheet.showOptions(
-                                  context: context,
-                                  message: message,
-                                  isMe: isMe,
-                                  onStartEditing: () => _startEditing(message),
-                                ),
-                        child: Container(
-                          margin: const EdgeInsets.symmetric(vertical: 4),
+                      child: Builder(
+                        builder: (bubbleContext) => GestureDetector(
+                          onTap: message.isFailed && isMe
+                              ? () => convoProvider.retrySendMessage(
+                                    authProvider,
+                                    message.id,
+                                  )
+                              : null,
+                          onLongPress: isPendingOrFailed
+                              ? null
+                              : () => MessageOptionsSheet.showOptions(
+                                    context: bubbleContext,
+                                    message: message,
+                                    isMe: isMe,
+                                    onStartEditing: () => _startEditing(message),
+                                  ),
+                          child: Container(
+                              margin: const EdgeInsets.symmetric(vertical: 4),
                             padding: isMedia
                                 ? EdgeInsets.zero
                                 : const EdgeInsets.symmetric(
@@ -916,6 +916,7 @@ class _ConversationBodyState extends State<ConversationBody> {
                           ),
                         ),
                       ),
+                    ),
                     if (!isMe &&
                         message.metadata?.buttons != null &&
                         message.metadata!.buttons!.isNotEmpty)

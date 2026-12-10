@@ -7,8 +7,10 @@ import 'package:provider/provider.dart';
 import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
-import '../../util/AppBarStyle.dart';
+import 'package:love_in_chat/theme/app_colors.dart';
 
+/// Refactored Material 3 Privacy and Security Management Screen.
+/// Preserves all AuthProvider API bindings, profile update, and password change logic.
 class PrivacySecurityScreen extends StatefulWidget {
   const PrivacySecurityScreen({super.key});
 
@@ -24,6 +26,7 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
   final _currentPasswordController = TextEditingController();
   final _newPasswordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
+
   bool _loadingProfile = true;
   bool _savingProfile = false;
   bool _changingPassword = false;
@@ -50,13 +53,11 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
     super.dispose();
   }
 
-  /// Load the principal directly before showing editable account data. This
-  /// avoids initializing the form from an old or partially loaded in-memory user.
   Future<void> _loadProfileFromServer() async {
     final auth = context.read<AuthProvider>();
     try {
       final response = await auth.authorizedRequest((token) => http.get(
-            Uri.parse('${REST_URL}/api/auth/principal'),
+            Uri.parse('$REST_URL/api/auth/principal'),
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer $token',
@@ -114,23 +115,26 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
   }
 
   void _showMessage(String message, {required bool isError}) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.redAccent : Colors.pinkAccent,
+        content: Text(message, style: const TextStyle(fontWeight: FontWeight.w500)),
+        backgroundColor: isError ? Colors.redAccent : AppColors.primary,
         behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ));
   }
 
   InputDecoration _decoration(String label, IconData icon, {Widget? suffix}) => InputDecoration(
         labelText: label,
-        prefixIcon: Icon(icon, color: Colors.pinkAccent),
+        prefixIcon: Icon(icon, color: AppColors.primary),
         suffixIcon: suffix,
+        filled: true,
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: Colors.pinkAccent, width: 1.5),
+          borderSide: const BorderSide(color: AppColors.primary, width: 1.8),
         ),
       );
 
@@ -148,7 +152,7 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
         validator: validator ?? (value) => (value == null || value.isEmpty) ? 'Enter $label' : null,
         decoration: _decoration(
           label,
-          Icons.lock_outline,
+          Icons.lock_outline_rounded,
           suffix: IconButton(
             tooltip: hidden ? 'Show $label' : 'Hide $label',
             onPressed: toggle,
@@ -159,20 +163,30 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
     return Scaffold(
-      appBar: AppBarStyle.build(title: 'Privacy and Security'),
+      backgroundColor: colorScheme.surfaceContainerLowest,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        title: const Text(
+          'Privacy & Security',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
+        ),
+      ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: [
-          const Text(
-            'Manage your personal information and protect your account.',
-            style: TextStyle(color: Colors.grey, height: 1.4),
-          ),
-          const SizedBox(height: 18),
-          _sectionCard(
-            icon: Icons.person_outline,
-            title: 'Personal information',
-            subtitle: 'Update the name and email associated with your account.',
+          // ── 1. PERSONAL INFORMATION SECTION ──────────────────────────────
+          const _SectionHeader(title: 'PERSONAL INFORMATION'),
+          const SizedBox(height: 8),
+          _SettingsFormCard(
+            icon: Icons.person_outline_rounded,
+            title: 'Personal Details',
+            subtitle: 'Update username and email address',
             child: Form(
               key: _profileFormKey,
               child: Column(
@@ -187,7 +201,7 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
                       if (text.length < 2 || text.length > 50) return 'Use 2 to 50 characters';
                       return null;
                     },
-                    decoration: _decoration('Username', Icons.person_outline),
+                    decoration: _decoration('Username', Icons.alternate_email_rounded),
                   ),
                   const SizedBox(height: 14),
                   TextFormField(
@@ -207,40 +221,48 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
                   const SizedBox(height: 18),
                   SizedBox(
                     width: double.infinity,
+                    height: 48,
                     child: FilledButton.icon(
                       onPressed: _loadingProfile || _savingProfile ? null : _saveProfile,
                       style: FilledButton.styleFrom(
-                        backgroundColor: Colors.pinkAccent,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        backgroundColor: AppColors.primary,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                       ),
                       icon: _loadingProfile || _savingProfile
                           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                          : const Icon(Icons.save_outlined),
-                      label: Text(_loadingProfile ? 'Loading information...' : _savingProfile ? 'Saving...' : 'Save information'),
+                          : const Icon(Icons.save_rounded, size: 18),
+                      label: Text(
+                        _loadingProfile ? 'Loading...' : (_savingProfile ? 'Saving...' : 'Save Changes'),
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 16),
-          _sectionCard(
-            icon: Icons.password_outlined,
-            title: 'Change password',
-            subtitle: 'Confirm your current password before choosing a new one.',
+          const SizedBox(height: 20),
+
+          // ── 2. SECURITY & PASSWORD SECTION ────────────────────────────────
+          const _SectionHeader(title: 'SECURITY & PASSWORD'),
+          const SizedBox(height: 8),
+          _SettingsFormCard(
+            icon: Icons.password_rounded,
+            title: 'Change Password',
+            subtitle: 'Confirm current password before choosing a new one',
             child: Form(
               key: _passwordFormKey,
               child: Column(
                 children: [
                   _passwordField(
-                    label: 'your current password',
+                    label: 'Current password',
                     controller: _currentPasswordController,
                     hidden: _hideCurrentPassword,
                     toggle: () => setState(() => _hideCurrentPassword = !_hideCurrentPassword),
                   ),
                   const SizedBox(height: 14),
                   _passwordField(
-                    label: 'a new password',
+                    label: 'New password',
                     controller: _newPasswordController,
                     hidden: _hideNewPassword,
                     toggle: () => setState(() => _hideNewPassword = !_hideNewPassword),
@@ -252,7 +274,7 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
                   ),
                   const SizedBox(height: 14),
                   _passwordField(
-                    label: 'your new password again',
+                    label: 'Confirm new password',
                     controller: _confirmPasswordController,
                     hidden: _hideConfirmPassword,
                     toggle: () => setState(() => _hideConfirmPassword = !_hideConfirmPassword),
@@ -261,61 +283,158 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
                   const SizedBox(height: 18),
                   SizedBox(
                     width: double.infinity,
+                    height: 48,
                     child: OutlinedButton.icon(
                       onPressed: _changingPassword ? null : _changePassword,
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.pinkAccent,
-                        side: const BorderSide(color: Colors.pinkAccent),
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        foregroundColor: AppColors.primary,
+                        side: const BorderSide(color: AppColors.primary),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                       ),
                       icon: _changingPassword
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.pinkAccent))
-                          : const Icon(Icons.lock_reset_outlined),
-                      label: Text(_changingPassword ? 'Changing...' : 'Change password'),
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary))
+                          : const Icon(Icons.lock_reset_rounded, size: 18),
+                      label: Text(
+                        _changingPassword ? 'Changing...' : 'Change Password',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 18),
-          const ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.info_outline, color: Colors.pinkAccent),
-            title: Text('Password tips'),
-            subtitle: Text('Use at least 8 characters and avoid reusing a password from another account.'),
+          const SizedBox(height: 20),
+
+          // ── 3. SECURITY NOTICE & TIPS ─────────────────────────────────────
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: colorScheme.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.3)),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.12),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.security_rounded, color: AppColors.primary, size: 22),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Security Tip',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Use at least 8 characters with letters & numbers. Your security key is stored safely.',
+                        style: TextStyle(fontSize: 12.5, height: 1.35, color: colorScheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _sectionCard({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required Widget child,
-  }) => Card(
-        elevation: 1,
-        clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+// ── Section Header Component ────────────────────────────────────────────────
+class _SectionHeader extends StatelessWidget {
+  final String title;
+
+  const _SectionHeader({required this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+          letterSpacing: 0.8,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+// ── Grouped Form Section Card Container ─────────────────────────────────────
+class _SettingsFormCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Widget child;
+
+  const _SettingsFormCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colorScheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  Icon(icon, color: Colors.pinkAccent),
-                  const SizedBox(width: 10),
-                  Expanded(child: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
-                ],
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, color: AppColors.primary, size: 20),
               ),
-              const SizedBox(height: 6),
-              Text(subtitle, style: const TextStyle(color: Colors.grey, height: 1.35)),
-              const SizedBox(height: 18),
-              child,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, height: 1.3),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant, height: 1.35),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
-        ),
-      );
+          const SizedBox(height: 16),
+          child,
+        ],
+      ),
+    );
+  }
 }

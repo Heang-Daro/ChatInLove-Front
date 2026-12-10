@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../model/Response/BotResponse.dart';
 import '../../provider/AuthProvider.dart';
 import '../../service/BotService.dart';
+import '../../theme/app_colors.dart';
+import '../../util/BotBadge.dart';
 
 class _CommandPair {
   final TextEditingController command;
@@ -33,6 +36,8 @@ class _RulePair {
   }
 }
 
+/// Refactored Material 3 Bot Configuration & Creation Form.
+/// Features a real-time Live Identity Preview header and grouped section cards.
 class BotFormScreen extends StatefulWidget {
   final BotResponse? existingBot;
 
@@ -58,6 +63,7 @@ class _BotFormScreenState extends State<BotFormScreen> {
   bool _isActive = true;
   bool _usernameManuallyEdited = false;
   bool _saving = false;
+  bool _showToken = false;
   String? _error;
 
   @override
@@ -127,6 +133,7 @@ class _BotFormScreenState extends State<BotFormScreen> {
       helperMaxLines: 2,
       errorMaxLines: 2,
       prefixText: prefix,
+      filled: true,
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
     );
   }
@@ -207,149 +214,224 @@ class _BotFormScreenState extends State<BotFormScreen> {
   @override
   Widget build(BuildContext context) {
     final bot = widget.existingBot;
-    final colors = Theme.of(context).colorScheme;
+    final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
+      backgroundColor: colorScheme.surfaceContainerLowest,
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         title: Text(
           widget.isEditing
-              ? 'Settings • @${bot!.username}'
+              ? 'Bot Settings'
               : 'Create New Bot',
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
         ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _saving
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : FilledButton(
+                    onPressed: _submit,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    ),
+                    child: Text(
+                      widget.isEditing ? 'Save' : 'Create',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+          ),
+        ],
       ),
       body: Form(
         key: _formKey,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
           children: [
             if (_error != null) ...[
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: colors.errorContainer,
-                  borderRadius: BorderRadius.circular(12),
+                  color: colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(14),
                 ),
                 child: Text(
                   _error!,
-                  style: TextStyle(color: colors.onErrorContainer),
+                  style: TextStyle(color: colorScheme.onErrorContainer, fontSize: 13.5),
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
             ],
-            if (widget.isEditing) ...[
-              Card(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: SwitchListTile(
-                  title: const Text('Bot Active'),
-                  subtitle: const Text('Enable or pause bot replies & webhooks'),
-                  value: _isActive,
-                  activeThumbColor: Colors.pinkAccent,
-                  onChanged: (v) => setState(() => _isActive = v),
-                ),
-              ),
-              const SizedBox(height: 14),
-            ],
-            Text(
-              'Basic Information',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: Colors.pinkAccent,
-                  ),
+
+            // ── 1. Live Bot Identity Preview Header ──────────────────────────
+            _LiveBotIdentityHeader(
+              nameController: _nameCtrl,
+              usernameController: _usernameCtrl,
+              existingBot: bot,
+              isActive: _isActive,
             ),
-            const SizedBox(height: 10),
-            TextFormField(
-              controller: _nameCtrl,
-              textInputAction: TextInputAction.next,
-              onChanged: (val) {
-                if (!widget.isEditing && !_usernameManuallyEdited) {
-                  _usernameCtrl.text = _suggestBotUsername(val);
-                }
-              },
-              decoration: _dec('Bot Name', hint: 'Love Helper'),
-              validator: (v) =>
-                  (v == null || v.trim().isEmpty) ? 'Enter a bot name' : null,
-            ),
-            if (!widget.isEditing) ...[
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: _usernameCtrl,
-                textInputAction: TextInputAction.next,
-                onChanged: (val) {
-                  _usernameManuallyEdited = val.trim().isNotEmpty;
-                },
-                decoration: _dec(
-                  'Username',
-                  hint: 'love_helper_bot',
-                  prefix: '@',
-                  helper: 'Auto-filled from Bot Name (5-50 lowercase a-z, 0-9, _, ends with _bot)',
+            const SizedBox(height: 20),
+
+            // ── 2. Bot Identity Group ────────────────────────────────────────
+            const _FormSectionLabel(title: 'BOT IDENTITY'),
+            const SizedBox(height: 8),
+            _FormGroupCard(
+              children: [
+                TextFormField(
+                  controller: _nameCtrl,
+                  textInputAction: TextInputAction.next,
+                  onChanged: (val) {
+                    if (!widget.isEditing && !_usernameManuallyEdited) {
+                      _usernameCtrl.text = _suggestBotUsername(val);
+                    }
+                  },
+                  decoration: _dec('Bot Name', hint: 'Love Helper'),
+                  validator: (v) =>
+                      (v == null || v.trim().isEmpty) ? 'Enter a bot name' : null,
                 ),
-                validator: (v) {
-                  final u = _normalizeBotUsername(v ?? '');
-                  if (!RegExp(r'^[a-z0-9_]{5,50}$').hasMatch(u) ||
-                      !u.endsWith('_bot')) {
-                    return 'Use 5-50 lowercase letters, numbers, or _ ending with _bot';
-                  }
-                  return null;
-                },
-              ),
-            ],
-            const SizedBox(height: 14),
-            TextFormField(
-              controller: _descCtrl,
-              maxLines: 3,
-              decoration: _dec(
-                'Description (optional)',
-                hint: 'Helps plan dates and reminders',
-              ),
-            ),
-            if (widget.isEditing) ...[
-              const SizedBox(height: 22),
-              Text(
-                'Webhook Configuration',
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: Colors.pinkAccent,
+                if (!widget.isEditing) ...[
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: _usernameCtrl,
+                    textInputAction: TextInputAction.next,
+                    onChanged: (val) {
+                      _usernameManuallyEdited = val.trim().isNotEmpty;
+                    },
+                    decoration: _dec(
+                      'Username',
+                      hint: 'love_helper_bot',
+                      prefix: '@',
+                      helper: '5-50 lowercase a-z, 0-9, _, ends with _bot',
                     ),
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: _webhookCtrl,
-                keyboardType: TextInputType.url,
-                decoration: _dec(
-                  'Webhook URL',
-                  hint: 'https://your-server.com/webhook',
-                  helper: 'Must start with https:// (leave empty to clear)',
+                    validator: (v) {
+                      final u = _normalizeBotUsername(v ?? '');
+                      if (!RegExp(r'^[a-z0-9_]{5,50}$').hasMatch(u) ||
+                          !u.endsWith('_bot')) {
+                        return 'Use 5-50 lowercase letters, numbers, or _ ending with _bot';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _descCtrl,
+                  maxLines: 3,
+                  decoration: _dec(
+                    'Description (optional)',
+                    hint: 'Helps plan dates and reminders',
+                  ),
                 ),
-                validator: (v) {
-                  final val = v?.trim() ?? '';
-                  if (val.isNotEmpty && !val.startsWith('https://')) {
-                    return 'Webhook URL must start with https://';
-                  }
-                  return null;
-                },
+              ],
+            ),
+            const SizedBox(height: 20),
+
+            // ── 3. Authentication Token (Edit Mode Only) ────────────────────
+            if (widget.isEditing && bot?.botToken != null && bot!.botToken!.isNotEmpty) ...[
+              const _FormSectionLabel(title: 'AUTHENTICATION TOKEN'),
+              const SizedBox(height: 8),
+              _FormGroupCard(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colorScheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _showToken ? bot.botToken! : '••••••••••••••••••••••••••••••••',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(_showToken ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 20),
+                          onPressed: () => setState(() => _showToken = !_showToken),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.copy_rounded, size: 20),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: bot.botToken!));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Bot token copied to clipboard'),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: _secretCtrl,
-                decoration: _dec(
-                  bot!.hasWebhookSecret
-                      ? 'New Webhook Secret (leave blank to keep)'
-                      : 'Webhook Secret (optional)',
-                ),
+              const SizedBox(height: 20),
+            ],
+
+            // ── 4. Integration & Permissions Group ──────────────────────────
+            if (widget.isEditing) ...[
+              const _FormSectionLabel(title: 'INTEGRATION & PERMISSIONS'),
+              const SizedBox(height: 8),
+              _FormGroupCard(
+                children: [
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Bot Active Status', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
+                    subtitle: const Text('Enable or pause auto-replies & webhooks', style: TextStyle(fontSize: 12)),
+                    value: _isActive,
+                    activeTrackColor: AppColors.primary.withValues(alpha: 0.5),
+                    activeThumbColor: AppColors.primary,
+                    onChanged: (v) => setState(() => _isActive = v),
+                  ),
+                  const Divider(height: 20),
+                  TextFormField(
+                    controller: _webhookCtrl,
+                    keyboardType: TextInputType.url,
+                    decoration: _dec(
+                      'Webhook URL',
+                      hint: 'https://your-server.com/webhook',
+                      helper: 'Must start with https:// (leave empty to clear)',
+                    ),
+                    validator: (v) {
+                      final val = v?.trim() ?? '';
+                      if (val.isNotEmpty && !val.startsWith('https://')) {
+                        return 'Webhook URL must start with https://';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: _secretCtrl,
+                    decoration: _dec(
+                      bot!.hasWebhookSecret
+                          ? 'New Webhook Secret (leave blank to keep)'
+                          : 'Webhook Secret (optional)',
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 20),
+
+              // ── 5. Commands Section ───────────────────────────────────────
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Commands',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: Colors.pinkAccent,
-                        ),
-                  ),
+                  const _FormSectionLabel(title: 'COMMANDS'),
                   TextButton.icon(
                     onPressed: () {
                       setState(() {
@@ -357,71 +439,61 @@ class _BotFormScreenState extends State<BotFormScreen> {
                       });
                     },
                     icon: const Icon(Icons.add_rounded, size: 18),
-                    label: const Text('Add Command'),
+                    label: const Text('Add Command', style: TextStyle(fontWeight: FontWeight.bold)),
                   ),
                 ],
               ),
+              const SizedBox(height: 6),
               if (_commands.isEmpty)
                 Text(
-                  'No commands yet. Tap "Add Command" to add one.',
-                  style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+                  'No custom commands configured yet.',
+                  style: TextStyle(color: colorScheme.onSurfaceVariant, fontSize: 13),
                 ),
               for (var i = 0; i < _commands.length; i++)
-                Card(
+                Container(
                   margin: const EdgeInsets.only(bottom: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.3)),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _commands[i].command,
-                                decoration: _dec('Command', hint: '/start'),
-                              ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _commands[i].command,
+                              decoration: _dec('Command', hint: '/start'),
                             ),
-                            IconButton(
-                              tooltip: 'Remove',
-                              icon: const Icon(
-                                Icons.delete_outline_rounded,
-                                color: Colors.redAccent,
-                              ),
-                              onPressed: () {
-                                setState(() {
-                                  final removed = _commands.removeAt(i);
-                                  removed.dispose();
-                                });
-                              },
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        TextFormField(
-                          controller: _commands[i].description,
-                          decoration: _dec(
-                            'Command Description',
-                            hint: 'Start bot',
                           ),
-                        ),
-                      ],
-                    ),
+                          IconButton(
+                            icon: Icon(Icons.delete_outline_rounded, color: colorScheme.error),
+                            onPressed: () {
+                              setState(() {
+                                final removed = _commands.removeAt(i);
+                                removed.dispose();
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextFormField(
+                        controller: _commands[i].description,
+                        decoration: _dec('Command Description', hint: 'Start bot'),
+                      ),
+                    ],
                   ),
                 ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 20),
+
+              // ── 6. Auto-Reply Rules Section ──────────────────────────────
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Auto-Reply Rules',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: Colors.pinkAccent,
-                        ),
-                  ),
+                  const _FormSectionLabel(title: 'AUTO-REPLY RULES'),
                   TextButton.icon(
                     onPressed: () {
                       setState(() {
@@ -429,90 +501,235 @@ class _BotFormScreenState extends State<BotFormScreen> {
                       });
                     },
                     icon: const Icon(Icons.add_rounded, size: 18),
-                    label: const Text('Add Rule'),
+                    label: const Text('Add Rule', style: TextStyle(fontWeight: FontWeight.bold)),
                   ),
                 ],
               ),
+              const SizedBox(height: 6),
               if (_rules.isEmpty)
                 Text(
-                  'No auto-reply rules yet. Tap "Add Rule" to add one.',
-                  style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+                  'No auto-reply rules configured yet.',
+                  style: TextStyle(color: colorScheme.onSurfaceVariant, fontSize: 13),
                 ),
               for (var i = 0; i < _rules.length; i++)
-                Card(
+                Container(
                   margin: const EdgeInsets.only(bottom: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.3)),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _rules[i].trigger,
-                                decoration: _dec('Trigger', hint: '/start'),
-                              ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _rules[i].trigger,
+                              decoration: _dec('Trigger', hint: 'hello'),
                             ),
-                            IconButton(
-                              tooltip: 'Remove',
-                              icon: const Icon(
-                                Icons.delete_outline_rounded,
-                                color: Colors.redAccent,
-                              ),
-                              onPressed: () {
-                                setState(() {
-                                  final removed = _rules.removeAt(i);
-                                  removed.dispose();
-                                });
-                              },
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        TextFormField(
-                          controller: _rules[i].response,
-                          maxLines: 2,
-                          decoration: _dec('Response', hint: 'Welcome!'),
-                        ),
-                      ],
-                    ),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.delete_outline_rounded, color: colorScheme.error),
+                            onPressed: () {
+                              setState(() {
+                                final removed = _rules.removeAt(i);
+                                removed.dispose();
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextFormField(
+                        controller: _rules[i].response,
+                        maxLines: 2,
+                        decoration: _dec('Response', hint: 'Hello! How can I help you?'),
+                      ),
+                    ],
                   ),
                 ),
             ],
             const SizedBox(height: 24),
             SizedBox(
-              height: 52,
+              height: 48,
               child: FilledButton(
                 onPressed: _saving ? null : _submit,
                 style: FilledButton.styleFrom(
-                  backgroundColor: Colors.pinkAccent,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
+                  backgroundColor: AppColors.primary,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
                 child: _saving
                     ? const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.4,
-                          color: Colors.white,
-                        ),
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                       )
                     : Text(
                         widget.isEditing ? 'Save Settings' : 'Create Bot',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                        ),
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                       ),
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ── Live Bot Identity Preview Header ────────────────────────────────────────
+class _LiveBotIdentityHeader extends StatelessWidget {
+  final TextEditingController nameController;
+  final TextEditingController usernameController;
+  final BotResponse? existingBot;
+  final bool isActive;
+
+  const _LiveBotIdentityHeader({
+    required this.nameController,
+    required this.usernameController,
+    required this.existingBot,
+    required this.isActive,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return AnimatedBuilder(
+      animation: Listenable.merge([nameController, usernameController]),
+      builder: (context, child) {
+        final name = nameController.text.trim().isNotEmpty
+            ? nameController.text.trim()
+            : (existingBot?.name ?? 'Bot Name');
+        final username = usernameController.text.trim().isNotEmpty
+            ? usernameController.text.trim()
+            : (existingBot?.username ?? 'bot_username');
+
+        return Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: colorScheme.surface,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: colorScheme.outlineVariant.withValues(alpha: 0.35),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.03),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(2.5),
+                decoration: const BoxDecoration(
+                  gradient: AppColors.brandGradient,
+                  shape: BoxShape.circle,
+                ),
+                child: const CircleAvatar(
+                  radius: 26,
+                  backgroundColor: Colors.white,
+                  child: Icon(
+                    Icons.smart_toy_rounded,
+                    color: AppColors.primary,
+                    size: 28,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                              height: 1.3,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const BotBadge(),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      username.startsWith('@') ? username : '@$username',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: colorScheme.onSurfaceVariant,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+// ── Form Section Label Component ─────────────────────────────────────────────
+class _FormSectionLabel extends StatelessWidget {
+  final String title;
+
+  const _FormSectionLabel({required this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+          letterSpacing: 0.8,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+// ── Form Group Surface Card Container ────────────────────────────────────────
+class _FormGroupCard extends StatelessWidget {
+  final List<Widget> children;
+
+  const _FormGroupCard({required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colorScheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.3),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
       ),
     );
   }

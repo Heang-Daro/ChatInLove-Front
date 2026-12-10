@@ -493,13 +493,13 @@ class ResumableUploadManager {
         try {
           final response = await _dio.patch(
             '$REST_URL/api/media/uploads/$uploadId',
-            data: Stream.fromIterable([chunkData]),
+            data: kIsWeb ? chunkData : Stream.fromIterable([chunkData]),
             options: Options(
               headers: {
                 'Authorization': 'Bearer $token',
                 'Upload-Offset': currentOffset.toString(),
                 'Content-Type': 'application/octet-stream',
-                'Content-Length': chunkData.length.toString(),
+                if (!kIsWeb) 'Content-Length': chunkData.length.toString(),
               },
             ),
           );

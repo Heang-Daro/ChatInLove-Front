@@ -448,13 +448,19 @@ class EncryptedMediaService {
         '${tmpDir.path}${Platform.pathSeparator}e2ee_out_${_uuid.v4()}.enc';
     final inPath = plainFile.absolute.path;
 
+    final inPathStr = inPath;
+    final outPathStr = outPath;
+    final keyBytesLocal = keyBytes;
+    final baseIvLocal = baseIv;
+    final chunkSizeLocal = chunkSize;
+
     final stats = await Isolate.run(
       () => encryptFileChunked(
-        inputPath: inPath,
-        outputPath: outPath,
-        keyBytes: keyBytes,
-        baseIvBytes: baseIv,
-        chunkSize: chunkSize,
+        inputPath: inPathStr,
+        outputPath: outPathStr,
+        keyBytes: keyBytesLocal,
+        baseIvBytes: baseIvLocal,
+        chunkSize: chunkSizeLocal,
       ),
     );
 
@@ -749,7 +755,7 @@ class EncryptedMediaService {
 
       try {
         final resolvedUrl = resolveFileUrl(descriptor.mediaUrl);
-        final downloaded = await ResumableDownloader().download(
+        File? downloaded = await ResumableDownloader().download(
           fileUrl: resolvedUrl,
           fileName: encFile.uri.pathSegments.last,
           targetFileOverride: encFile,
@@ -761,8 +767,24 @@ class EncryptedMediaService {
           onProgress: (p) => onProgress?.call(p * 0.85),
         );
         if (downloaded == null || !await downloaded.exists()) {
+          final fallbackBytes = await ResumableDownloader().downloadBytes(
+            fileUrl: resolvedUrl,
+            accessToken: authProvider.accessToken,
+            onRefreshToken: () async {
+              final ok = await authProvider.refreshAccessToken();
+              return ok ? authProvider.accessToken : null;
+            },
+          );
+          if (fallbackBytes != null && fallbackBytes.isNotEmpty) {
+            await encFile.writeAsBytes(fallbackBytes, flush: true);
+            downloaded = encFile;
+            onProgress?.call(0.85);
+          }
+        }
+        if (downloaded == null || !await downloaded.exists()) {
           return null;
         }
+        final encryptedBlobPath = downloaded.path;
 
         final keyBytes = base64Decode(descriptor.aesKey);
         final ivRaw = base64Decode(descriptor.iv);
@@ -770,14 +792,21 @@ class EncryptedMediaService {
           throw const MediaIntegrityException('Invalid E2EE media key or IV.');
         }
 
+        final encryptedBlobPathStr = encryptedBlobPath;
+        final decTmpFilePathStr = decTmpFile.path;
+        final keyBytesLocal = keyBytes;
+        final ivRawLocal = ivRaw;
+        final expectedSha256Str = descriptor.sha256Checksum;
+        final chunkSizeLocal = descriptor.chunkSize;
+
         await Isolate.run(
           () => verifyAndDecryptFileChunked(
-            encPath: downloaded.path,
-            outputPath: decTmpFile.path,
-            keyBytes: keyBytes,
-            baseIvBytes: ivRaw,
-            expectedSha256: descriptor.sha256Checksum,
-            chunkSize: descriptor.chunkSize,
+            encPath: encryptedBlobPathStr,
+            outputPath: decTmpFilePathStr,
+            keyBytes: keyBytesLocal,
+            baseIvBytes: ivRawLocal,
+            expectedSha256: expectedSha256Str,
+            chunkSize: chunkSizeLocal,
           ),
         );
 

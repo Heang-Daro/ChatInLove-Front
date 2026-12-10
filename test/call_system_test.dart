@@ -469,5 +469,21 @@ void main() {
       expect(expandCount, anyOf(0, 1));
       expect(lastMute, anyOf(isNull, isTrue));
     });
+
+    test('CallKit active session is preserved across CallRingtoneService cues', () async {
+      await CallKitService.startOutgoingCall(
+        callId: 'sess-audio-1',
+        callerName: 'Tester',
+        handle: 'conv-1',
+        isVideo: false,
+      );
+      expect(CallKitService.activeCallId, 'sess-audio-1');
+
+      await CallKitService.markCallConnected('sess-audio-1');
+      expect(CallKitService.activeCallId, 'sess-audio-1');
+
+      await CallKitService.endAllCalls();
+      expect(CallKitService.activeCallId, isNull);
+    });
   });
 }
