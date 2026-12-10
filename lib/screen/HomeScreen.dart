@@ -24,6 +24,7 @@ import '../service/pwa_install_detector.dart';
 import '../service/web_notification.dart' as web_notif;
 import '../util/PwaInstallHelper.dart';
 import '../widget/glass_create_group_button.dart';
+import '../widget/glassmorphic_bottom_nav_bar.dart';
 import 'ChatRequestScreen.dart';
 import 'ChatSearchDelegate.dart';
 import 'CreateGroupScreen.dart';
@@ -1103,89 +1104,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         )
                       : null,
-                  bottomNavigationBar: NavigationBar(
-                    indicatorColor:
-                        activeBottomBarColor.withValues(alpha: 0.22),
+                  bottomNavigationBar: GlassmorphicBottomNavBar(
                     selectedIndex: _selectedIndex,
                     onDestinationSelected: (index) =>
                         setState(() => _selectedIndex = index),
-                    destinations: [
-                      NavigationDestination(
-                        icon: Consumer2<ConversationProvider, AuthProvider>(
-                          builder: (_, convo, auth, _) {
-                            final count = convo
-                                .unreadConversationCount(auth.currentUserId);
-                            if (count == 0) {
-                              return const Icon(Icons.wechat_outlined);
-                            }
-                            return Badge(
-                              label: Text('$count'),
-                              backgroundColor: activeIconColor,
-                              child: const Icon(Icons.wechat_outlined),
-                            );
-                          },
-                        ),
-                        selectedIcon: Consumer2<ConversationProvider, AuthProvider>(
-                          builder: (_, convo, auth, _) {
-                            final count = convo
-                                .unreadConversationCount(auth.currentUserId);
-                            if (count == 0) {
-                              return Icon(Icons.wechat, color: activeIconColor);
-                            }
-                            return Badge(
-                              label: Text('$count'),
-                              backgroundColor: activeIconColor,
-                              child: Icon(Icons.wechat, color: activeIconColor),
-                            );
-                          },
-                        ),
-                        label: context.watch<LanguageProvider>().tr('nav_chats'),
-                      ),
-                      NavigationDestination(
-                        icon: Consumer<ConversationProvider>(
-                          builder: (_, convo, __) {
-                            final count = convo.incomingRequests.length;
-                            if (count == 0) {
-                              return const Icon(Icons.message_outlined);
-                            }
-                            return Badge(
-                              label: Text('$count'),
-                              backgroundColor: activeIconColor,
-                              child: const Icon(Icons.message_outlined),
-                            );
-                          },
-                        ),
-                        selectedIcon: Consumer<ConversationProvider>(
-                          builder: (_, convo, __) {
-                            final count = convo.incomingRequests.length;
-                            if (count == 0) {
-                              return Icon(Icons.message, color: activeIconColor);
-                            }
-                            return Badge(
-                              label: Text('$count'),
-                              backgroundColor: activeIconColor,
-                              child: Icon(Icons.message, color: activeIconColor),
-                            );
-                          },
-                        ),
-                        label:
-                            context.watch<LanguageProvider>().tr('nav_requests'),
-                      ),
-                      NavigationDestination(
-                        icon: const Icon(Icons.person_outline),
-                        selectedIcon:
-                            Icon(Icons.person, color: activeIconColor),
-                        label:
-                            context.watch<LanguageProvider>().tr('nav_profile'),
-                      ),
-                      NavigationDestination(
-                        icon: const Icon(Icons.settings_outlined),
-                        selectedIcon:
-                            Icon(Icons.settings, color: activeIconColor),
-                        label:
-                            context.watch<LanguageProvider>().tr('nav_settings'),
-                      ),
-                    ],
+                    activeBottomBarColor: activeBottomBarColor,
+                    activeIconColor: activeIconColor,
                   ),
                 );
               },
