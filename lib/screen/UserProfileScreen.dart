@@ -15,6 +15,7 @@ import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/theme/app_colors.dart';
 import '../util/SaveAccountPromptHelper.dart';
+import '../widget/user_qr_sheet.dart';
 import 'ConversationPage.dart';
 import 'setting_util/AccountSwitcherScreen.dart';
 import 'setting_util/account_settings_screen.dart';
@@ -305,6 +306,22 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                     onPressed: () => Navigator.pop(context),
                   )
                 : null,
+            actions: [
+              if (user != null && usernameHandle.isNotEmpty)
+                IconButton(
+                  tooltip: 'QR Code',
+                  icon: const Icon(
+                    Icons.qr_code_2_rounded,
+                    color: Colors.white,
+                  ),
+                  onPressed: () => showUserQrSheet(
+                    context: context,
+                    username: usernameHandle,
+                    displayName: displayName,
+                    profileImageUrl: avatarUrl,
+                  ),
+                ),
+            ],
             flexibleSpace: FlexibleSpaceBar(
               collapseMode: CollapseMode.pin,
               background: Stack(

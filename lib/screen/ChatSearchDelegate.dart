@@ -9,6 +9,7 @@ import 'package:love_in_chat/model/emun/ConversationStatus.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/provider/LanguageProvider.dart';
+import 'package:love_in_chat/screen/QrScannerPage.dart';
 import 'package:love_in_chat/service/ChatAppearanceService.dart';
 import 'package:love_in_chat/service/background/background_style_registry.dart';
 import 'package:love_in_chat/theme/app_colors.dart';
@@ -66,6 +67,11 @@ class ChatSearchDelegate extends SearchDelegate<UserResponse?> {
   List<Widget> buildActions(BuildContext context) {
     final lang = context.watch<LanguageProvider>();
     return [
+      IconButton(
+        tooltip: lang.tr('scan_qr_code'),
+        icon: const Icon(Icons.qr_code_scanner_rounded),
+        onPressed: () => _openQrScanner(context),
+      ),
       if (query.isNotEmpty)
         IconButton(
           tooltip: lang.tr('clear_search'),
@@ -73,6 +79,20 @@ class ChatSearchDelegate extends SearchDelegate<UserResponse?> {
           onPressed: () => query = '',
         ),
     ];
+  }
+
+  void _openQrScanner(BuildContext context) async {
+    final scannedUsername = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => const QrScannerPage(),
+      ),
+    );
+
+    if (scannedUsername != null && scannedUsername.isNotEmpty) {
+      query = scannedUsername;
+      if (!context.mounted) return;
+      showResults(context);
+    }
   }
 
   @override
