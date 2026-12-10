@@ -22,7 +22,7 @@ class ChatSettingsScreen extends StatelessWidget {
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.all(20),
         children: [
-          // ── Live Interactive Mockup Preview ───────────────────────────────
+          // ── 1. Live Interactive Mockup Preview ────────────────────────────
           Text(
             lang.tr('live_preview'),
             style: Theme.of(context).textTheme.titleSmall?.copyWith(
@@ -51,7 +51,7 @@ class ChatSettingsScreen extends StatelessWidget {
           ),
           const SizedBox(height: 24),
 
-          // ── App & Chat List Background Styles (Horizontal Carousel Client) ─
+          // ── 2. App & Chat List Background Styles (Horizontal Carousel) ────
           Text(
             lang.tr('app_background_style'),
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
@@ -78,7 +78,26 @@ class ChatSettingsScreen extends StatelessWidget {
           ),
           const SizedBox(height: 24),
 
-          // ── Conditionally Reveal Conversation Wallpaper Color Palette ──────
+          // ── 3. Chrome Color Customizer (AppBar, BottomBar & Icons) ────────
+          Divider(color: colors.outlineVariant.withValues(alpha: 0.3)),
+          const SizedBox(height: 20),
+          Text(
+            lang.tr('chrome_colors'),
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  height: 1.35,
+                ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Customize the colors of your top AppBar, BottomBar, and Navigation Icons.',
+            style: TextStyle(color: colors.onSurfaceVariant, height: 1.35),
+          ),
+          const SizedBox(height: 16),
+          _ChromeColorCustomizer(lang: lang),
+          const SizedBox(height: 24),
+
+          // ── 4. Conversation Wallpaper Colors ──────────────────────────────
           ValueListenableBuilder<String>(
             valueListenable: ChatAppearanceService.homeBackgroundStyle,
             builder: (context, currentStyleId, _) {
@@ -139,15 +158,141 @@ class ChatSettingsScreen extends StatelessWidget {
                 ChatAppearanceService.defaultBackground,
               );
               ChatAppearanceService.setHomeBackgroundStyle('animated_hearts');
+              ChatAppearanceService.resetChromeColorsToDefault();
             },
             icon: const Icon(Icons.restart_alt_rounded),
             label: Text(
-              'Reset to default',
+              lang.tr('reset_default'),
               style: const TextStyle(height: 1.35),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+// ── Chrome Color Customizer Widget ───────────────────────────────────────────
+class _ChromeColorCustomizer extends StatefulWidget {
+  final LanguageProvider lang;
+
+  const _ChromeColorCustomizer({required this.lang});
+
+  @override
+  State<_ChromeColorCustomizer> createState() => _ChromeColorCustomizerState();
+}
+
+class _ChromeColorCustomizerState extends State<_ChromeColorCustomizer> {
+  int _selectedTargetTab = 0; // 0: AppBar, 1: BottomBar, 2: Icons
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Target Selector Pills
+        Row(
+          children: [
+            _buildTabPill(
+              label: widget.lang.tr('app_bar_color'),
+              index: 0,
+            ),
+            const SizedBox(width: 8),
+            _buildTabPill(
+              label: widget.lang.tr('bottom_bar_color'),
+              index: 1,
+            ),
+            const SizedBox(width: 8),
+            _buildTabPill(
+              label: widget.lang.tr('icon_color'),
+              index: 2,
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+
+        // Color Swatches
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 200),
+          child: _selectedTargetTab == 0
+              ? ValueListenableBuilder<Color>(
+                  key: const ValueKey('appbar_swatches'),
+                  valueListenable: ChatAppearanceService.appBarColor,
+                  builder: (context, activeColor, _) => _buildColorSwatches(
+                    activeColor: activeColor,
+                    onSelectColor: ChatAppearanceService.setAppBarColor,
+                  ),
+                )
+              : _selectedTargetTab == 1
+                  ? ValueListenableBuilder<Color>(
+                      key: const ValueKey('bottombar_swatches'),
+                      valueListenable: ChatAppearanceService.bottomBarColor,
+                      builder: (context, activeColor, _) => _buildColorSwatches(
+                        activeColor: activeColor,
+                        onSelectColor: ChatAppearanceService.setBottomBarColor,
+                      ),
+                    )
+                  : ValueListenableBuilder<Color>(
+                      key: const ValueKey('icons_swatches'),
+                      valueListenable: ChatAppearanceService.iconColor,
+                      builder: (context, activeColor, _) => _buildColorSwatches(
+                        activeColor: activeColor,
+                        onSelectColor: ChatAppearanceService.setIconColor,
+                      ),
+                    ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTabPill({required String label, required int index}) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isSelected = _selectedTargetTab == index;
+
+    return GestureDetector(
+      onTap: () => setState(() => _selectedTargetTab = index),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? (isDark
+                  ? Colors.pinkAccent.withValues(alpha: 0.22)
+                  : const Color(0xFFFCE8EF))
+              : (isDark
+                  ? colors.surfaceContainerHigh
+                  : const Color(0xFFEEEEEE)),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: isSelected ? Colors.pinkAccent : colors.onSurfaceVariant,
+            fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+            fontSize: 12.5,
+            height: 1.35,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildColorSwatches({
+    required Color activeColor,
+    required ValueChanged<Color> onSelectColor,
+  }) {
+    return Wrap(
+      spacing: 12,
+      runSpacing: 12,
+      children: [
+        for (final color in ChatAppearanceService.availableColors)
+          _ColorChoice(
+            color: color,
+            selected: color.toARGB32() == activeColor.toARGB32(),
+            onTap: () => onSelectColor(color),
+          ),
+      ],
     );
   }
 }
@@ -172,8 +317,8 @@ class _ColorChoice extends StatelessWidget {
         onTap: onTap,
         customBorder: const CircleBorder(),
         child: Container(
-          width: 52,
-          height: 52,
+          width: 48,
+          height: 48,
           decoration: BoxDecoration(
             color: color,
             shape: BoxShape.circle,

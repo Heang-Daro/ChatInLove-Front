@@ -15,6 +15,7 @@ import '../service/CallOverlayController.dart';
 import '../service/CallRingtoneService.dart';
 import '../provider/LanguageProvider.dart';
 import '../service/CallRegistry.dart';
+import '../service/ChatAppearanceService.dart';
 import '../service/E2eeService.dart';
 import '../service/NotificationService.dart';
 import '../service/PresenceService.dart';
@@ -22,7 +23,7 @@ import '../service/StompService.dart';
 import '../service/pwa_install_detector.dart';
 import '../service/web_notification.dart' as web_notif;
 import '../util/PwaInstallHelper.dart';
-import '../util/AppBarStyle.dart';
+import '../widget/glass_create_group_button.dart';
 import 'ChatRequestScreen.dart';
 import 'ChatSearchDelegate.dart';
 import 'CreateGroupScreen.dart';
@@ -144,7 +145,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     const SettingScreen(),
   ];
 
-  /// បំប្លែង Nested Map (ដូចជា sdp) ឱ្យទៅជា Map<String, dynamic> សុទ្ធគ្រប់ជាន់
   Map<String, dynamic> _deepNormalizeMap(dynamic raw) {
     if (raw is Map) {
       return raw.map((k, v) => MapEntry(
@@ -227,7 +227,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         PresenceService().fetchOnlineUsers(authProvider.accessToken!);
       }
 
-      // Initialize CallKit / Web push listeners and check cold-start active calls
       final callAdapter = _callAdapter ??= createAdapter();
       callAdapter.setOnCallDismissed(conversationProvider.markCallEnded);
       callAdapter.initialize(conversationProvider.callSignaling);
@@ -257,8 +256,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               conversationProvider.callSignaling.rejectCall(payload);
             }
           } else {
-            // 'accept' or 'open': bring up IncomingCallScreen cleanly so
-            // iOS Safari/PWA always obtains mic permission under user gesture.
             if (!CallOverlayController.isShowing) {
               conversationProvider.callSignaling.emitIncomingOfferFromPush(
                 payload,
@@ -313,7 +310,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
       }
 
-      // Listen for incoming WebRTC calls and show the unified CallKit UI.
       conversationProvider.onCallBusy = (data) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -367,8 +363,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       conversationProvider.onCallWaiting = (offer) {
         if (!mounted) return;
-        // If there is no active call on this device, treat it as a normal
-        // incoming call instead of showing a stale "Call waiting" popup.
         if (!CallOverlayController.isShowing &&
             !conversationProvider.callSignaling.isBusyOrCalling) {
           conversationProvider.onIncomingCall?.call(offer);
@@ -508,7 +502,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final localUsername =
             context.read<AuthProvider>().currentUser?.username ?? '';
 
-        // LOOPBACK GUARD: Ignore calls initiated by ourselves
         if (fromId.isEmpty || fromId == localUserId) {
           debugPrint(
               '[HomeScreen] Ignoring self-incoming call offer from $fromId');
@@ -521,7 +514,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final callType = offer['callType']?.toString().toUpperCase();
 
         if (isGroup) {
-          // ── Incoming group call — trigger unified CallKit UI ──────────────
           final conv = conversationProvider.conversations
               .where((c) => c.id == convId)
               .firstOrNull;
@@ -551,8 +543,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             offerWithDetails['avatar'] = callerAvatarUrl;
           }
 
-          // In the foreground the in-app incoming screen is enough; the native
-          // CallKit UI is only needed when the app is in the background.
           final appInForeground = WidgetsBinding.instance.lifecycleState ==
                   AppLifecycleState.resumed &&
               (navigatorKey.currentState?.mounted ?? false);
@@ -582,7 +572,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             );
           }
         } else {
-          // ── Incoming 1-to-1 call — trigger unified CallKit & Incoming UI ───
           String callerName = fromId;
           String? callerAvatarUrl;
           for (final c in conversationProvider.conversations) {
@@ -601,8 +590,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             offerWithDetails['avatar'] = callerAvatarUrl;
           }
 
-          // In the foreground the in-app incoming screen is enough; the native
-          // CallKit UI is only needed when the app is in the background.
           final appInForeground = WidgetsBinding.instance.lifecycleState ==
                   AppLifecycleState.resumed &&
               (navigatorKey.currentState?.mounted ?? false);
@@ -633,9 +620,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       try {
         context.read<ChatRepository>().startListening();
-      } catch (_) {
-        // The repository is optional; the app can run without it.
-      }
+      } catch (_) {}
       conversationProvider.fetchConversations(authProvider);
     });
   }
@@ -948,207 +933,266 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: AppBarStyle.backgroundColor,
-        foregroundColor: Colors.white,
-        shape: AppBarStyle.bottomBorder,
-        title: Row(
-          children: [
-            _buildAppBarIcon(context),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                _selectedIndex == 2
-                    ? context.watch<LanguageProvider>().tr('my_profile')
-                    : _selectedIndex == 3
-                    ? context.watch<LanguageProvider>().tr('nav_settings')
-                    : 'In Love',
-                style: AppBarStyle.titleStyle,
-              ),
-            ),
-            if (_selectedIndex != 3)
-              IconButton(
-                tooltip: 'Search people',
-                onPressed: () => showSearch(
-                  context: context,
-                  delegate: ChatSearchDelegate(
-                    lang: context.read<LanguageProvider>(),
-                  ),
-                ),
-                icon: const Icon(Icons.search_rounded, color: Colors.white),
-              ),
-            ValueListenableBuilder<bool>(
-              valueListenable: CallOverlayController.minimizedNotifier,
-              builder: (_, minimized, __) {
-                if (!minimized || !CallOverlayController.isShowing) {
-                  return const SizedBox.shrink();
-                }
-                return IconButton(
-                  tooltip: 'Back to call',
-                  onPressed: CallOverlayController.expandCall,
-                  icon: const Icon(Icons.phone_in_talk_rounded,
-                      color: Colors.white),
-                );
-              },
-            ),
-            PopupMenuButton<dynamic>(
-              icon: const Icon(Icons.more_vert, color: Colors.white),
-              onSelected: (value) {
-                if (value is ThemeMode) {
-                  widget.onThemeChanged(value);
-                } else if (value == 'notification_mode') {
-                  _showNotificationSettings();
-                } else if (value == 'install_app') {
-                  _handleInstallAppTap();
-                }
-              },
-              itemBuilder: (context) {
-                final lang = context.read<LanguageProvider>();
-                return [
-                  PopupMenuItem<ThemeMode>(
-                    value: ThemeMode.light,
-                    child: Row(children: [
-                      const Icon(Icons.light_mode, color: Colors.pinkAccent),
-                      const SizedBox(width: 10),
-                      Text(lang.tr('light_theme'))
-                    ]),
-                  ),
-                  PopupMenuItem<ThemeMode>(
-                    value: ThemeMode.dark,
-                    child: Row(children: [
-                      const Icon(Icons.dark_mode, color: Colors.pinkAccent),
-                      const SizedBox(width: 10),
-                      Text(lang.tr('dark_theme'))
-                    ]),
-                  ),
-                  PopupMenuItem<ThemeMode>(
-                    value: ThemeMode.system,
-                    child: Row(children: [
-                      const Icon(Icons.brightness_auto, color: Colors.pinkAccent),
-                      const SizedBox(width: 10),
-                      Text(lang.tr('system_theme'))
-                    ]),
-                  ),
-                  const PopupMenuDivider(),
-                  PopupMenuItem<String>(
-                    value: 'notification_mode',
-                    child: Row(children: [
-                      const Icon(Icons.notifications, color: Colors.pinkAccent),
-                      const SizedBox(width: 10),
-                      Text(lang.tr('notification_mode'))
-                    ]),
-                  ),
-                  if (kIsWeb && !PwaInstallDetector.detect().isStandalone)
-                    PopupMenuItem<String>(
-                      value: 'install_app',
-                      child: Row(children: [
-                        const Icon(Icons.install_mobile, color: Colors.pinkAccent),
-                        const SizedBox(width: 10),
-                        Text(lang.tr('install_app'))
-                      ]),
+    return ValueListenableBuilder<Color>(
+      valueListenable: ChatAppearanceService.appBarColor,
+      builder: (context, activeAppBarColor, _) {
+        return ValueListenableBuilder<Color>(
+          valueListenable: ChatAppearanceService.bottomBarColor,
+          builder: (context, activeBottomBarColor, _) {
+            return ValueListenableBuilder<Color>(
+              valueListenable: ChatAppearanceService.iconColor,
+              builder: (context, activeIconColor, _) {
+                final isDarkAppBar =
+                    ThemeData.estimateBrightnessForColor(activeAppBarColor) ==
+                        Brightness.dark;
+                final appBarFg =
+                    isDarkAppBar ? Colors.white : Colors.black87;
+
+                return Scaffold(
+                  appBar: AppBar(
+                    backgroundColor: activeAppBarColor,
+                    foregroundColor: appBarFg,
+                    shape: Border(
+                      bottom: BorderSide(width: 1.5, color: activeAppBarColor),
                     ),
-                ];
-              },
-            ),
-          ],
-        ),
-      ),
-      body: Column(
-        children: [
-          if (kIsWeb &&
-              !PwaInstallDetector.detect().isStandalone &&
-              !PwaInstallDetector.detect().isIos &&
-              !_pwaBannerDismissed)
-            _buildPwaInstallBanner(),
-          Expanded(child: _screens[_selectedIndex]),
-        ],
-      ),
-      floatingActionButton: _selectedIndex == 0
-          ? FloatingActionButton.extended(
-        backgroundColor: Colors.pinkAccent,
-        elevation: 4,
-        icon: const Icon(Icons.group_add_rounded, color: Colors.white),
-        label: Text(
-          context.watch<LanguageProvider>().tr('new_group'),
-          style:
-              const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-        ),
-        onPressed: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const CreateGroupScreen()),
-        ),
-      )
-          : null,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedIndex,
-        onDestinationSelected: (index) => setState(() => _selectedIndex = index),
-        destinations: [
-          NavigationDestination(
-            icon: Consumer2<ConversationProvider, AuthProvider>(
-              builder: (_, convo, auth, _) {
-                final count = convo.unreadConversationCount(auth.currentUserId);
-                if (count == 0) return const Icon(Icons.wechat_outlined);
-                return Badge(
-                  label: Text('$count'),
-                  backgroundColor: Colors.pinkAccent,
-                  child: const Icon(Icons.wechat_outlined),
+                    title: Row(
+                      children: [
+                        _buildAppBarIcon(context),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _selectedIndex == 2
+                                ? context
+                                    .watch<LanguageProvider>()
+                                    .tr('my_profile')
+                                : _selectedIndex == 3
+                                    ? context
+                                        .watch<LanguageProvider>()
+                                        .tr('nav_settings')
+                                    : 'In Love',
+                            style: TextStyle(
+                              color: appBarFg,
+                              fontFamily: 'Montserrat',
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                              shadows: isDarkAppBar
+                                  ? const [
+                                      Shadow(
+                                        offset: Offset(1.5, 1.5),
+                                        blurRadius: 3.0,
+                                        color: Color(0x4D000000),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                          ),
+                        ),
+                        if (_selectedIndex != 3)
+                          IconButton(
+                            tooltip: 'Search people',
+                            onPressed: () => showSearch(
+                              context: context,
+                              delegate: ChatSearchDelegate(
+                                lang: context.read<LanguageProvider>(),
+                              ),
+                            ),
+                            icon: Icon(Icons.search_rounded, color: appBarFg),
+                          ),
+                        ValueListenableBuilder<bool>(
+                          valueListenable:
+                              CallOverlayController.minimizedNotifier,
+                          builder: (_, minimized, __) {
+                            if (!minimized ||
+                                !CallOverlayController.isShowing) {
+                              return const SizedBox.shrink();
+                            }
+                            return IconButton(
+                              tooltip: 'Back to call',
+                              onPressed: CallOverlayController.expandCall,
+                              icon: Icon(
+                                Icons.phone_in_talk_rounded,
+                                color: appBarFg,
+                              ),
+                            );
+                          },
+                        ),
+                        PopupMenuButton<dynamic>(
+                          icon: Icon(Icons.more_vert, color: appBarFg),
+                          onSelected: (value) {
+                            if (value is ThemeMode) {
+                              widget.onThemeChanged(value);
+                            } else if (value == 'notification_mode') {
+                              _showNotificationSettings();
+                            } else if (value == 'install_app') {
+                              _handleInstallAppTap();
+                            }
+                          },
+                          itemBuilder: (context) {
+                            final lang = context.read<LanguageProvider>();
+                            return [
+                              PopupMenuItem<ThemeMode>(
+                                value: ThemeMode.light,
+                                child: Row(children: [
+                                  const Icon(Icons.light_mode,
+                                      color: Colors.pinkAccent),
+                                  const SizedBox(width: 10),
+                                  Text(lang.tr('light_theme'))
+                                ]),
+                              ),
+                              PopupMenuItem<ThemeMode>(
+                                value: ThemeMode.dark,
+                                child: Row(children: [
+                                  const Icon(Icons.dark_mode,
+                                      color: Colors.pinkAccent),
+                                  const SizedBox(width: 10),
+                                  Text(lang.tr('dark_theme'))
+                                ]),
+                              ),
+                              PopupMenuItem<ThemeMode>(
+                                value: ThemeMode.system,
+                                child: Row(children: [
+                                  const Icon(Icons.brightness_auto,
+                                      color: Colors.pinkAccent),
+                                  const SizedBox(width: 10),
+                                  Text(lang.tr('system_theme'))
+                                ]),
+                              ),
+                              const PopupMenuDivider(),
+                              PopupMenuItem<String>(
+                                value: 'notification_mode',
+                                child: Row(children: [
+                                  const Icon(Icons.notifications,
+                                      color: Colors.pinkAccent),
+                                  const SizedBox(width: 10),
+                                  Text(lang.tr('notification_mode'))
+                                ]),
+                              ),
+                              if (kIsWeb &&
+                                  !PwaInstallDetector.detect().isStandalone)
+                                PopupMenuItem<String>(
+                                  value: 'install_app',
+                                  child: Row(children: [
+                                    const Icon(Icons.install_mobile,
+                                        color: Colors.pinkAccent),
+                                    const SizedBox(width: 10),
+                                    Text(lang.tr('install_app'))
+                                  ]),
+                                ),
+                            ];
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  body: Column(
+                    children: [
+                      if (kIsWeb &&
+                          !PwaInstallDetector.detect().isStandalone &&
+                          !PwaInstallDetector.detect().isIos &&
+                          !_pwaBannerDismissed)
+                        _buildPwaInstallBanner(),
+                      Expanded(child: _screens[_selectedIndex]),
+                    ],
+                  ),
+                  floatingActionButton: _selectedIndex == 0
+                      ? GlassCreateGroupButton(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const CreateGroupScreen(),
+                            ),
+                          ),
+                        )
+                      : null,
+                  bottomNavigationBar: NavigationBar(
+                    indicatorColor:
+                        activeBottomBarColor.withValues(alpha: 0.22),
+                    selectedIndex: _selectedIndex,
+                    onDestinationSelected: (index) =>
+                        setState(() => _selectedIndex = index),
+                    destinations: [
+                      NavigationDestination(
+                        icon: Consumer2<ConversationProvider, AuthProvider>(
+                          builder: (_, convo, auth, _) {
+                            final count = convo
+                                .unreadConversationCount(auth.currentUserId);
+                            if (count == 0) {
+                              return const Icon(Icons.wechat_outlined);
+                            }
+                            return Badge(
+                              label: Text('$count'),
+                              backgroundColor: activeIconColor,
+                              child: const Icon(Icons.wechat_outlined),
+                            );
+                          },
+                        ),
+                        selectedIcon: Consumer2<ConversationProvider, AuthProvider>(
+                          builder: (_, convo, auth, _) {
+                            final count = convo
+                                .unreadConversationCount(auth.currentUserId);
+                            if (count == 0) {
+                              return Icon(Icons.wechat, color: activeIconColor);
+                            }
+                            return Badge(
+                              label: Text('$count'),
+                              backgroundColor: activeIconColor,
+                              child: Icon(Icons.wechat, color: activeIconColor),
+                            );
+                          },
+                        ),
+                        label: context.watch<LanguageProvider>().tr('nav_chats'),
+                      ),
+                      NavigationDestination(
+                        icon: Consumer<ConversationProvider>(
+                          builder: (_, convo, __) {
+                            final count = convo.incomingRequests.length;
+                            if (count == 0) {
+                              return const Icon(Icons.message_outlined);
+                            }
+                            return Badge(
+                              label: Text('$count'),
+                              backgroundColor: activeIconColor,
+                              child: const Icon(Icons.message_outlined),
+                            );
+                          },
+                        ),
+                        selectedIcon: Consumer<ConversationProvider>(
+                          builder: (_, convo, __) {
+                            final count = convo.incomingRequests.length;
+                            if (count == 0) {
+                              return Icon(Icons.message, color: activeIconColor);
+                            }
+                            return Badge(
+                              label: Text('$count'),
+                              backgroundColor: activeIconColor,
+                              child: Icon(Icons.message, color: activeIconColor),
+                            );
+                          },
+                        ),
+                        label:
+                            context.watch<LanguageProvider>().tr('nav_requests'),
+                      ),
+                      NavigationDestination(
+                        icon: const Icon(Icons.person_outline),
+                        selectedIcon:
+                            Icon(Icons.person, color: activeIconColor),
+                        label:
+                            context.watch<LanguageProvider>().tr('nav_profile'),
+                      ),
+                      NavigationDestination(
+                        icon: const Icon(Icons.settings_outlined),
+                        selectedIcon:
+                            Icon(Icons.settings, color: activeIconColor),
+                        label:
+                            context.watch<LanguageProvider>().tr('nav_settings'),
+                      ),
+                    ],
+                  ),
                 );
               },
-            ),
-            selectedIcon: Consumer2<ConversationProvider, AuthProvider>(
-              builder: (_, convo, auth, _) {
-                final count = convo.unreadConversationCount(auth.currentUserId);
-                if (count == 0) {
-                  return const Icon(Icons.wechat, color: Colors.pinkAccent);
-                }
-                return Badge(
-                  label: Text('$count'),
-                  backgroundColor: Colors.pinkAccent,
-                  child: const Icon(Icons.wechat, color: Colors.pinkAccent),
-                );
-              },
-            ),
-            label: context.watch<LanguageProvider>().tr('nav_chats'),
-          ),
-          NavigationDestination(
-            icon: Consumer<ConversationProvider>(
-              builder: (_, convo, __) {
-                final count = convo.incomingRequests.length;
-                if (count == 0) return const Icon(Icons.message_outlined);
-                return Badge(
-                  label: Text('$count'),
-                  backgroundColor: Colors.pinkAccent,
-                  child: const Icon(Icons.message_outlined),
-                );
-              },
-            ),
-            selectedIcon: Consumer<ConversationProvider>(
-              builder: (_, convo, __) {
-                final count = convo.incomingRequests.length;
-                if (count == 0) {
-                  return const Icon(Icons.message, color: Colors.pinkAccent);
-                }
-                return Badge(
-                  label: Text('$count'),
-                  backgroundColor: Colors.pinkAccent,
-                  child: const Icon(Icons.message, color: Colors.pinkAccent),
-                );
-              },
-            ),
-            label: context.watch<LanguageProvider>().tr('nav_requests'),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.person_outline),
-            selectedIcon: const Icon(Icons.person, color: Colors.pinkAccent),
-            label: context.watch<LanguageProvider>().tr('nav_profile'),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.settings_outlined),
-            selectedIcon: const Icon(Icons.settings, color: Colors.pinkAccent),
-            label: context.watch<LanguageProvider>().tr('nav_settings'),
-          ),
-        ],
-      ),
+            );
+          },
+        );
+      },
     );
   }
 }

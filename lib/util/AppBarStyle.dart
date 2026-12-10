@@ -1,38 +1,11 @@
 import 'package:flutter/material.dart';
+import '../service/ChatAppearanceService.dart';
 
-/// The look of every app bar of the app.
-///
-/// The settings page is a tab of the home screen, so its app bar is the one
-/// of [HomeScreen]. Every screen that opens its own app bar uses this helper
-/// to stay exactly the same: same background, same pink border, same white
-/// Montserrat title.
+/// The look of every app bar across the app.
+/// Dynamically updates with [ChatAppearanceService.appBarColor] for custom theme chrome customization.
 class AppBarStyle {
   const AppBarStyle._();
 
-  /// The pink of the app bar (same value as the home screen).
-  static const Color backgroundColor = Color(0xBAFD4080);
-
-  /// The pink line under the app bar.
-  static const Border bottomBorder = Border(
-    bottom: BorderSide(width: 1.5, color: Colors.pinkAccent),
-  );
-
-  /// The title of the app bar.
-  static const TextStyle titleStyle = TextStyle(
-    color: Colors.white,
-    fontFamily: "Montserrat",
-    fontSize: 22,
-    fontWeight: FontWeight.bold,
-    shadows: [
-      Shadow(
-        offset: Offset(1.5, 1.5),
-        blurRadius: 3.0,
-        color: Color(0x4D000000),
-      ),
-    ],
-  );
-
-  /// Builds an app bar with the style of the app.
   static AppBar build({
     required String title,
     Widget? leading,
@@ -40,17 +13,46 @@ class AppBarStyle {
     PreferredSizeWidget? bottom,
     bool centerTitle = false,
   }) {
+    final activeAppBarColor = ChatAppearanceService.appBarColor.value;
+    final isDarkBar =
+        ThemeData.estimateBrightnessForColor(activeAppBarColor) ==
+            Brightness.dark;
+    final fgColor = isDarkBar ? Colors.white : Colors.black87;
+
     return AppBar(
-      backgroundColor: backgroundColor,
-      foregroundColor: Colors.white,
+      backgroundColor: activeAppBarColor.withValues(alpha: 0.92),
+      foregroundColor: fgColor,
       elevation: 0,
       shadowColor: Colors.transparent,
-      shape: bottomBorder,
-      iconTheme: const IconThemeData(color: Colors.white),
-      actionsIconTheme: const IconThemeData(color: Colors.white),
+      shape: Border(
+        bottom: BorderSide(
+          width: 1.5,
+          color: activeAppBarColor,
+        ),
+      ),
+      iconTheme: IconThemeData(color: fgColor),
+      actionsIconTheme: IconThemeData(color: fgColor),
       titleSpacing: 16,
       centerTitle: centerTitle,
-      title: Text(title, style: titleStyle),
+      title: Text(
+        title,
+        style: TextStyle(
+          color: fgColor,
+          fontFamily: 'Montserrat',
+          fontSize: 21,
+          fontWeight: FontWeight.bold,
+          height: 1.35,
+          shadows: isDarkBar
+              ? const [
+                  Shadow(
+                    offset: Offset(1.0, 1.0),
+                    blurRadius: 3.0,
+                    color: Color(0x4D000000),
+                  ),
+                ]
+              : null,
+        ),
+      ),
       leading: leading,
       actions: actions,
       bottom: bottom,
