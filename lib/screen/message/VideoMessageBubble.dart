@@ -1197,7 +1197,7 @@ class _FullScreenVideoViewerState extends State<FullScreenVideoViewer> {
       top: 4,
       left: 4,
       child: IconButton(
-        icon: const Icon(Icons.arrow_back, color: Colors.white),
+        icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 20),
         onPressed: () => Navigator.pop(context),
       ),
     );
@@ -1316,7 +1316,7 @@ class _FullScreenVideoViewerState extends State<FullScreenVideoViewer> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             IconButton(
-              icon: const Icon(Icons.arrow_back, color: Colors.white),
+              icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 20),
               onPressed: () => Navigator.pop(context),
             ),
             const Text(

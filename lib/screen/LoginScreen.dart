@@ -716,7 +716,7 @@ class _LoginScreenState extends State<LoginScreen> {
           leading: IconButton(
             tooltip: 'Back',
             onPressed: busy ? null : () => _handleBackPress(authProvider, lang),
-            icon: const Icon(Icons.arrow_back_rounded),
+            icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
           ),
         ),
         body: WelcomeBackground(

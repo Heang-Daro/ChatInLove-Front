@@ -80,7 +80,7 @@ class ChatSearchDelegate extends SearchDelegate<UserResponse?> {
     final lang = context.watch<LanguageProvider>();
     return IconButton(
       tooltip: lang.tr('back'),
-      icon: const Icon(Icons.arrow_back_rounded),
+      icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
       onPressed: () => close(context, null),
     );
   }

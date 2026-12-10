@@ -293,7 +293,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         leading: IconButton(
           tooltip: 'Back',
           onPressed: busy ? null : () => Navigator.maybePop(context),
-          icon: const Icon(Icons.arrow_back_rounded),
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
         ),
       ),
       body: WelcomeBackground(

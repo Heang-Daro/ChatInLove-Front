@@ -139,7 +139,7 @@ class _SharedProfileScreenState extends State<SharedProfileScreen> {
         title: const Text('Shared Profile'),
         leading: widget.onBackToSignIn != null
             ? IconButton(
-                icon: const Icon(Icons.arrow_back_rounded),
+                icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
                 tooltip: 'Sign In',
                 onPressed: widget.onBackToSignIn,
               )
