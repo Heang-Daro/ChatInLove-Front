@@ -1110,15 +1110,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
-                  floatingActionButton: _selectedIndex == 0
-                      ? GlassCreateGroupButton(
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const CreateGroupScreen(),
+                  floatingActionButtonLocation:
+                      FloatingActionButtonLocation.endFloat,
+                  floatingActionButton: AnimatedScale(
+                    scale: _selectedIndex == 0 ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutBack,
+                    child: AnimatedOpacity(
+                      opacity: _selectedIndex == 0 ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 200),
+                      child: IgnorePointer(
+                        ignoring: _selectedIndex != 0,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: GlassCreateGroupButton(
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const CreateGroupScreen(),
+                              ),
                             ),
                           ),
-                        )
-                      : null,
+                        ),
+                      ),
+                    ),
+                  ),
                   bottomNavigationBar: GlassmorphicBottomNavBar(
                     selectedIndex: _selectedIndex,
                     onDestinationSelected: (index) {
