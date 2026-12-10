@@ -342,7 +342,6 @@ class ConversationTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final isGroup = chat.type == ConversationType.GROUP;
     final colors = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     String chatName = chat.name ?? "";
 
@@ -389,28 +388,14 @@ class ConversationTile extends StatelessWidget {
       } catch (_) {}
     }
 
-    final Color cardBg = hasUnreadMessage
-        ? (isDark
-            ? colors.surfaceContainerHighest.withValues(alpha: 0.55)
-            : const Color(0xFFFDF0F4))
-        : Colors.transparent;
-
-    final Border? cardBorder = hasUnreadMessage
-        ? Border.all(
-            color: Colors.pinkAccent.withValues(alpha: isDark ? 0.25 : 0.15),
-            width: 1,
-          )
-        : null;
-
     return ListenableBuilder(
       listenable: PresenceService(),
       builder: (context, child) {
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
           decoration: BoxDecoration(
-            color: cardBg,
+            color: Colors.transparent,
             borderRadius: BorderRadius.circular(20),
-            border: cardBorder,
           ),
           child: Material(
             color: Colors.transparent,
