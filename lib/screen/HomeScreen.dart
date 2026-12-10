@@ -139,6 +139,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   ConversationProvider? _conversationProvider;
   CallNotificationAdapter? _callAdapter;
 
+  late final PageController _pageController =
+      PageController(initialPage: _selectedIndex);
+
   late final List<Widget> _screens = [
     const AllChat(),
     const ChatRequestScreen(),
@@ -652,6 +655,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _pageController.dispose();
     _fcmOpenedSub?.cancel();
     _webCallNotifSub?.cancel();
     _conversationProvider?.onKeySyncApprovalRequested = null;
@@ -1092,7 +1096,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           !PwaInstallDetector.detect().isIos &&
                           !_pwaBannerDismissed)
                         _buildPwaInstallBanner(),
-                      Expanded(child: _screens[_selectedIndex]),
+                      Expanded(
+                        child: PageView(
+                          controller: _pageController,
+                          physics: const BouncingScrollPhysics(),
+                          onPageChanged: (index) {
+                            if (_selectedIndex != index) {
+                              setState(() => _selectedIndex = index);
+                            }
+                          },
+                          children: _screens,
+                        ),
+                      ),
                     ],
                   ),
                   floatingActionButton: _selectedIndex == 0
@@ -1106,8 +1121,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       : null,
                   bottomNavigationBar: GlassmorphicBottomNavBar(
                     selectedIndex: _selectedIndex,
-                    onDestinationSelected: (index) =>
-                        setState(() => _selectedIndex = index),
+                    onDestinationSelected: (index) {
+                      if (_selectedIndex != index) {
+                        setState(() => _selectedIndex = index);
+                        _pageController.animateToPage(
+                          index,
+                          duration: const Duration(milliseconds: 300),
+                          curve: Curves.easeOutCubic,
+                        );
+                      }
+                    },
                     activeBottomBarColor: activeBottomBarColor,
                     activeIconColor: activeIconColor,
                   ),
