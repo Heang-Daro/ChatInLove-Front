@@ -8,7 +8,8 @@ import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/util/QrProfileLinkHelper.dart';
 
 /// Fullscreen QR Code Camera Scanner & Image Gallery QR Analyzer Page.
-/// Scans profile QR codes via live camera feed or uploaded image from gallery.
+/// Scans profile QR codes via live camera feed (Front/Back) or uploaded image from gallery.
+/// Supports Screen Flash Light for devices without rear camera flash or when using front camera.
 class QrScannerPage extends StatefulWidget {
   const QrScannerPage({super.key});
 
@@ -23,6 +24,8 @@ class _QrScannerPageState extends State<QrScannerPage> {
   );
 
   bool _isTorchOn = false;
+  bool _isScreenFlashOn = false;
+  bool _isFrontCamera = false;
   bool _hasScanned = false;
   bool _analyzingImage = false;
 
@@ -45,6 +48,33 @@ class _QrScannerPageState extends State<QrScannerPage> {
         setState(() => _hasScanned = true);
         Navigator.pop(context, username);
         break;
+      }
+    }
+  }
+
+  Future<void> _toggleCameraFacing() async {
+    await _scannerController.switchCamera();
+    setState(() {
+      _isFrontCamera = !_isFrontCamera;
+      if (_isFrontCamera && _isTorchOn) {
+        _isTorchOn = false;
+        _isScreenFlashOn = true;
+      } else if (!_isFrontCamera) {
+        _isScreenFlashOn = false;
+      }
+    });
+  }
+
+  Future<void> _toggleFlash() async {
+    if (_isFrontCamera) {
+      setState(() => _isScreenFlashOn = !_isScreenFlashOn);
+    } else {
+      try {
+        await _scannerController.toggleTorch();
+        setState(() => _isTorchOn = !_isTorchOn);
+      } catch (_) {
+        // Fallback to Screen Flash Light if hardware torch fails or unavailable
+        setState(() => _isScreenFlashOn = !_isScreenFlashOn);
       }
     }
   }
@@ -81,7 +111,6 @@ class _QrScannerPageState extends State<QrScannerPage> {
         }
       }
 
-      // No valid QR code found in selected gallery image
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text(
@@ -149,7 +178,15 @@ class _QrScannerPageState extends State<QrScannerPage> {
             },
           ),
 
-          // ── 2. Scanner Frame & Vignette Overlay ──────────────────────────
+          // ── 2. Screen Flash Light Overlay (For Front Camera / Hardware Fallback) ──
+          if (_isScreenFlashOn)
+            IgnorePointer(
+              child: Container(
+                color: Colors.white.withValues(alpha: 0.88),
+              ),
+            ),
+
+          // ── 3. Scanner Frame & Vignette Overlay ──────────────────────────
           Center(
             child: Container(
               width: 260,
@@ -157,12 +194,13 @@ class _QrScannerPageState extends State<QrScannerPage> {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(28),
                 border: Border.all(
-                  color: colors.primary,
+                  color: _isScreenFlashOn ? Colors.pinkAccent : colors.primary,
                   width: 3.0,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: colors.primary.withValues(alpha: 0.35),
+                    color: (_isScreenFlashOn ? Colors.pinkAccent : colors.primary)
+                        .withValues(alpha: 0.35),
                     blurRadius: 20,
                     spreadRadius: 2,
                   ),
@@ -171,7 +209,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
             ),
           ),
 
-          // ── 3. Top Header Bar ───────────────────────────────────────────
+          // ── 4. Top Header Bar ───────────────────────────────────────────
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -215,9 +253,32 @@ class _QrScannerPageState extends State<QrScannerPage> {
                     ),
                   ),
 
-                  // Right Action Controls: Gallery Upload + Torch Toggle
+                  // Right Action Controls: Switch Camera + Gallery Upload + Flash Toggle
                   Row(
                     children: [
+                      // Switch Camera (Front / Back)
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(20),
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                          child: Container(
+                            color: Colors.black.withValues(alpha: 0.4),
+                            child: IconButton(
+                              tooltip: 'Switch Camera',
+                              icon: Icon(
+                                Icons.cameraswitch_rounded,
+                                color: _isFrontCamera
+                                    ? Colors.pinkAccent
+                                    : Colors.white,
+                                size: 20,
+                              ),
+                              onPressed: _toggleCameraFacing,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+
                       // Upload Image from Gallery
                       ClipRRect(
                         borderRadius: BorderRadius.circular(20),
@@ -246,9 +307,9 @@ class _QrScannerPageState extends State<QrScannerPage> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
 
-                      // Torch Toggle
+                      // Flash Light Toggle
                       ClipRRect(
                         borderRadius: BorderRadius.circular(20),
                         child: BackdropFilter(
@@ -256,19 +317,19 @@ class _QrScannerPageState extends State<QrScannerPage> {
                           child: Container(
                             color: Colors.black.withValues(alpha: 0.4),
                             child: IconButton(
+                              tooltip: _isFrontCamera
+                                  ? 'Screen Flash Light'
+                                  : 'Camera Flash',
                               icon: Icon(
-                                _isTorchOn
+                                (_isTorchOn || _isScreenFlashOn)
                                     ? Icons.flash_on_rounded
                                     : Icons.flash_off_rounded,
-                                color: _isTorchOn
+                                color: (_isTorchOn || _isScreenFlashOn)
                                     ? Colors.amberAccent
                                     : Colors.white,
                                 size: 20,
                               ),
-                              onPressed: () async {
-                                await _scannerController.toggleTorch();
-                                setState(() => _isTorchOn = !_isTorchOn);
-                              },
+                              onPressed: _toggleFlash,
                             ),
                           ),
                         ),
@@ -280,7 +341,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
             ),
           ),
 
-          // ── 4. Bottom Hint & Quick Action Card ───────────────────────────
+          // ── 5. Bottom Hint & Quick Action Card ───────────────────────────
           Positioned(
             left: 24,
             right: 24,
@@ -307,10 +368,12 @@ class _QrScannerPageState extends State<QrScannerPage> {
                         size: 26,
                       ),
                       const SizedBox(width: 12),
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'Point camera at QR code or upload from gallery.',
-                          style: TextStyle(
+                          _isFrontCamera
+                              ? 'Point front camera at QR code.'
+                              : 'Point camera at QR code or upload from gallery.',
+                          style: const TextStyle(
                             color: Colors.white,
                             fontSize: 12.5,
                             fontWeight: FontWeight.w500,
