@@ -20,6 +20,7 @@ import 'package:love_in_chat/screen/message/VideoMessageBubble.dart';
 import 'package:love_in_chat/screen/message/VoiceMessageBubble.dart';
 import 'package:love_in_chat/util/DateTimeHelper.dart';
 import 'package:love_in_chat/screen/message/message_shortcuts.dart';
+import 'package:love_in_chat/widget/message_link_preview_card.dart';
 import '../../util/AnimatedComponents.dart';
 
 class ConversationBody extends StatefulWidget {
@@ -306,15 +307,25 @@ class _ConversationBodyState extends State<ConversationBody> {
           );
         }
 
-        return FormattedMessageText(
-          message.displayContent,
-          isMe: isMe,
-          style: TextStyle(
-            color: isMe
-                ? Colors.white
-                : Theme.of(context).textTheme.bodyLarge?.color,
-            fontSize: 14.5,
-          ),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FormattedMessageText(
+              message.displayContent,
+              isMe: isMe,
+              style: TextStyle(
+                color: isMe
+                    ? Colors.white
+                    : Theme.of(context).textTheme.bodyLarge?.color,
+                fontSize: 14.5,
+              ),
+            ),
+            MessageLinkPreviewCard(
+              text: message.displayContent,
+              isMe: isMe,
+            ),
+          ],
         );
     }
   }
