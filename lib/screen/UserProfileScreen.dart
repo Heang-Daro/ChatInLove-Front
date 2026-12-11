@@ -515,7 +515,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                           },
                           onLogout: _confirmLogout,
                         )
-                      else
+                      else if (user != null)
                         _VisitorSettingsGroupCard(
                           email: email,
                           isBlocked: auth.isUserBlocked(user.id),

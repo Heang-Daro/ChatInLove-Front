@@ -71,7 +71,6 @@ class MessageOptionsSheet {
         final convoProvider = context.read<ConversationProvider>();
         convoProvider.setReplyingToMessage(message);
       }
-    }
     } else if (action == 'copy') {
       Clipboard.setData(ClipboardData(text: message.displayContent));
       ScaffoldMessenger.of(context).showSnackBar(
