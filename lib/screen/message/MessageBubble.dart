@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
+import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/util/DateTimeHelper.dart';
 import '../UserProfileScreen.dart';
 import 'ImageMessageBubble.dart';
@@ -122,7 +125,9 @@ class MessageBubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  _buildQuotedReply(context, isDark),
                   _buildContent(context, isDark),
+                  _buildReactions(context, isDark),
                   const SizedBox(height: 3),
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -155,6 +160,118 @@ class MessageBubble extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildQuotedReply(BuildContext context, bool isDark) {
+    final reply = message.replyToMessage;
+    if (reply == null) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: isMe
+            ? Colors.black.withValues(alpha: 0.18)
+            : (isDark ? Colors.black26 : Colors.white60),
+        borderRadius: BorderRadius.circular(10),
+        border: Border(
+          left: BorderSide(
+            color: isMe ? Colors.white : Colors.pinkAccent,
+            width: 3,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '@${reply.senderUsername}',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              color: isMe ? Colors.white : Colors.pinkAccent,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            reply.content,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: isMe ? Colors.white70 : (isDark ? Colors.grey.shade300 : Colors.black87),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReactions(BuildContext context, bool isDark) {
+    final reactions = message.reactions;
+    if (reactions == null || reactions.isEmpty) return const SizedBox.shrink();
+
+    final Map<String, List<String>> counts = {};
+    for (final r in reactions) {
+      counts.putIfAbsent(r.emoji, () => []).add(r.userId);
+    }
+
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final currentUserId = auth.currentUserId ?? '';
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: counts.entries.map((entry) {
+          final emoji = entry.key;
+          final userIds = entry.value;
+          final count = userIds.length;
+          final reactedByMe = userIds.contains(currentUserId);
+
+          return InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              final convo = Provider.of<ConversationProvider>(context, listen: false);
+              convo.toggleReaction(auth, message.id, emoji);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: reactedByMe
+                    ? (isMe ? Colors.white.withValues(alpha: 0.3) : Colors.pinkAccent.withValues(alpha: 0.2))
+                    : (isMe ? Colors.black.withValues(alpha: 0.15) : (isDark ? Colors.grey.shade800 : Colors.grey.shade300)),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: reactedByMe
+                      ? (isMe ? Colors.white : Colors.pinkAccent)
+                      : Colors.transparent,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(emoji, style: const TextStyle(fontSize: 12)),
+                  if (count > 1) ...[
+                    const SizedBox(width: 3),
+                    Text(
+                      '$count',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: isMe ? Colors.white : (isDark ? Colors.white70 : Colors.black87),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }).toList(),
       ),
     );
   }

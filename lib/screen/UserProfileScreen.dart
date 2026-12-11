@@ -518,7 +518,35 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                       else
                         _VisitorSettingsGroupCard(
                           email: email,
-                          onBlock: () => _toast('User blocked', error: true),
+                          isBlocked: auth.isUserBlocked(user.id),
+                          onBlockToggle: () async {
+                            final targetId = user.id;
+                            final currentlyBlocked = auth.isUserBlocked(targetId);
+                            if (currentlyBlocked) {
+                              final ok = await auth.unblockUser(targetId);
+                              if (ok) _toast('User unblocked');
+                            } else {
+                              final confirm = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text('Block User'),
+                                  content: Text('Are you sure you want to block ${user.displayName ?? user.username}? You will no longer receive messages or calls from them.'),
+                                  actions: [
+                                    TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                    FilledButton(
+                                      style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+                                      onPressed: () => Navigator.pop(ctx, true),
+                                      child: const Text('Block'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (confirm == true) {
+                                final ok = await auth.blockUser(targetId);
+                                if (ok) _toast('User blocked', error: true);
+                              }
+                            }
+                          },
                         ),
                       const SizedBox(height: 100),
                     ],
@@ -946,11 +974,13 @@ class _OwnerSettingsGroupCard extends StatelessWidget {
 
 class _VisitorSettingsGroupCard extends StatelessWidget {
   final String email;
-  final VoidCallback onBlock;
+  final bool isBlocked;
+  final VoidCallback onBlockToggle;
 
   const _VisitorSettingsGroupCard({
     required this.email,
-    required this.onBlock,
+    required this.isBlocked,
+    required this.onBlockToggle,
   });
 
   @override
@@ -1000,25 +1030,39 @@ class _VisitorSettingsGroupCard extends StatelessWidget {
         ),
         const SizedBox(height: 14),
 
-        // Destructive Card (Block User)
+        // Destructive Card (Block / Unblock User)
         Container(
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.error.withValues(alpha: 0.08),
+            color: isBlocked
+                ? Colors.green.withValues(alpha: 0.08)
+                : Theme.of(context).colorScheme.error.withValues(alpha: 0.08),
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Theme.of(context).colorScheme.error.withValues(alpha: 0.3)),
+            border: Border.all(
+              color: isBlocked
+                  ? Colors.green.withValues(alpha: 0.3)
+                  : Theme.of(context).colorScheme.error.withValues(alpha: 0.3),
+            ),
           ),
           child: ListTile(
-            leading: Icon(Icons.block_rounded, color: Theme.of(context).colorScheme.error, size: 22),
+            leading: Icon(
+              isBlocked ? Icons.lock_open_rounded : Icons.block_rounded,
+              color: isBlocked ? Colors.green : Theme.of(context).colorScheme.error,
+              size: 22,
+            ),
             title: Text(
-              'Block User',
+              isBlocked ? 'Unblock User' : 'Block User',
               style: TextStyle(
-                color: Theme.of(context).colorScheme.error,
+                color: isBlocked ? Colors.green : Theme.of(context).colorScheme.error,
                 fontWeight: FontWeight.bold,
                 fontSize: 14.5,
               ),
             ),
-            trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.error, size: 20),
-            onTap: onBlock,
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: isBlocked ? Colors.green : Theme.of(context).colorScheme.error,
+              size: 20,
+            ),
+            onTap: onBlockToggle,
           ),
         ),
       ],

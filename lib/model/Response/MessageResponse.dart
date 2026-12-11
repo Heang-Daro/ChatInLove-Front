@@ -77,6 +77,78 @@ class MessageMetadata {
       };
 }
 
+class MessageReactionResponse {
+  final String emoji;
+  final String userId;
+  final String username;
+
+  const MessageReactionResponse({
+    required this.emoji,
+    required this.userId,
+    required this.username,
+  });
+
+  factory MessageReactionResponse.fromJson(Map<String, dynamic> json) {
+    return MessageReactionResponse(
+      emoji: json['emoji']?.toString() ?? '',
+      userId: json['userId']?.toString() ?? '',
+      username: json['username']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'emoji': emoji,
+        'userId': userId,
+        'username': username,
+      };
+}
+
+class ReplyToMessageSummary {
+  final String id;
+  final String senderId;
+  final String senderUsername;
+  final MessageType type;
+  final String content;
+  final bool isEncrypted;
+
+  const ReplyToMessageSummary({
+    required this.id,
+    required this.senderId,
+    required this.senderUsername,
+    required this.type,
+    required this.content,
+    this.isEncrypted = false,
+  });
+
+  factory ReplyToMessageSummary.fromJson(Map<String, dynamic> json) {
+    MessageType parsedType = MessageType.TEXT;
+    if (json['type'] is String) {
+      final typeStr = (json['type'] as String).toLowerCase();
+      parsedType = MessageType.values.firstWhere(
+        (e) => e.name.toLowerCase() == typeStr,
+        orElse: () => MessageType.TEXT,
+      );
+    }
+    return ReplyToMessageSummary(
+      id: json['id']?.toString() ?? '',
+      senderId: json['senderId']?.toString() ?? '',
+      senderUsername: json['senderUsername']?.toString() ?? '',
+      type: parsedType,
+      content: json['content']?.toString() ?? '',
+      isEncrypted: json['isEncrypted'] == true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'senderId': senderId,
+        'senderUsername': senderUsername,
+        'type': type.name,
+        'content': content,
+        'isEncrypted': isEncrypted,
+      };
+}
+
 class MessageResponse {
   final String id;
   final String conversationId;
@@ -107,6 +179,8 @@ class MessageResponse {
   final String? sendError;
   final String? clientKey;
   final MessageMetadata? metadata;
+  final List<MessageReactionResponse>? reactions;
+  final ReplyToMessageSummary? replyToMessage;
 
   bool get isSending => sendStatus == MessageSendStatus.sending;
   bool get isFailed => sendStatus == MessageSendStatus.failed;
@@ -134,6 +208,8 @@ class MessageResponse {
     this.sendError,
     this.clientKey,
     this.metadata,
+    this.reactions,
+    this.replyToMessage,
   });
 
   EncryptedMediaDescriptor? get encryptedMediaDescriptor {
@@ -175,6 +251,8 @@ class MessageResponse {
     String? sendError,
     String? clientKey,
     MessageMetadata? metadata,
+    List<MessageReactionResponse>? reactions,
+    ReplyToMessageSummary? replyToMessage,
     bool clearSendError = false,
   }) {
     return MessageResponse(
@@ -199,6 +277,8 @@ class MessageResponse {
       sendError: clearSendError ? null : (sendError ?? this.sendError),
       clientKey: clientKey ?? this.clientKey,
       metadata: metadata ?? this.metadata,
+      reactions: reactions ?? this.reactions,
+      replyToMessage: replyToMessage ?? this.replyToMessage,
     );
   }
 
@@ -273,6 +353,23 @@ class MessageResponse {
       );
     }
 
+    List<MessageReactionResponse>? parsedReactions;
+    if (json['reactions'] is List) {
+      parsedReactions = (json['reactions'] as List)
+          .whereType<Map>()
+          .map((r) => MessageReactionResponse.fromJson(
+                Map<String, dynamic>.from(r),
+              ))
+          .toList();
+    }
+
+    ReplyToMessageSummary? parsedReplyTo;
+    if (json['replyToMessage'] is Map) {
+      parsedReplyTo = ReplyToMessageSummary.fromJson(
+        Map<String, dynamic>.from(json['replyToMessage'] as Map),
+      );
+    }
+
     return MessageResponse(
       id: json['id'] ?? '',
       conversationId: json['conversationId'] ?? '',
@@ -299,6 +396,8 @@ class MessageResponse {
               Map<String, dynamic>.from(json['metadata'] as Map),
             )
           : null,
+      reactions: parsedReactions,
+      replyToMessage: parsedReplyTo,
     );
   }
 
@@ -328,6 +427,9 @@ class MessageResponse {
       if (senderKeyVersion != null) 'senderKeyVersion': senderKeyVersion,
       if (encryptionIv != null) 'encryptionIv': encryptionIv,
       if (metadata != null) 'metadata': metadata!.toJson(),
+      if (reactions != null)
+        'reactions': reactions!.map((r) => r.toJson()).toList(),
+      if (replyToMessage != null) 'replyToMessage': replyToMessage!.toJson(),
     };
   }
 }

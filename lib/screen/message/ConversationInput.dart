@@ -3,6 +3,8 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'message_shortcuts.dart';
 
 /// Chat input bar.
@@ -577,6 +579,59 @@ class _ConversationInputState extends State<ConversationInput>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          Consumer<ConversationProvider>(
+            builder: (context, convo, _) {
+              final replyMsg = convo.replyingToMessage;
+              if (replyMsg == null) return const SizedBox.shrink();
+              return Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: isDark ? Colors.grey.shade800 : Colors.grey.shade200,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border(left: BorderSide(color: accent, width: 4)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.reply_rounded, size: 18, color: accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Replying to @${replyMsg.senderUsername}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                              color: accent,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            replyMsg.previewText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark ? Colors.white70 : Colors.black87,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      onPressed: () => convo.clearReplyingToMessage(),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
           AnimatedSize(
             duration: const Duration(milliseconds: 150),
             alignment: Alignment.bottomCenter,

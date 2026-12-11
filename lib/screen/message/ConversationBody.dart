@@ -785,6 +785,7 @@ class _ConversationBodyState extends State<ConversationBody> {
                                     message: message,
                                     isMe: isMe,
                                     onStartEditing: () => _startEditing(message),
+                                    onReply: () => convoProvider.setReplyingToMessage(message),
                                   ),
                           child: Container(
                               margin: const EdgeInsets.symmetric(vertical: 4),

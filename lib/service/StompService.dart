@@ -33,6 +33,8 @@ class StompService {
       _activeLiveLocationSubscriptions = {};
   final Map<String, Function(Map<String, dynamic>)>
       _activeReadSubscriptions = {};
+  final Map<String, Function(Map<String, dynamic>)>
+      _activeReactionSubscriptions = {};
 
   final List<VoidCallback> _pendingSubscriptions = [];
   final List<VoidCallback> _pendingSignals = [];
@@ -231,6 +233,10 @@ class StompService {
               final typeStr = (map['eventType'] ?? map['type'] ?? '')
                   .toString()
                   .toUpperCase();
+              if (typeStr == 'MESSAGE_REACTION') {
+                _activeReactionSubscriptions[conversationId]?.call(map);
+                return;
+              }
               if ((typeStr == 'READ' ||
                       typeStr == 'MESSAGES_READ' ||
                       typeStr == 'MESSAGE_READ') &&
@@ -309,6 +315,13 @@ class StompService {
         body: json.encode({'isTyping': isTyping}),
       );
     }
+  }
+
+  void subscribeToReactions(
+    String conversationId,
+    Function(Map<String, dynamic>) onReaction,
+  ) {
+    _activeReactionSubscriptions[conversationId] = onReaction;
   }
 
   void _doSubscribeLiveLocation(

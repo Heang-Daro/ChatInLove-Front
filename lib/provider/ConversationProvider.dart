@@ -123,6 +123,20 @@ class ConversationProvider extends ChangeNotifier {
   bool get e2eeKeyStorageError => _e2eeKeyStorageError;
   String? get ownKeySyncFingerprint => _ownKeySyncFingerprint;
 
+  MessageResponse? _replyingToMessage;
+  MessageResponse? get replyingToMessage => _replyingToMessage;
+
+  void setReplyingToMessage(MessageResponse? message) {
+    _replyingToMessage = message;
+    notifyListeners();
+  }
+
+  void clearReplyingToMessage() {
+    if (_replyingToMessage == null) return;
+    _replyingToMessage = null;
+    notifyListeners();
+  }
+
   KeySyncApprovalRequest? get pendingKeySyncRequest {
     final req = _pendingKeySyncRequest;
     if (req != null && req.isExpired) {
@@ -1422,6 +1436,24 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   void subscribeToActiveConversation(String conversationId) {
+    _stompService.subscribeToReactions(conversationId, (data) {
+      final msgId = data['messageId']?.toString();
+      if (msgId != null && data['reactions'] is List) {
+        final newReactions = (data['reactions'] as List)
+            .whereType<Map>()
+            .map((m) => MessageReactionResponse.fromJson(
+                  Map<String, dynamic>.from(m),
+                ))
+            .toList();
+        final idx = _currentMessages.indexWhere((m) => m.id == msgId);
+        if (idx != -1) {
+          _currentMessages[idx] =
+              _currentMessages[idx].copyWith(reactions: newReactions);
+          notifyListeners();
+        }
+      }
+    });
+
     _stompService.subscribeToConversation(conversationId, (message) {
       final auth = _authProviderRef;
       final myId = auth?.currentUserId?.trim() ?? authProviderUserId ?? '';
@@ -2479,10 +2511,14 @@ class ConversationProvider extends ChangeNotifier {
     String? existingTempId,
     String? callbackData,
     MessageMetadata? metadata,
+    String? replyToMessageId,
     bool forceE2eeEncrypt = false,
   }) async {
     _errorMessage = null;
     _authProviderRef = authProvider;
+
+    final effectiveReplyId = replyToMessageId ?? _replyingToMessage?.id;
+    _replyingToMessage = null;
 
     final tempId = _ensureOptimisticMessage(
       authProvider: authProvider,
@@ -2502,6 +2538,8 @@ class ConversationProvider extends ChangeNotifier {
         "isEncrypted": false,
         if (callbackData != null && callbackData.isNotEmpty)
           "callbackData": callbackData,
+        if (effectiveReplyId != null && effectiveReplyId.isNotEmpty)
+          "replyToMessageId": effectiveReplyId,
         if (metadata != null && metadata.toJson().isNotEmpty)
           "metadata": metadata.toJson(),
       };
@@ -2642,6 +2680,41 @@ class ConversationProvider extends ChangeNotifier {
       _errorMessage = "Message not sent. Check your connection.";
     }
     _markOptimisticFailed(tempId, _errorMessage ?? 'Message not sent');
+    return false;
+  }
+
+  Future<bool> toggleReaction(
+    AuthProvider authProvider,
+    String messageId,
+    String emoji,
+  ) async {
+    try {
+      final response = await authProvider.authorizedRequest((token) async {
+        return await http.post(
+          Uri.parse('$baseUrl/messages/$messageId/reactions'),
+          headers: _headers(token),
+          body: json.encode({'emoji': emoji}),
+        );
+      });
+
+      if (response.statusCode == 200) {
+        final List rawList = json.decode(response.body);
+        final newReactions = rawList
+            .whereType<Map>()
+            .map((m) => MessageReactionResponse.fromJson(
+                  Map<String, dynamic>.from(m),
+                ))
+            .toList();
+
+        final idx = _currentMessages.indexWhere((m) => m.id == messageId);
+        if (idx != -1) {
+          _currentMessages[idx] =
+              _currentMessages[idx].copyWith(reactions: newReactions);
+          notifyListeners();
+        }
+        return true;
+      }
+    } catch (_) {}
     return false;
   }
 

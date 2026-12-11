@@ -112,6 +112,60 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  final Set<String> _blockedUserIds = {};
+  Set<String> get blockedUserIds => Set.unmodifiable(_blockedUserIds);
+
+  Future<bool> blockUser(String targetUserId) async {
+    try {
+      final res = await authorizedRequest((token) => http.post(
+            Uri.parse('$REST_URL/api/users/block/$targetUserId'),
+            headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+          ));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        _blockedUserIds.add(targetUserId);
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<bool> unblockUser(String targetUserId) async {
+    try {
+      final res = await authorizedRequest((token) => http.delete(
+            Uri.parse('$REST_URL/api/users/block/$targetUserId'),
+            headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+          ));
+      if (res.statusCode == 200 || res.statusCode == 204) {
+        _blockedUserIds.remove(targetUserId);
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<void> fetchBlockedUsers() async {
+    try {
+      final res = await authorizedRequest((token) => http.get(
+            Uri.parse('$REST_URL/api/users/block'),
+            headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+          ));
+      if (res.statusCode == 200) {
+        final List list = json.decode(res.body);
+        _blockedUserIds.clear();
+        for (final item in list) {
+          if (item is Map && item['userId'] != null) {
+            _blockedUserIds.add(item['userId'].toString());
+          }
+        }
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  bool isUserBlocked(String userId) => _blockedUserIds.contains(userId);
+
   String? get currentUserId {
     final payload = _jwtPayload;
     if (payload == null) return null;

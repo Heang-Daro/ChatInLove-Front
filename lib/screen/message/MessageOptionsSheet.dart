@@ -61,18 +61,17 @@ class MessageOptionsSheet {
 
     if (action.startsWith('react:')) {
       final emoji = action.split(':')[1];
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Reacted $emoji'),
-          duration: const Duration(seconds: 1),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-      );
+      final authProvider = context.read<AuthProvider>();
+      final convoProvider = context.read<ConversationProvider>();
+      convoProvider.toggleReaction(authProvider, message.id, emoji);
     } else if (action == 'reply') {
-      onReply?.call();
+      if (onReply != null) {
+        onReply();
+      } else {
+        final convoProvider = context.read<ConversationProvider>();
+        convoProvider.setReplyingToMessage(message);
+      }
+    }
     } else if (action == 'copy') {
       Clipboard.setData(ClipboardData(text: message.displayContent));
       ScaffoldMessenger.of(context).showSnackBar(
