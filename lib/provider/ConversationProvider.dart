@@ -94,6 +94,8 @@ class ConversationProvider extends ChangeNotifier {
   bool _retryingPendingDecrypt = false;
   final Set<String> _decryptingMessageIds = {};
   final Set<String> _failedDecryptMessageIds = {};
+  final Set<String> _inFlightReadAllConversations = {};
+  final Map<String, DateTime> _lastReadAllTime = {};
   bool _hasMissingServerE2eeKey = false;
   bool _e2eeKeySyncInProgress = false;
   bool _e2eeKeyStorageError = false;
@@ -4190,6 +4192,15 @@ class ConversationProvider extends ChangeNotifier {
     AuthProvider authProvider,
     String conversationId,
   ) async {
+    if (_inFlightReadAllConversations.contains(conversationId)) return true;
+    final lastTime = _lastReadAllTime[conversationId];
+    if (lastTime != null &&
+        DateTime.now().difference(lastTime) < const Duration(seconds: 2)) {
+      return true;
+    }
+    _inFlightReadAllConversations.add(conversationId);
+    _lastReadAllTime[conversationId] = DateTime.now();
+
     try {
       final res = await authProvider
           .authorizedRequest((token) async {
@@ -4203,6 +4214,8 @@ class ConversationProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint("Failed to mark all as read: $e");
       return false;
+    } finally {
+      _inFlightReadAllConversations.remove(conversationId);
     }
   }
 

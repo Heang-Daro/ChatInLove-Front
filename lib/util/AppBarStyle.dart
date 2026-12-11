@@ -1,8 +1,9 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../service/ChatAppearanceService.dart';
 
 /// The look of every app bar across the app.
-/// Dynamically updates with [ChatAppearanceService.appBarColor] for custom theme chrome customization.
+/// Features a translucent Frosted Glass Skin effect with [BackdropFilter] and dynamic theme colors.
 class AppBarStyle {
   const AppBarStyle._();
 
@@ -20,14 +21,26 @@ class AppBarStyle {
     final fgColor = isDarkBar ? Colors.white : Colors.black87;
 
     return AppBar(
-      backgroundColor: activeAppBarColor.withValues(alpha: 0.92),
+      backgroundColor: activeAppBarColor.withValues(
+        alpha: isDarkBar ? 0.72 : 0.78,
+      ),
       foregroundColor: fgColor,
       elevation: 0,
       shadowColor: Colors.transparent,
+      flexibleSpace: ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: Container(
+            color: activeAppBarColor.withValues(
+              alpha: isDarkBar ? 0.72 : 0.78,
+            ),
+          ),
+        ),
+      ),
       shape: Border(
         bottom: BorderSide(
-          width: 1.5,
-          color: activeAppBarColor,
+          width: 1.2,
+          color: Colors.white.withValues(alpha: isDarkBar ? 0.35 : 0.52),
         ),
       ),
       iconTheme: IconThemeData(color: fgColor),
@@ -42,15 +55,13 @@ class AppBarStyle {
           fontSize: 21,
           fontWeight: FontWeight.bold,
           height: 1.35,
-          shadows: isDarkBar
-              ? const [
-                  Shadow(
-                    offset: Offset(1.0, 1.0),
-                    blurRadius: 3.0,
-                    color: Color(0x4D000000),
-                  ),
-                ]
-              : null,
+          shadows: const [
+            Shadow(
+              offset: Offset(0, 1),
+              blurRadius: 3.0,
+              color: Color(0x33000000),
+            ),
+          ],
         ),
       ),
       leading: leading,

@@ -90,9 +90,15 @@ class OngoingCallForegroundService : Service() {
 
                 val notification = buildCallNotification()
                 if (!startForegroundSafely(notification)) {
-                    // Graceful fallback when microphone FGS permission or start window is unavailable.
-                    (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
-                        ?.notify(NOTIFICATION_ID, notification)
+                    // CallStyle notifications MUST be posted within startForeground() on Android 12+.
+                    // Posting CallStyle via NotificationManager.notify() throws IllegalArgumentException.
+                    // Fall back to a standard non-CallStyle notification if startForeground failed.
+                    try {
+                        val fallbackNotif = buildFallbackNotification()
+                        (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                            ?.notify(NOTIFICATION_ID, fallbackNotif)
+                    } catch (_: Exception) {
+                    }
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -108,20 +114,30 @@ class OngoingCallForegroundService : Service() {
     }
 
     private fun startForegroundSafely(notification: Notification): Boolean {
-        val hasRecordAudio = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasRecordAudio) {
-            return false
-        }
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-                )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val hasRecordAudio = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+
+                val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    if (hasRecordAudio) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                    } else {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    if (hasRecordAudio) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                } else {
+                    0
+                }
+
+                if (type != 0) {
+                    startForeground(NOTIFICATION_ID, notification, type)
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
@@ -129,6 +145,28 @@ class OngoingCallForegroundService : Service() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun buildFallbackNotification(): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("expandCall", true)
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_inlove)
+            .setContentTitle(callerName)
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setContentIntent(openPending)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
     }
 
     private fun clearOngoingNotification() {

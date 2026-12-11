@@ -483,7 +483,7 @@ class CallKitService {
         await FlutterCallkitIncoming.endAllCalls();
       }
     } finally {
-      Future.delayed(const Duration(seconds: 1), () => _suppressEnded = false);
+      Future.delayed(const Duration(seconds: 3), () => _suppressEnded = false);
     }
   }
 
@@ -533,8 +533,10 @@ class CallKitService {
         case Event.actionCallEnded:
           _handledCallIds.clear();
           final endedIdBG = _sessionIdOf(extra);
-          if (_suppressEnded || (endedIdBG.isNotEmpty && _acceptedSessions.contains(endedIdBG))) {
-            _suppressEnded = false;
+          if (_suppressEnded ||
+              _acceptedSessions.isNotEmpty ||
+              activeCallIdNotifier.value != null ||
+              (endedIdBG.isNotEmpty && _acceptedSessions.contains(endedIdBG))) {
             debugPrint('[CallKit BG] actionCallEnded suppressed for active/accepted session: $endedIdBG');
             break;
           }
@@ -599,8 +601,10 @@ class CallKitService {
         case Event.actionCallEnded:
           _handledCallIds.clear();
           final endedIdFG = _sessionIdOf(extra);
-          if (_suppressEnded || (endedIdFG.isNotEmpty && _acceptedSessions.contains(endedIdFG))) {
-            _suppressEnded = false;
+          if (_suppressEnded ||
+              _acceptedSessions.isNotEmpty ||
+              activeCallIdNotifier.value != null ||
+              (endedIdFG.isNotEmpty && _acceptedSessions.contains(endedIdFG))) {
             debugPrint('[CallKit FG] actionCallEnded suppressed for active/accepted session: $endedIdFG');
             break;
           }

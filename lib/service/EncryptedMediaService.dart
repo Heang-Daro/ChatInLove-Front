@@ -430,6 +430,45 @@ class EncryptedMediaService {
     return out;
   }
 
+  static Future<({int encryptedSize, int plainSize, String sha256Hex})>
+      _runIsolateEncrypt({
+    required String inputPath,
+    required String outputPath,
+    required Uint8List keyBytes,
+    required Uint8List baseIvBytes,
+    required int chunkSize,
+  }) {
+    return Isolate.run(
+      () => encryptFileChunked(
+        inputPath: inputPath,
+        outputPath: outputPath,
+        keyBytes: keyBytes,
+        baseIvBytes: baseIvBytes,
+        chunkSize: chunkSize,
+      ),
+    );
+  }
+
+  static Future<int> _runIsolateDecrypt({
+    required String encPath,
+    required String outputPath,
+    required Uint8List keyBytes,
+    required Uint8List baseIvBytes,
+    required String expectedSha256,
+    required int chunkSize,
+  }) {
+    return Isolate.run(
+      () => verifyAndDecryptFileChunked(
+        encPath: encPath,
+        outputPath: outputPath,
+        keyBytes: keyBytes,
+        baseIvBytes: baseIvBytes,
+        expectedSha256: expectedSha256,
+        chunkSize: chunkSize,
+      ),
+    );
+  }
+
   /// Generates a fresh 256-bit key + 12-byte IV, chunk-encrypts [plainFile]
   /// into a temporary `.enc` file inside a background isolate, and computes
   /// its single-pass SHA-256 checksum.
@@ -454,14 +493,12 @@ class EncryptedMediaService {
     final baseIvLocal = baseIv;
     final chunkSizeLocal = chunkSize;
 
-    final stats = await Isolate.run(
-      () => encryptFileChunked(
-        inputPath: inPathStr,
-        outputPath: outPathStr,
-        keyBytes: keyBytesLocal,
-        baseIvBytes: baseIvLocal,
-        chunkSize: chunkSizeLocal,
-      ),
+    final stats = await _runIsolateEncrypt(
+      inputPath: inPathStr,
+      outputPath: outPathStr,
+      keyBytes: keyBytesLocal,
+      baseIvBytes: baseIvLocal,
+      chunkSize: chunkSizeLocal,
     );
 
     return EncryptedBlobResult(
@@ -799,15 +836,13 @@ class EncryptedMediaService {
         final expectedSha256Str = descriptor.sha256Checksum;
         final chunkSizeLocal = descriptor.chunkSize;
 
-        await Isolate.run(
-          () => verifyAndDecryptFileChunked(
-            encPath: encryptedBlobPathStr,
-            outputPath: decTmpFilePathStr,
-            keyBytes: keyBytesLocal,
-            baseIvBytes: ivRawLocal,
-            expectedSha256: expectedSha256Str,
-            chunkSize: chunkSizeLocal,
-          ),
+        await _runIsolateDecrypt(
+          encPath: encryptedBlobPathStr,
+          outputPath: decTmpFilePathStr,
+          keyBytes: keyBytesLocal,
+          baseIvBytes: ivRawLocal,
+          expectedSha256: expectedSha256Str,
+          chunkSize: chunkSizeLocal,
         );
 
         if (await finalFile.exists()) {

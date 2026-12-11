@@ -648,10 +648,16 @@ class E2eeService {
     final mem = _peerKeyCache[uid];
     if (mem != null && mem.identityPublicKey.isNotEmpty) {
       staleFallback = mem;
-      if (!forceRefresh &&
-          _isPeerKeyFresh(mem) &&
-          (expectedVersion == null || mem.keyVersion == expectedVersion)) {
-        return mem;
+      if (!forceRefresh) {
+        if (_isPeerKeyFresh(mem) &&
+            (expectedVersion == null || mem.keyVersion == expectedVersion)) {
+          return mem;
+        }
+        // Suppress repeated network requests if key was fetched recently (within 30s)
+        if (mem.fetchedAt != null &&
+            DateTime.now().difference(mem.fetchedAt!) < const Duration(seconds: 30)) {
+          return mem;
+        }
       }
     }
 

@@ -10,24 +10,24 @@ void main() {
   final Uint8List pixels = Uint8List(width * height * 4);
   final math.Random random = math.Random(1337);
 
-  // Generate 250+ organic clear water droplets & condensation beads
+  // Generate 320+ organic clear 3D glass water droplets & condensation beads
   final List<Droplet> droplets = [];
-  for (int i = 0; i < 280; i++) {
+  for (int i = 0; i < 320; i++) {
     final double x = random.nextDouble() * width;
     final double y = random.nextDouble() * height;
     final double type = random.nextDouble();
     final double r;
-    if (type < 0.75) {
-      r = 2.0 + random.nextDouble() * 3.5; // Micro-beads
-    } else if (type < 0.94) {
-      r = 5.5 + random.nextDouble() * 7.5; // Medium droplets
+    if (type < 0.72) {
+      r = 2.0 + random.nextDouble() * 3.5; // Micro mist beads
+    } else if (type < 0.93) {
+      r = 5.5 + random.nextDouble() * 7.5; // Medium drops
     } else {
-      r = 11.0 + random.nextDouble() * 9.0; // Large bulbous drops
+      r = 11.0 + random.nextDouble() * 10.0; // Large bulbous drops
     }
     droplets.add(Droplet(x, y, r));
   }
 
-  // Render transparent water droplets with sharp glints & rims (0 fog, 0 haze)
+  // Render transparent 3D glass water droplets with refraction glints & rims
   for (final d in droplets) {
     final int minX = math.max(0, (d.x - d.r - 4).floor());
     final int maxX = math.min(width - 1, (d.x + d.r + 4).ceil());
@@ -44,22 +44,30 @@ void main() {
           final double normDist = dist / d.r;
           final int index = (py * width + px) * 4;
 
-          // 1. Top-Left Crisp Specular Highlight Glint
-          final double glintDx = px - (d.x - d.r * 0.32);
-          final double glintDy = py - (d.y - d.r * 0.32);
+          // 1. Top-Left Crisp Specular Highlight Glint Dot
+          final double glintDx = px - (d.x - d.r * 0.35);
+          final double glintDy = py - (d.y - d.r * 0.35);
           final double glintDist = math.sqrt(glintDx * glintDx + glintDy * glintDy);
-          final double glintRadius = d.r * 0.28;
+          final double glintRadius = d.r * 0.30;
 
           if (glintDist < glintRadius) {
             final double glintAlpha = (1.0 - (glintDist / glintRadius)).clamp(0.0, 1.0);
             pixels[index] = 255;
             pixels[index + 1] = 255;
             pixels[index + 2] = 255;
-            pixels[index + 3] = math.max(pixels[index + 3], (glintAlpha * 245).round());
+            pixels[index + 3] = math.max(pixels[index + 3], (glintAlpha * 250).round());
             continue;
           }
 
-          // 2. Bottom-Right Caustic Crescent Reflection
+          // 2. Top-Left Arc Highlight Glint
+          if (normDist > 0.45 && normDist < 0.78 && dy < 0 && dx < 0) {
+            pixels[index] = 255;
+            pixels[index + 1] = 255;
+            pixels[index + 2] = 255;
+            pixels[index + 3] = math.max(pixels[index + 3], 140);
+          }
+
+          // 3. Bottom-Right Caustic Crescent Reflection
           final double causticDx = px - (d.x + d.r * 0.25);
           final double causticDy = py - (d.y + d.r * 0.25);
           final double causticDist = math.sqrt(causticDx * causticDx + causticDy * causticDy);
@@ -68,19 +76,18 @@ void main() {
             pixels[index] = 255;
             pixels[index + 1] = 255;
             pixels[index + 2] = 255;
-            pixels[index + 3] = math.max(pixels[index + 3], 130);
+            pixels[index + 3] = math.max(pixels[index + 3], 150);
             continue;
           }
 
-          // 3. Outer Dark Specular Rim
+          // 4. Outer Dark Specular Rim
           if (normDist > 0.80) {
             final double rimAlpha = ((normDist - 0.80) / 0.20).clamp(0.0, 1.0);
-            pixels[index] = 30;
-            pixels[index + 1] = 30;
-            pixels[index + 2] = 40;
-            pixels[index + 3] = math.max(pixels[index + 3], (rimAlpha * 110).round());
+            pixels[index] = 20;
+            pixels[index + 1] = 20;
+            pixels[index + 2] = 30;
+            pixels[index + 3] = math.max(pixels[index + 3], (rimAlpha * 140).round());
           }
-          // Center is left transparent for crisp UI readability!
         }
       }
     }
@@ -91,7 +98,7 @@ void main() {
   final File file = File('assets/images/water_droplets_texture.png');
   file.parent.createSync(recursive: true);
   file.writeAsBytesSync(pngBytes);
-  print('Saved crystal-clear texture to ${file.path} (${pngBytes.length} bytes)');
+  print('Saved photorealistic 3D glass texture to ${file.path} (${pngBytes.length} bytes)');
 }
 
 class Droplet {

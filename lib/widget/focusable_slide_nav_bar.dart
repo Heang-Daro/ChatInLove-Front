@@ -256,8 +256,9 @@ class _FocusableSlideNavBarState extends State<FocusableSlideNavBar> {
           },
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 
   Widget _buildFocusableItem({
     required int index,

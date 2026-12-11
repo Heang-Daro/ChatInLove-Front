@@ -835,7 +835,10 @@ class CallSignalingService {
     // Flush buffered candidates
     for (final c in List.of(_pendingCandidates)) {
       try {
-        await _pc!.addCandidate(c);
+        final pc = _pc;
+        if (pc != null) {
+          await pc.addCandidate(c);
+        }
       } catch (e) {
         debugPrint('[Signaling] Error flushing candidate: $e');
       }
@@ -1222,7 +1225,10 @@ class CallSignalingService {
     _setLifecycleState(CallLifecycleState.connecting);
 
     for (final c in List.of(_pendingCandidates)) {
-      await _pc!.addCandidate(c);
+      final pc = _pc;
+      if (pc != null) {
+        await pc.addCandidate(c);
+      }
     }
     _pendingCandidates.clear();
   }
@@ -1238,9 +1244,10 @@ class CallSignalingService {
           : int.tryParse(c['sdpMLineIndex']?.toString() ?? '0') ?? 0,
     );
 
-    if (_pc != null && await _pc!.getRemoteDescription() != null) {
+    final pc = _pc;
+    if (pc != null && await pc.getRemoteDescription() != null) {
       try {
-        await _pc!.addCandidate(candidate);
+        await pc.addCandidate(candidate);
         debugPrint('[Signaling] Successfully added ICE candidate');
       } catch (e) {
         debugPrint('[Signaling] Error adding candidate: $e');

@@ -46,6 +46,11 @@ class IceServersProvider {
 
   void setAuthorizedRequest(IceServerAuthorizedRequest authorizedRequest) {
     _authorizedRequest = authorizedRequest;
+    if (_cachedConfiguration != null &&
+        _cachedAt != null &&
+        DateTime.now().difference(_cachedAt!) < _cacheTtl) {
+      return;
+    }
     _authorizationGeneration++;
     _cachedConfiguration = null;
     _cachedAt = null;

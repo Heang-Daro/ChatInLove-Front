@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -974,10 +975,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 return Scaffold(
                   extendBody: true,
                   appBar: AppBar(
-                    backgroundColor: activeAppBarColor,
+                    backgroundColor: activeAppBarColor.withValues(
+                      alpha: isDarkAppBar ? 0.72 : 0.78,
+                    ),
                     foregroundColor: appBarFg,
+                    elevation: 0,
+                    shadowColor: Colors.transparent,
+                    flexibleSpace: ClipRect(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                        child: Container(
+                          color: activeAppBarColor.withValues(
+                            alpha: isDarkAppBar ? 0.72 : 0.78,
+                          ),
+                        ),
+                      ),
+                    ),
                     shape: Border(
-                      bottom: BorderSide(width: 1.5, color: activeAppBarColor),
+                      bottom: BorderSide(
+                        width: 1.2,
+                        color: Colors.white.withValues(
+                          alpha: isDarkAppBar ? 0.35 : 0.52,
+                        ),
+                      ),
                     ),
                     title: Row(
                       children: [
