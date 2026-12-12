@@ -1198,7 +1198,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 if (isDesktop) {
                   return Scaffold(
                     extendBody: true,
-                    extendBodyBehindAppBar: true,
                     backgroundColor: Colors.transparent,
                     appBar: mainAppBar,
                     body: Row(
@@ -1250,7 +1249,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 } else if (isTablet) {
                   return Scaffold(
                     extendBody: true,
-                    extendBodyBehindAppBar: true,
                     backgroundColor: Colors.transparent,
                     appBar: mainAppBar,
                     body: Row(
@@ -1278,7 +1276,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
                 return Scaffold(
                   extendBody: true,
-                  extendBodyBehindAppBar: true,
                   backgroundColor: Colors.transparent,
                   appBar: mainAppBar,
                   body: Column(

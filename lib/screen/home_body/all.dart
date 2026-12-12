@@ -180,10 +180,8 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
         final currentUserId =
             context.watch<AuthProvider>().currentUserId ?? "";
 
-        final topPadding = MediaQuery.of(context).padding.top + kToolbarHeight;
         final mainContent = Column(
           children: [
-            SizedBox(height: topPadding),
             // Smooth Gliding Pill-Shaped Filter Bar
             _buildFilterBar(lang),
 
