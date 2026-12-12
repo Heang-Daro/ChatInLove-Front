@@ -9,8 +9,14 @@ import '../message/ConversationTile.dart';
 
 class PrivateChat extends StatefulWidget {
   final List<ConversationResponse> chats;
+  final void Function(String id, String name, IconData avatar, bool isGroup)?
+      onSelectDesktopChat;
 
-  const PrivateChat({super.key, required this.chats});
+  const PrivateChat({
+    super.key,
+    required this.chats,
+    this.onSelectDesktopChat,
+  });
 
   @override
   State<PrivateChat> createState() => _PrivateChatState();
@@ -71,6 +77,7 @@ class _PrivateChatState extends State<PrivateChat>
           return ConversationTile(
             chat: widget.chats[index],
             currentUserId: currentUserId,
+            onSelectChat: widget.onSelectDesktopChat,
           );
         },
       ),

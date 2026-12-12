@@ -9,6 +9,10 @@ import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/data/repositories/chat_repository.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
+import 'package:love_in_chat/util/responsive_breakpoints.dart';
+import 'package:love_in_chat/widget/glassmorphic_navigation_rail.dart';
+import 'package:love_in_chat/util/WelcomeBackground.dart';
+import 'ConversationPage.dart';
 import '../provider/AuthProvider.dart';
 import '../provider/ConversationProvider.dart';
 import '../service/CallKitService.dart';
@@ -144,8 +148,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final PageController _pageController =
       PageController(initialPage: _selectedIndex);
 
+  String? _selectedDesktopConversationId;
+  String? _selectedDesktopChatName;
+  IconData? _selectedDesktopAvatar;
+  bool _selectedDesktopIsGroup = false;
+
+  void _onSelectDesktopChat(
+      String id, String name, IconData avatar, bool isGroup) {
+    setState(() {
+      _selectedDesktopConversationId = id;
+      _selectedDesktopChatName = name;
+      _selectedDesktopAvatar = avatar;
+      _selectedDesktopIsGroup = isGroup;
+    });
+  }
+
   late final List<Widget> _screens = [
-    const AllChat(),
+    AllChat(onSelectDesktopChat: _onSelectDesktopChat),
     const ChatRequestScreen(),
     const ProfileScreen(),
     const SettingScreen(),
@@ -955,8 +974,125 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Widget _buildDesktopEmptyChatPlaceholder(BuildContext context) {
+    final lang = context.watch<LanguageProvider>();
+    return WelcomeBackground(
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 32),
+          margin: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.22),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.4),
+              width: 1.2,
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const PulsingHeartLogo(size: 72),
+              const SizedBox(height: 16),
+              Text(
+                lang.tr('welcome_to_in_love'),
+                style: const TextStyle(
+                  color: Colors.pinkAccent,
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                lang.tr('find_someone_to_chat'),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 14.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final layoutType = ResponsiveBreakpoints.getLayoutType(context);
+
+    if (layoutType == DeviceLayoutType.desktop) {
+      return Scaffold(
+        body: Row(
+          children: [
+            GlassmorphicNavigationRail(
+              selectedIndex: _selectedIndex,
+              onDestinationSelected: (index) {
+                setState(() => _selectedIndex = index);
+              },
+            ),
+            if (_selectedIndex == 0) ...[
+              SizedBox(
+                width: ResponsiveBreakpoints.sidebarWidth,
+                child: AllChat(
+                  onSelectDesktopChat: _onSelectDesktopChat,
+                ),
+              ),
+              const VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: Colors.white24,
+              ),
+              Expanded(
+                child: _selectedDesktopConversationId != null
+                    ? ConversationPage(
+                        key: ValueKey(_selectedDesktopConversationId),
+                        conversationId: _selectedDesktopConversationId!,
+                        chatName: _selectedDesktopChatName ?? '',
+                        avatar: _selectedDesktopAvatar ?? Icons.person,
+                        isGroup: _selectedDesktopIsGroup,
+                      )
+                    : _buildDesktopEmptyChatPlaceholder(context),
+              ),
+            ] else ...[
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: ResponsiveBreakpoints.maxPaddedContentWidth,
+                    ),
+                    child: _screens[_selectedIndex],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    } else if (layoutType == DeviceLayoutType.tabletPortrait) {
+      return Scaffold(
+        body: Row(
+          children: [
+            GlassmorphicNavigationRail(
+              selectedIndex: _selectedIndex,
+              onDestinationSelected: (index) {
+                setState(() => _selectedIndex = index);
+              },
+            ),
+            Expanded(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: ResponsiveBreakpoints.maxPaddedContentWidth,
+                  ),
+                  child: _screens[_selectedIndex],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return ValueListenableBuilder<Color>(
       valueListenable: ChatAppearanceService.appBarColor,
       builder: (context, activeAppBarColor, _) {

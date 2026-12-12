@@ -9,10 +9,13 @@ import '../message/ConversationTile.dart';
 
 class GroupChat extends StatefulWidget {
   final List<ConversationResponse> chats;
+  final void Function(String id, String name, IconData avatar, bool isGroup)?
+      onSelectDesktopChat;
 
   const GroupChat({
     super.key,
     required this.chats,
+    this.onSelectDesktopChat,
   });
 
   @override
@@ -74,6 +77,7 @@ class _GroupChatState extends State<GroupChat>
           return ConversationTile(
             chat: widget.chats[index],
             currentUserId: currentUserId,
+            onSelectChat: widget.onSelectDesktopChat,
           );
         },
       ),

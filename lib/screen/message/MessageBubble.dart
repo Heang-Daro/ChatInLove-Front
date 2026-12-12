@@ -8,6 +8,7 @@ import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/util/DateTimeHelper.dart';
+import 'package:love_in_chat/util/responsive_breakpoints.dart';
 import '../UserProfileScreen.dart';
 import 'ImageMessageBubble.dart';
 import 'VideoMessageBubble.dart';
@@ -98,7 +99,7 @@ class MessageBubble extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.72,
+                maxWidth: ResponsiveBreakpoints.getMessageMaxWidth(context),
               ),
               decoration: BoxDecoration(
                 // Facebook Messenger Gradient for Sent Messages

@@ -15,7 +15,13 @@ import 'group.dart';
 import 'private.dart';
 
 class AllChat extends StatefulWidget {
-  const AllChat({super.key});
+  final void Function(String id, String name, IconData avatar, bool isGroup)?
+      onSelectDesktopChat;
+
+  const AllChat({
+    super.key,
+    this.onSelectDesktopChat,
+  });
 
   @override
   State<AllChat> createState() => _AllChatState();
@@ -224,9 +230,16 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
                     scrollController: _scrollController,
                     currentUserId: currentUserId,
                     onRefresh: () async => _fetchConversations(),
+                    onSelectDesktopChat: widget.onSelectDesktopChat,
                   ),
-                  PrivateChat(chats: privateChats),
-                  GroupChat(chats: groupChats),
+                  PrivateChat(
+                    chats: privateChats,
+                    onSelectDesktopChat: widget.onSelectDesktopChat,
+                  ),
+                  GroupChat(
+                    chats: groupChats,
+                    onSelectDesktopChat: widget.onSelectDesktopChat,
+                  ),
                 ],
               ),
             ),
@@ -268,6 +281,8 @@ class _AllChatListView extends StatefulWidget {
   final ScrollController scrollController;
   final String currentUserId;
   final Future<void> Function() onRefresh;
+  final void Function(String id, String name, IconData avatar, bool isGroup)?
+      onSelectDesktopChat;
 
   const _AllChatListView({
     required this.chats,
@@ -276,6 +291,7 @@ class _AllChatListView extends StatefulWidget {
     required this.scrollController,
     required this.currentUserId,
     required this.onRefresh,
+    this.onSelectDesktopChat,
   });
 
   @override
@@ -340,6 +356,7 @@ class _AllChatListViewState extends State<_AllChatListView>
           return ConversationTile(
             chat: widget.chats[index],
             currentUserId: widget.currentUserId,
+            onSelectChat: widget.onSelectDesktopChat,
           );
         },
       ),

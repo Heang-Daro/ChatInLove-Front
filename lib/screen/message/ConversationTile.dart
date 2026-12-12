@@ -21,11 +21,14 @@ import 'message_shortcuts.dart';
 class ConversationTile extends StatelessWidget {
   final ConversationResponse chat;
   final String currentUserId;
+  final void Function(String id, String name, IconData avatar, bool isGroup)?
+      onSelectChat;
 
   const ConversationTile({
     super.key,
     required this.chat,
     required this.currentUserId,
+    this.onSelectChat,
   });
 
   String _callLabel(BuildContext context, String content) {
@@ -403,6 +406,10 @@ class ConversationTile extends StatelessWidget {
             child: InkWell(
               borderRadius: BorderRadius.circular(20),
               onTap: () {
+                if (onSelectChat != null) {
+                  onSelectChat!(chat.id, chatName, avatarIcon, isGroup);
+                  return;
+                }
                 Navigator.push(
                   context,
                   AnimatedPageRoute(

@@ -31,9 +31,12 @@ class SettingScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final lang = context.watch<LanguageProvider>();
 
-    return ListView(
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 640),
+        child: ListView(
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
       children: [
         // ── 1. PREFERENCES SECTION ──────────────────────────────────────────
         _SectionHeader(title: lang.tr('preferences').toUpperCase()),
@@ -245,6 +248,8 @@ class SettingScreen extends StatelessWidget {
           ],
         ),
       ],
+        ),
+      ),
     );
   }
 }
