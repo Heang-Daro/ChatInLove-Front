@@ -40,6 +40,7 @@ import '../service/ResumableUploadManager.dart';
 import '../util/DateTimeHelper.dart';
 import '../screen/message/GroupCallMessageCard.dart';
 import 'AuthProvider.dart';
+import 'CallController.dart';
 import 'E2eeKeySyncController.dart';
 
 class _PendingOutgoingPayload {
@@ -75,30 +76,25 @@ class _PendingOutgoingPayload {
 
 class ConversationProvider extends ChangeNotifier {
   final E2eeKeySyncController _keySyncController;
+  final CallController _callController;
 
-  ConversationProvider({E2eeKeySyncController? keySyncController})
-      : _keySyncController = keySyncController ?? E2eeKeySyncController() {
+  ConversationProvider({
+    E2eeKeySyncController? keySyncController,
+    CallController? callController,
+  })  : _keySyncController = keySyncController ?? E2eeKeySyncController(),
+        _callController = callController ?? CallController() {
     _keySyncController.addListener(notifyListeners);
+    _callController.addListener(notifyListeners);
   }
 
   final Map<String, _PendingOutgoingPayload> _pendingPayloads = {};
   final String baseUrl = "${REST_URL}/api/conversations";
   final StompService _stompService = StompService();
   final IceServersProvider _iceServersProvider = IceServersProvider();
-  CallSignalingService? _callSignaling;
-  StreamSubscription? _incomingCallSub; // guard: cancelled on reconnect
-  StreamSubscription? _callWaitingSub;
-  StreamSubscription? _callBusySub;
-  StreamSubscription? _callSyncSub;
-  StreamSubscription? _callCollisionSub;
-  StreamSubscription? _cancelRingingSub;
-  StreamSubscription? _callEndedSub;
-  StreamSubscription? _takeoverRequestSub;
   Function(StompFrame)? _keySyncSignalCallback;
   VoidCallback? _stompConnectCallback;
   final Set<String> _inFlightReadAllConversations = {};
   final Map<String, DateTime> _lastReadAllTime = {};
-  bool _callInProgress = false; // guard: prevent duplicate popups
 
   Future<bool> Function(KeySyncApprovalRequest request)?
       get onKeySyncApprovalRequested =>
@@ -230,15 +226,10 @@ class ConversationProvider extends ChangeNotifier {
 
   /// Set by HomeScreen after STOMP connects. Exposes the signaling service to
   /// the UI so the call buttons in ConversationPage can use it.
-  CallSignalingService get callSignaling {
-    _callSignaling ??= CallSignalingService(
-      stomp: _stompService,
-      localUserId: authProviderUserId ?? '',
-      iceServersProvider: _iceServersProvider,
-    );
-    unawaited(_iceServersProvider.warm());
-    return _callSignaling!;
-  }
+  CallSignalingService get callSignaling => _callController.getCallSignaling(
+        stompService: _stompService,
+        iceServersProvider: _iceServersProvider,
+      );
 
   IceServersProvider get iceServersProvider => _iceServersProvider;
 
@@ -1037,74 +1028,11 @@ class ConversationProvider extends ChangeNotifier {
       },
       onTypingReceived: (typingData) {},
     );
-    // Cancel any previous subscription before creating a new one so
-    // reconnections don't stack duplicate listeners (the call-loop bug).
-    _incomingCallSub?.cancel();
-    _callWaitingSub?.cancel();
-    _callBusySub?.cancel();
-    _callSyncSub?.cancel();
-    _callCollisionSub?.cancel();
-    _cancelRingingSub?.cancel();
-    _callEndedSub?.cancel();
-    _takeoverRequestSub?.cancel();
-    callSignaling.listenForIncoming();
-
-    _incomingCallSub = callSignaling.onIncomingCall.stream.listen((offer) {
-      final isGroup =
-          offer['isGroup'] == true ||
-          offer['isGroup']?.toString() == 'true' ||
-          offer['type']?.toString().toUpperCase() == 'GROUP_CALL_STARTED';
-
-      if (isGroup) {
-        handleGroupCallSignal(offer);
-        if (offer['type']?.toString().toUpperCase() == 'GROUP_CALL_STARTED') {
-          final callerId = (offer['fromUserId'] ?? offer['callerUserId'])
-              ?.toString();
-          if (callerId != null && callerId == authProviderUserId) {
-            return;
-          }
-          if (!_callInProgress) {
-            _callInProgress = true;
-            onIncomingCall?.call(offer);
-          }
-        }
-      } else {
-        if (_callInProgress) return;
-        _callInProgress = true;
-        onIncomingCall?.call(offer);
-      }
-    });
-
-    _callEndedSub = callSignaling.onCallEnded.stream.listen((_) {
-      markCallEnded();
-    });
-
-    _callWaitingSub = callSignaling.onCallWaiting.stream.listen((offer) {
-      onCallWaiting?.call(offer);
-    });
-    _callBusySub = callSignaling.onCallBusy.stream.listen((data) {
-      onCallBusy?.call(data);
-    });
-    _callSyncSub = callSignaling.onCallStateSync.stream.listen((data) {
-      if (data['state']?.toString().toUpperCase() == 'ACTIVE') {
-        _activeCallOnAnotherDevice = true;
-        onActiveCallOnAnotherDevice?.call();
-        notifyListeners();
-      } else if (data['state']?.toString().toUpperCase() == 'ENDED') {
-        _activeCallOnAnotherDevice = false;
-        notifyListeners();
-      }
-    });
-    _callCollisionSub = callSignaling.onCallCollision.stream.listen((offer) {
-      onIncomingCall?.call(offer);
-    });
-    _cancelRingingSub = callSignaling.onCancelRinging.stream.listen((_) {
-      onCancelRinging?.call();
-      markCallEnded();
-    });
-    _takeoverRequestSub = callSignaling.onTakeoverRequest.stream.listen((msg) {
-      CallOverlayController.showTakeoverRequestDialog(msg);
-    });
+    _callController.bindCallListeners(
+      stompService: _stompService,
+      iceServersProvider: _iceServersProvider,
+      authProviderUserId: authProviderUserId,
+    );
     if (_keySyncSignalCallback != null) {
       _stompService.unsubscribeFromSignaling(_keySyncSignalCallback!);
     }
@@ -1125,11 +1053,7 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   /// Called by the UI when a call is fully dismissed (answered, rejected, or ended).
-  void markCallEnded() {
-    _callInProgress = false;
-    _activeCallOnAnotherDevice = false;
-    notifyListeners();
-  }
+  void markCallEnded() => _callController.markCallEnded();
 
   void leaveActiveConversation(String conversationId) {
     if (_activeConversationId == conversationId) {
@@ -1601,19 +1525,11 @@ class ConversationProvider extends ChangeNotifier {
           if (frame.body == null) return;
           try {
             final msg = json.decode(frame.body!) as Map<String, dynamic>;
-            msg['isGroup'] = true;
-            handleGroupCallSignal(msg);
-            if (msg['type']?.toString() == 'GROUP_CALL_STARTED') {
-              final callerId = msg['fromUserId'] ?? msg['callerUserId'];
-              if (callerId != null &&
-                  callerId != authProvider.currentUserId &&
-                  callerId != authProviderUserId &&
-                  !_callInProgress) {
-                _callInProgress = true;
-                msg['fromUserId'] = callerId;
-                onIncomingCall?.call(msg);
-              }
-            }
+            _callController.handleGroupCallTopicFrame(
+              msg,
+              authProvider.currentUserId,
+              authProviderUserId,
+            );
           } catch (e) {
             debugPrint('[GroupCall] Error handling group call frame: $e');
           }
@@ -4163,104 +4079,40 @@ class ConversationProvider extends ChangeNotifier {
 
   /// Active group call sessions keyed by callSessionId.
   /// Updated in real-time from GROUP_CALL_STARTED / JOIN_CALL / LEAVE_CALL signals.
-  final Map<String, ActiveGroupCallInfo> activeGroupCalls = {};
+  Map<String, ActiveGroupCallInfo> get activeGroupCalls =>
+      _callController.activeGroupCalls;
 
   /// Callback set by HomeScreen to show incoming call overlay.
-  bool get activeCallOnAnotherDevice => _activeCallOnAnotherDevice;
-  void Function(Map<String, dynamic> offer)? onIncomingCall;
-  void Function(Map<String, dynamic> offer)? onCallWaiting;
-  void Function(Map<String, dynamic> data)? onCallBusy;
-  void Function()? onActiveCallOnAnotherDevice;
-  void Function()? onCancelRinging;
+  bool get activeCallOnAnotherDevice =>
+      _callController.activeCallOnAnotherDevice;
+
+  void Function(Map<String, dynamic> offer)? get onIncomingCall =>
+      _callController.onIncomingCall;
+  set onIncomingCall(void Function(Map<String, dynamic> offer)? val) =>
+      _callController.onIncomingCall = val;
+
+  void Function(Map<String, dynamic> offer)? get onCallWaiting =>
+      _callController.onCallWaiting;
+  set onCallWaiting(void Function(Map<String, dynamic> offer)? val) =>
+      _callController.onCallWaiting = val;
+
+  void Function(Map<String, dynamic> data)? get onCallBusy =>
+      _callController.onCallBusy;
+  set onCallBusy(void Function(Map<String, dynamic> data)? val) =>
+      _callController.onCallBusy = val;
+
+  void Function()? get onActiveCallOnAnotherDevice =>
+      _callController.onActiveCallOnAnotherDevice;
+  set onActiveCallOnAnotherDevice(void Function()? val) =>
+      _callController.onActiveCallOnAnotherDevice = val;
+
+  void Function()? get onCancelRinging => _callController.onCancelRinging;
+  set onCancelRinging(void Function()? val) =>
+      _callController.onCancelRinging = val;
 
   // ── Handle GROUP_CALL signals arriving via STOMP /user/queue/signal ─────────
-  void handleGroupCallSignal(Map<String, dynamic> signal) {
-    final type = signal['type']?.toString() ?? '';
-    final sessionId = signal['callSessionId']?.toString().isNotEmpty == true
-        ? signal['callSessionId'].toString()
-        : signal['conversationId']?.toString() ?? '';
-    final convId = signal['conversationId']?.toString() ?? '';
-    final callerId =
-        (signal['fromUserId'] ?? signal['callerUserId'])?.toString() ?? '';
-    final rawParticipants = signal['activeParticipants'];
-    final int participantCount;
-    if (rawParticipants is List) {
-      participantCount = rawParticipants.length;
-    } else if (rawParticipants is Set) {
-      participantCount = rawParticipants.length;
-    } else {
-      participantCount = 1;
-    }
-    final callEnded = signal['callEnded'] == true;
-    final isVideo = signal['callType']?.toString().toUpperCase() == 'VIDEO' ||
-        signal['isVideo'] == true;
-    if (sessionId.isEmpty) return;
-
-    if (type == 'GROUP_CALL_STARTED') {
-      activeGroupCalls[sessionId] = ActiveGroupCallInfo(
-        callSessionId: sessionId,
-        conversationId: convId,
-        callerUserId: callerId,
-        participantCount: participantCount,
-        isVideo: isVideo,
-      );
-      notifyListeners();
-    } else if (type == 'CALL_ENDED' ||
-        type == 'CALL-ENDED' ||
-        type == 'CANCEL_RINGING' ||
-        type == 'CALL_CANCEL' ||
-        type == 'CALL_CANCELLED' ||
-        type == 'END_CALL') {
-      if (activeGroupCalls.remove(sessionId) != null) {
-        notifyListeners();
-      } else if (convId.isNotEmpty) {
-        final keys = activeGroupCalls.entries
-            .where((e) => e.value.conversationId == convId)
-            .map((e) => e.key)
-            .toList();
-        if (keys.isNotEmpty) {
-          for (final k in keys) {
-            activeGroupCalls.remove(k);
-          }
-          notifyListeners();
-        }
-      }
-      callSignaling.notifyCancelRinging(signal);
-      if (!CallKitService.onCallDismissedStream.isClosed) {
-        CallKitService.onCallDismissedStream.add(sessionId);
-        if (convId.isNotEmpty && convId != sessionId) {
-          CallKitService.onCallDismissedStream.add(convId);
-        }
-      }
-      unawaited(CallRingtoneService.stop());
-      unawaited(CallKitService.endAllCalls());
-      markCallEnded();
-    } else if (type == 'JOIN_CALL' || type == 'LEAVE_CALL') {
-      if (callEnded) {
-        activeGroupCalls.remove(sessionId);
-      } else {
-        final existing = activeGroupCalls[sessionId];
-        if (existing != null) {
-          activeGroupCalls[sessionId] = ActiveGroupCallInfo(
-            callSessionId: sessionId,
-            conversationId: existing.conversationId,
-            callerUserId: existing.callerUserId,
-            participantCount: participantCount,
-            isVideo: isVideo || existing.isVideo,
-          );
-        } else if (type == 'JOIN_CALL' && convId.isNotEmpty) {
-          activeGroupCalls[sessionId] = ActiveGroupCallInfo(
-            callSessionId: sessionId,
-            conversationId: convId,
-            callerUserId: callerId,
-            participantCount: participantCount,
-            isVideo: isVideo,
-          );
-        }
-      }
-      notifyListeners();
-    }
-  }
+  void handleGroupCallSignal(Map<String, dynamic> signal) =>
+      _callController.handleGroupCallSignal(signal);
 
   /// Clears all in-memory conversation and message state when the user logs out
   /// or switches accounts. The local disk cache is NOT cleared here —
@@ -4298,35 +4150,11 @@ class ConversationProvider extends ChangeNotifier {
     _messageCacheTimer?.cancel();
     _authProviderRef = null;
     authProviderUserId = null;
-    _incomingCallSub?.cancel();
-    _callWaitingSub?.cancel();
-    _callBusySub?.cancel();
-    _callSyncSub?.cancel();
-    _callCollisionSub?.cancel();
-    _cancelRingingSub?.cancel();
-    _callEndedSub?.cancel();
-    _takeoverRequestSub?.cancel();
-    _incomingCallSub = null;
-    _callWaitingSub = null;
-    _callBusySub = null;
-    _callSyncSub = null;
-    _callCollisionSub = null;
-    _cancelRingingSub = null;
-    _callEndedSub = null;
-    _takeoverRequestSub = null;
-    _callInProgress = false;
-    _activeCallOnAnotherDevice = false;
     _notifiedMessageIds.clear();
     _liveLocationsByConversation.clear();
     _localGroupAvatarOverrides.clear();
     _loadedLocalGroupAvatars = false;
-    activeGroupCalls.clear();
     onNewMessageNotification = null;
-    onIncomingCall = null;
-    onCallWaiting = null;
-    onCallBusy = null;
-    onActiveCallOnAnotherDevice = null;
-    onCancelRinging = null;
     onKeySyncApprovalRequested = null;
     _authProviderRef = null;
     if (_keySyncSignalCallback != null) {
@@ -4338,9 +4166,8 @@ class ConversationProvider extends ChangeNotifier {
       _stompConnectCallback = null;
     }
     _keySyncController.reset();
+    _callController.reset();
     _stompService.disconnect();
-    _callSignaling?.dispose();
-    _callSignaling = null;
     E2eeService.instance.clearMemoryCaches();
     E2eeService.instance.clearKeySyncSessions();
     EncryptedMediaService.instance.clearMemoryCaches();
