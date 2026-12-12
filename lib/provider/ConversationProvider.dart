@@ -32,6 +32,10 @@ import '../service/CallSignalingService.dart';
 import '../service/E2eeService.dart';
 import '../service/EncryptedMediaService.dart';
 import '../service/IceServersProvider.dart';
+import '../service/ICacheService.dart';
+import '../service/IE2eeService.dart';
+import '../service/IHttpClient.dart';
+import '../service/IStompService.dart';
 import '../service/LiveLocationBackgroundService.dart';
 import '../service/MediaCompressionService.dart';
 import '../service/PresenceService.dart';
@@ -47,6 +51,10 @@ import 'LiveLocationController.dart';
 import 'OutgoingMessageQueue.dart';
 
 class ConversationProvider extends ChangeNotifier {
+  final IStompService _stompService;
+  final IE2eeService _e2eeService;
+  final ICacheService _cacheService;
+  final IHttpClient _httpClient;
   final E2eeKeySyncController _keySyncController;
   final CallController _callController;
   final LiveLocationController _liveLocationController;
@@ -54,17 +62,33 @@ class ConversationProvider extends ChangeNotifier {
   final ConversationCache _conversationCache;
 
   ConversationProvider({
+    IStompService? stompService,
+    IE2eeService? e2eeService,
+    ICacheService? cacheService,
+    IHttpClient? httpClient,
     E2eeKeySyncController? keySyncController,
     CallController? callController,
     LiveLocationController? liveLocationController,
     OutgoingMessageQueue? outgoingQueue,
     ConversationCache? conversationCache,
-  })  : _keySyncController = keySyncController ?? E2eeKeySyncController(),
+  })  : _stompService = stompService ?? StompService(),
+        _e2eeService = e2eeService ?? E2eeService.instance,
+        _cacheService = cacheService ?? const DefaultCacheService(),
+        _httpClient = httpClient ?? const DefaultHttpClient(),
+        _keySyncController = keySyncController ??
+            E2eeKeySyncController(
+              e2eeService: e2eeService ?? E2eeService.instance,
+            ),
         _callController = callController ?? CallController(),
-        _liveLocationController =
-            liveLocationController ?? LiveLocationController(),
+        _liveLocationController = liveLocationController ??
+            LiveLocationController(
+              httpClient: httpClient ?? const DefaultHttpClient(),
+            ),
         _outgoingQueue = outgoingQueue ?? OutgoingMessageQueue(),
-        _conversationCache = conversationCache ?? ConversationCache() {
+        _conversationCache = conversationCache ??
+            ConversationCache(
+              cacheService: cacheService ?? const DefaultCacheService(),
+            ) {
     _keySyncController.addListener(notifyListeners);
     _callController.addListener(notifyListeners);
     _liveLocationController.addListener(notifyListeners);
@@ -73,7 +97,6 @@ class ConversationProvider extends ChangeNotifier {
   }
 
   final String baseUrl = "${REST_URL}/api/conversations";
-  final StompService _stompService = StompService();
   final IceServersProvider _iceServersProvider = IceServersProvider();
   Function(StompFrame)? _keySyncSignalCallback;
   VoidCallback? _stompConnectCallback;

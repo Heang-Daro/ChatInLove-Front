@@ -6,11 +6,16 @@ import '../model/Response/ConversationResponse.dart';
 import '../model/Response/MessageResponse.dart';
 import '../provider/AuthProvider.dart';
 import '../service/CacheService.dart';
+import '../service/ICacheService.dart';
 
 class ConversationCache extends ChangeNotifier {
+  final ICacheService _cacheService;
   Timer? _conversationCacheTimer;
   Timer? _messageCacheTimer;
   int _sessionEpoch = 0;
+
+  ConversationCache({ICacheService? cacheService})
+      : _cacheService = cacheService ?? const DefaultCacheService();
 
   int get sessionEpoch => _sessionEpoch;
 
@@ -87,7 +92,7 @@ class ConversationCache extends ChangeNotifier {
       if (epoch != _sessionEpoch || validCacheUserId(authProvider) != userId) {
         return;
       }
-      CacheService.saveConversations(userId, List.of(conversations));
+      _cacheService.saveConversations(userId, List.of(conversations));
     });
   }
 
@@ -108,7 +113,7 @@ class ConversationCache extends ChangeNotifier {
           activeConversationId != conversationId) {
         return;
       }
-      CacheService.saveMessages(
+      _cacheService.saveMessages(
         userId,
         conversationId,
         currentMessages

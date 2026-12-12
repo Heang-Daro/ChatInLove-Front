@@ -8,9 +8,10 @@ import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'CallDeviceIdentity.dart';
+import 'IStompService.dart';
 import 'PresenceService.dart';
 
-class StompService {
+class StompService implements IStompService {
   static final StompService _instance = StompService._internal();
 
   factory StompService() => _instance;
@@ -81,11 +82,12 @@ class StompService {
     }
   }
 
+  @override
   void connect(
-      AuthProvider authProvider, {
-        required Function(MessageResponse message) onMessageReceived,
-        required Function(Map<String, dynamic> typingData) onTypingReceived,
-      }) {
+    AuthProvider authProvider, {
+    Function(MessageResponse message)? onMessageReceived,
+    Function(Map<String, dynamic> typingData)? onTypingReceived,
+  }) {
     _onPrivateMessageReceived = onMessageReceived;
 
     if (_isConnected && _stompClient != null) return;

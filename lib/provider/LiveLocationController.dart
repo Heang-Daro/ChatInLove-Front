@@ -5,13 +5,19 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../model/Response/LiveLocationSessionModel.dart';
 import '../provider/AuthProvider.dart';
+import '../service/IHttpClient.dart';
+import '../service/IStompService.dart';
 import '../service/LiveLocationBackgroundService.dart';
 import '../service/StompService.dart';
 
 class LiveLocationController extends ChangeNotifier {
+  final IHttpClient _httpClient;
   final Map<String, Map<String, LiveLocationSessionData>>
       _liveLocationsByConversation = {};
   int _sessionEpoch = 0;
+
+  LiveLocationController({IHttpClient? httpClient})
+      : _httpClient = httpClient ?? const DefaultHttpClient();
 
   int get sessionEpoch => _sessionEpoch;
 
@@ -118,7 +124,7 @@ class LiveLocationController extends ChangeNotifier {
   Future<LiveLocationSessionData?> startLiveLocation(
     AuthProvider authProvider,
     String conversationId,
-    StompService stompService, {
+    IStompService stompService, {
     required double latitude,
     required double longitude,
     required int durationSeconds,

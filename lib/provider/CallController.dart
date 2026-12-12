@@ -6,6 +6,7 @@ import '../service/CallKitService.dart';
 import '../service/CallOverlayController.dart';
 import '../service/CallRingtoneService.dart';
 import '../service/CallSignalingService.dart';
+import '../service/IStompService.dart';
 import '../service/IceServersProvider.dart';
 import '../service/StompService.dart';
 
@@ -37,12 +38,12 @@ class CallController extends ChangeNotifier {
   void Function()? onCancelRinging;
 
   CallSignalingService getCallSignaling({
-    required StompService stompService,
+    required IStompService stompService,
     required IceServersProvider iceServersProvider,
     String localUserId = '',
   }) {
     _callSignaling ??= CallSignalingService(
-      stomp: stompService,
+      stomp: stompService is StompService ? stompService : StompService(),
       localUserId: localUserId,
       iceServersProvider: iceServersProvider,
     );
@@ -53,7 +54,7 @@ class CallController extends ChangeNotifier {
   CallSignalingService? get callSignaling => _callSignaling;
 
   void bindCallListeners({
-    required StompService stompService,
+    required IStompService stompService,
     required IceServersProvider iceServersProvider,
     String? authProviderUserId,
   }) {

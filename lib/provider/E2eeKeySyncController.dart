@@ -7,8 +7,13 @@ import 'package:stomp_dart_client/stomp_frame.dart';
 import '../provider/AuthProvider.dart';
 import '../service/CallDeviceIdentity.dart';
 import '../service/E2eeService.dart';
+import '../service/IE2eeService.dart';
 
 class E2eeKeySyncController extends ChangeNotifier {
+  final IE2eeService _e2eeService;
+
+  E2eeKeySyncController({IE2eeService? e2eeService})
+      : _e2eeService = e2eeService ?? E2eeService.instance;
   DateTime? _lastIncomingKeySyncPromptAt;
   KeySyncApprovalRequest? _pendingKeySyncRequest;
   String? _ownKeySyncFingerprint;
@@ -90,7 +95,7 @@ class E2eeKeySyncController extends ChangeNotifier {
     if (expectedUserId == null) return false;
     final epoch = _sessionEpoch;
     try {
-      final status = await E2eeService.instance.getServerKeySyncStatus(
+      final status = await _e2eeService.getServerKeySyncStatus(
         authProvider,
         forceRefresh: forceRefresh,
       );
@@ -113,9 +118,9 @@ class E2eeKeySyncController extends ChangeNotifier {
   }) async {
     final expectedUserId = _validCacheUserId(authProvider);
     if (expectedUserId == null) return false;
-    E2eeService.instance.clearMemoryCaches();
+    _e2eeService.clearMemoryCaches();
     try {
-      await E2eeService.instance.ensureIdentityKeyUploaded(authProvider);
+      await _e2eeService.ensureIdentityKeyUploaded(authProvider);
       if (_validCacheUserId(authProvider) != expectedUserId) return false;
       _e2eeKeyStorageError = false;
       await refreshMissingServerKeyStatus(authProvider, forceRefresh: true);
@@ -132,7 +137,7 @@ class E2eeKeySyncController extends ChangeNotifier {
     final expectedUserId = _validCacheUserId(authProvider);
     if (expectedUserId == null) return null;
     try {
-      final fp = await E2eeService.instance.getOwnPublicKeyFingerprint(
+      final fp = await _e2eeService.getOwnPublicKeyFingerprint(
         authProvider,
       );
       if (_validCacheUserId(authProvider) == expectedUserId &&
@@ -153,7 +158,7 @@ class E2eeKeySyncController extends ChangeNotifier {
     final epoch = _sessionEpoch;
     await CallDeviceIdentity.getOrCreate();
     try {
-      await E2eeService.instance.ensureIdentityKeyUploaded(authProvider);
+      await _e2eeService.ensureIdentityKeyUploaded(authProvider);
     } on E2eeKeyStorageException catch (e) {
       setE2eeKeyStorageError(e);
       return;
@@ -163,7 +168,7 @@ class E2eeKeySyncController extends ChangeNotifier {
       return;
     }
     _ownKeySyncFingerprint =
-        await E2eeService.instance.getOwnPublicKeyFingerprint(authProvider);
+        await _e2eeService.getOwnPublicKeyFingerprint(authProvider);
     final missingChanged = await refreshMissingServerKeyStatus(authProvider);
     if (missingChanged || _ownKeySyncFingerprint != null) {
       notifyListeners();
@@ -208,14 +213,14 @@ class E2eeKeySyncController extends ChangeNotifier {
 
     final epoch = _sessionEpoch;
     final deviceId = await CallDeviceIdentity.getOrCreate();
-    final fp = await E2eeService.instance.getOwnPublicKeyFingerprint(
+    final fp = await _e2eeService.getOwnPublicKeyFingerprint(
       authProvider,
     );
     if (fp != null && _validCacheUserId(authProvider) == expectedUserId) {
       _ownKeySyncFingerprint = fp;
       notifyListeners();
     }
-    final req = await E2eeService.instance.buildKeySyncRequest(
+    final req = await _e2eeService.buildKeySyncRequest(
       authProvider,
       deviceId: deviceId,
       deviceName: _resolveDeviceLabel(),
@@ -250,7 +255,7 @@ class E2eeKeySyncController extends ChangeNotifier {
       return false;
     }
     try {
-      final bundle = await E2eeService.instance.approveAndBuildKeySyncBundle(
+      final bundle = await _e2eeService.approveAndBuildKeySyncBundle(
         authProvider,
         request: target,
         myDeviceId: deviceId,
@@ -315,7 +320,7 @@ class E2eeKeySyncController extends ChangeNotifier {
     }
 
     if (type == 'E2EE_KEY_SYNC_REQUEST') {
-      final req = await E2eeService.instance.parseKeySyncRequest(
+      final req = await _e2eeService.parseKeySyncRequest(
         auth,
         decoded,
         myDeviceId: deviceId,
@@ -360,7 +365,7 @@ class E2eeKeySyncController extends ChangeNotifier {
 
     final ({bool keysImported, Map<String, dynamic>? replyPayload}) result;
     try {
-      result = await E2eeService.instance.handleKeySyncSignal(
+      result = await _e2eeService.handleKeySyncSignal(
         auth,
         decoded,
         myDeviceId: deviceId,
@@ -404,7 +409,7 @@ class E2eeKeySyncController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await E2eeService.instance.ensureIdentityKeyUploaded(authProvider);
+      await _e2eeService.ensureIdentityKeyUploaded(authProvider);
       if (requestKeySync) {
         await requestE2eeKeySyncIfAllowed(authProvider, sendSignal, force: true);
       }
@@ -440,7 +445,7 @@ class E2eeKeySyncController extends ChangeNotifier {
     notifyListeners();
     try {
       final ok =
-          await E2eeService.instance.reclaimActiveKeyOnServer(authProvider);
+          await _e2eeService.reclaimActiveKeyOnServer(authProvider);
       _hasMissingServerE2eeKey = !ok;
       if (ok) {
         await retryPendingDecrypt();

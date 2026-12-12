@@ -12,6 +12,7 @@ import 'package:love_in_chat/model/Response/MessageResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
+import 'IE2eeService.dart';
 
 class PeerE2eeKey {
   final String userId;
@@ -128,7 +129,7 @@ class _DeviceKeyRecord {
 
 /// Manages device E2EE identity keys (X25519 + AES-GCM), public key uploads,
 /// peer key caching, 1-on-1 encryption, and group batch-key encryption.
-class E2eeService {
+class E2eeService implements IE2eeService {
   E2eeService._();
 
   static final E2eeService instance = E2eeService._();
