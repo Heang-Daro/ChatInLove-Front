@@ -1020,79 +1020,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final layoutType = ResponsiveBreakpoints.getLayoutType(context);
+    final isDesktop = layoutType == DeviceLayoutType.desktop;
+    final isTablet = layoutType == DeviceLayoutType.tabletPortrait;
+    final isPhone = layoutType == DeviceLayoutType.phone;
 
-    if (layoutType == DeviceLayoutType.desktop) {
-      return Scaffold(
-        body: Row(
-          children: [
-            GlassmorphicNavigationRail(
-              selectedIndex: _selectedIndex,
-              onDestinationSelected: (index) {
-                setState(() => _selectedIndex = index);
-              },
-            ),
-            if (_selectedIndex == 0) ...[
-              SizedBox(
-                width: ResponsiveBreakpoints.sidebarWidth,
-                child: AllChat(
-                  onSelectDesktopChat: _onSelectDesktopChat,
-                ),
-              ),
-              const VerticalDivider(
-                width: 1,
-                thickness: 1,
-                color: Colors.white24,
-              ),
-              Expanded(
-                child: _selectedDesktopConversationId != null
-                    ? ConversationPage(
-                        key: ValueKey(_selectedDesktopConversationId),
-                        conversationId: _selectedDesktopConversationId!,
-                        chatName: _selectedDesktopChatName ?? '',
-                        avatar: _selectedDesktopAvatar ?? Icons.person,
-                        isGroup: _selectedDesktopIsGroup,
-                      )
-                    : _buildDesktopEmptyChatPlaceholder(context),
-              ),
-            ] else ...[
-              Expanded(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      maxWidth: ResponsiveBreakpoints.maxPaddedContentWidth,
-                    ),
-                    child: _screens[_selectedIndex],
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      );
-    } else if (layoutType == DeviceLayoutType.tabletPortrait) {
-      return Scaffold(
-        body: Row(
-          children: [
-            GlassmorphicNavigationRail(
-              selectedIndex: _selectedIndex,
-              onDestinationSelected: (index) {
-                setState(() => _selectedIndex = index);
-              },
-            ),
-            Expanded(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: ResponsiveBreakpoints.maxPaddedContentWidth,
-                  ),
-                  child: _screens[_selectedIndex],
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
     return ValueListenableBuilder<Color>(
       valueListenable: ChatAppearanceService.appBarColor,
       builder: (context, activeAppBarColor, _) {
@@ -1108,78 +1039,74 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 final appBarFg =
                     isDarkAppBar ? Colors.white : Colors.black87;
 
-                return Scaffold(
-                  extendBody: true,
-                  extendBodyBehindAppBar: true,
-                  backgroundColor: Colors.transparent,
-                  appBar: AppBar(
-                    backgroundColor: activeAppBarColor.withValues(
-                      alpha: isDarkAppBar ? 0.72 : 0.78,
-                    ),
-                    foregroundColor: appBarFg,
-                    elevation: 0,
-                    shadowColor: Colors.transparent,
-                    flexibleSpace: ClipRect(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                        child: Container(
-                          color: activeAppBarColor.withValues(
-                            alpha: isDarkAppBar ? 0.72 : 0.78,
-                          ),
+                final mainAppBar = AppBar(
+                  backgroundColor: activeAppBarColor.withValues(
+                    alpha: isDarkAppBar ? 0.72 : 0.78,
+                  ),
+                  foregroundColor: appBarFg,
+                  elevation: 0,
+                  shadowColor: Colors.transparent,
+                  flexibleSpace: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                      child: Container(
+                        color: activeAppBarColor.withValues(
+                          alpha: isDarkAppBar ? 0.72 : 0.78,
                         ),
                       ),
                     ),
-                    shape: Border(
-                      bottom: BorderSide(
-                        width: 1.2,
-                        color: Colors.white.withValues(
-                          alpha: isDarkAppBar ? 0.35 : 0.52,
-                        ),
+                  ),
+                  shape: Border(
+                    bottom: BorderSide(
+                      width: 1.2,
+                      color: Colors.white.withValues(
+                        alpha: isDarkAppBar ? 0.35 : 0.52,
                       ),
                     ),
-                    title: Row(
-                      children: [
-                        _buildAppBarIcon(context),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _selectedIndex == 2
-                                ? context
-                                    .watch<LanguageProvider>()
-                                    .tr('my_profile')
-                                : _selectedIndex == 3
-                                    ? context
-                                        .watch<LanguageProvider>()
-                                        .tr('nav_settings')
-                                    : 'In Love',
-                            style: TextStyle(
-                              color: appBarFg,
-                              fontFamily: 'Montserrat',
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                              shadows: isDarkAppBar
-                                  ? const [
-                                      Shadow(
-                                        offset: Offset(1.5, 1.5),
-                                        blurRadius: 3.0,
-                                        color: Color(0x4D000000),
-                                      ),
-                                    ]
-                                  : null,
-                            ),
+                  ),
+                  title: Row(
+                    children: [
+                      _buildAppBarIcon(context),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _selectedIndex == 2
+                              ? context
+                                  .watch<LanguageProvider>()
+                                  .tr('my_profile')
+                              : _selectedIndex == 3
+                                  ? context
+                                      .watch<LanguageProvider>()
+                                      .tr('nav_settings')
+                                  : 'In Love',
+                          style: TextStyle(
+                            color: appBarFg,
+                            fontFamily: 'Montserrat',
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                            shadows: isDarkAppBar
+                                ? const [
+                                    Shadow(
+                                      offset: Offset(1.5, 1.5),
+                                      blurRadius: 3.0,
+                                      color: Color(0x4D000000),
+                                    ),
+                                  ]
+                                : null,
                           ),
                         ),
-                        if (_selectedIndex != 3)
-                          IconButton(
-                            tooltip: 'Search people',
-                            onPressed: () => showSearch(
-                              context: context,
-                              delegate: ChatSearchDelegate(
-                                lang: context.read<LanguageProvider>(),
-                              ),
+                      ),
+                      if (isPhone && _selectedIndex != 3)
+                        IconButton(
+                          tooltip: 'Search people',
+                          onPressed: () => showSearch(
+                            context: context,
+                            delegate: ChatSearchDelegate(
+                              lang: context.read<LanguageProvider>(),
                             ),
-                            icon: Icon(Icons.search_rounded, color: appBarFg),
                           ),
+                          icon: Icon(Icons.search_rounded, color: appBarFg),
+                        ),
                         ValueListenableBuilder<bool>(
                           valueListenable:
                               CallOverlayController.minimizedNotifier,
@@ -1266,6 +1193,94 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
+                );
+
+                if (isDesktop) {
+                  return Scaffold(
+                    extendBody: true,
+                    extendBodyBehindAppBar: true,
+                    backgroundColor: Colors.transparent,
+                    appBar: mainAppBar,
+                    body: Row(
+                      children: [
+                        GlassmorphicNavigationRail(
+                          selectedIndex: _selectedIndex,
+                          onDestinationSelected: (index) {
+                            setState(() => _selectedIndex = index);
+                          },
+                        ),
+                        if (_selectedIndex == 0) ...[
+                          SizedBox(
+                            width: ResponsiveBreakpoints.sidebarWidth,
+                            child: AllChat(
+                              onSelectDesktopChat: _onSelectDesktopChat,
+                            ),
+                          ),
+                          const VerticalDivider(
+                            width: 1,
+                            thickness: 1,
+                            color: Colors.white24,
+                          ),
+                          Expanded(
+                            child: _selectedDesktopConversationId != null
+                                ? ConversationPage(
+                                    key: ValueKey(_selectedDesktopConversationId),
+                                    conversationId: _selectedDesktopConversationId!,
+                                    chatName: _selectedDesktopChatName ?? '',
+                                    avatar: _selectedDesktopAvatar ?? Icons.person,
+                                    isGroup: _selectedDesktopIsGroup,
+                                  )
+                                : _buildDesktopEmptyChatPlaceholder(context),
+                          ),
+                        ] else ...[
+                          Expanded(
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: ResponsiveBreakpoints.maxPaddedContentWidth,
+                                ),
+                                child: _screens[_selectedIndex],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                } else if (isTablet) {
+                  return Scaffold(
+                    extendBody: true,
+                    extendBodyBehindAppBar: true,
+                    backgroundColor: Colors.transparent,
+                    appBar: mainAppBar,
+                    body: Row(
+                      children: [
+                        GlassmorphicNavigationRail(
+                          selectedIndex: _selectedIndex,
+                          onDestinationSelected: (index) {
+                            setState(() => _selectedIndex = index);
+                          },
+                        ),
+                        Expanded(
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                maxWidth: ResponsiveBreakpoints.maxPaddedContentWidth,
+                              ),
+                              child: _screens[_selectedIndex],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+
+                return Scaffold(
+                  extendBody: true,
+                  extendBodyBehindAppBar: true,
+                  backgroundColor: Colors.transparent,
+                  appBar: mainAppBar,
                   body: Column(
                     children: [
                       if (kIsWeb &&

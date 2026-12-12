@@ -7,7 +7,6 @@ import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/screen/ChatSearchDelegate.dart';
-import 'package:love_in_chat/util/WelcomeBackground.dart';
 
 class GlassmorphicNavigationRail extends StatelessWidget {
   final int selectedIndex;
@@ -82,16 +81,7 @@ class GlassmorphicNavigationRail extends StatelessWidget {
           child: SafeArea(
             child: Column(
               children: [
-                const SizedBox(height: 12),
-                InkWell(
-                  onTap: () => onDestinationSelected(0),
-                  borderRadius: BorderRadius.circular(24),
-                  child: const Padding(
-                    padding: EdgeInsets.all(8.0),
-                    child: PulsingHeartLogo(size: 38),
-                  ),
-                ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
                 Expanded(
                   child: Column(
                     children: destinations.map((item) {
