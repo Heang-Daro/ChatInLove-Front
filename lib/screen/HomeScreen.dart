@@ -1096,7 +1096,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
-                      if (isPhone && _selectedIndex != 3)
+                      if (isPhone && _selectedIndex != 3) ...[
                         IconButton(
                           tooltip: 'Search people',
                           onPressed: () => showSearch(
@@ -1107,6 +1107,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                           icon: Icon(Icons.search_rounded, color: appBarFg),
                         ),
+                      ],
                         ValueListenableBuilder<bool>(
                           valueListenable:
                               CallOverlayController.minimizedNotifier,
