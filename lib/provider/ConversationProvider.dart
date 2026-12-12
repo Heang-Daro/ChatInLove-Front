@@ -41,6 +41,7 @@ import '../util/DateTimeHelper.dart';
 import '../screen/message/GroupCallMessageCard.dart';
 import 'AuthProvider.dart';
 import 'CallController.dart';
+import 'ConversationCache.dart';
 import 'E2eeKeySyncController.dart';
 import 'LiveLocationController.dart';
 import 'OutgoingMessageQueue.dart';
@@ -50,21 +51,25 @@ class ConversationProvider extends ChangeNotifier {
   final CallController _callController;
   final LiveLocationController _liveLocationController;
   final OutgoingMessageQueue _outgoingQueue;
+  final ConversationCache _conversationCache;
 
   ConversationProvider({
     E2eeKeySyncController? keySyncController,
     CallController? callController,
     LiveLocationController? liveLocationController,
     OutgoingMessageQueue? outgoingQueue,
+    ConversationCache? conversationCache,
   })  : _keySyncController = keySyncController ?? E2eeKeySyncController(),
         _callController = callController ?? CallController(),
         _liveLocationController =
             liveLocationController ?? LiveLocationController(),
-        _outgoingQueue = outgoingQueue ?? OutgoingMessageQueue() {
+        _outgoingQueue = outgoingQueue ?? OutgoingMessageQueue(),
+        _conversationCache = conversationCache ?? ConversationCache() {
     _keySyncController.addListener(notifyListeners);
     _callController.addListener(notifyListeners);
     _liveLocationController.addListener(notifyListeners);
     _outgoingQueue.addListener(notifyListeners);
+    _conversationCache.addListener(notifyListeners);
   }
 
   final String baseUrl = "${REST_URL}/api/conversations";
@@ -416,80 +421,28 @@ class ConversationProvider extends ChangeNotifier {
   List<ConversationResponse> _mergeConversations(
     List<ConversationResponse> cached,
     List<ConversationResponse> server,
-  ) {
-    final serverIds = server.map((c) => c.id).toSet();
+  ) =>
+      _conversationCache.mergeConversations(cached, server);
 
-    final byId = <String, ConversationResponse>{
-      for (final c in cached) c.id: c,
-    };
-    for (final s in server) {
-      byId[s.id] = s;
-    }
-
-    final merged = byId.values.toList()
-      ..sort((a, b) => _activityTime(b).compareTo(_activityTime(a)));
-
-    // Drop cached conversations that are too old to be relevant anymore.
-    // Conversations coming from the server are always kept.
-    final cutoff = DateTime.now().subtract(CacheService.cacheTtl);
-    return merged
-        .where(
-          (c) => serverIds.contains(c.id) || _activityTime(c).isAfter(cutoff),
-        )
-        .toList();
-  }
-
-  /// Merges the server messages into the cached ones.
-  /// Server messages win, cached messages that the server did not send yet
-  /// (older history, offline messages) are kept.
   List<MessageResponse> _mergeMessages(
     List<MessageResponse> cached,
     List<MessageResponse> server,
-  ) {
-    final serverIds = server.map((m) => m.id).toSet();
-
-    final byId = <String, MessageResponse>{for (final m in cached) m.id: m};
-    for (final s in server) {
-      final existing = byId[s.id];
-      if (existing != null &&
-          s.decryptedContent == null &&
-          existing.decryptedContent != null &&
-          existing.content == s.content) {
-        byId[s.id] = s.copyWith(decryptedContent: existing.decryptedContent);
-      } else {
-        byId[s.id] = s;
-      }
-    }
-
-    final merged = byId.values.toList()
-      ..sort((a, b) => _messageTime(b).compareTo(_messageTime(a)));
-
-    final cutoff = DateTime.now().subtract(CacheService.cacheTtl);
-    return merged
-        .where(
-          (m) => serverIds.contains(m.id) || _messageTime(m).isAfter(cutoff),
-        )
-        .toList();
-  }
+  ) =>
+      _conversationCache.mergeMessages(cached, server);
 
   DateTime _activityTime(ConversationResponse c) =>
-      c.lastMessageAt ?? c.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      _conversationCache.activityTime(c);
 
   DateTime _messageTime(MessageResponse m) =>
-      m.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      _conversationCache.messageTime(m);
 
   /// Writes the conversation list to disk (debounced).
   void _scheduleConversationCacheSave(AuthProvider authProvider) {
-    final userId = _validCacheUserId(authProvider);
-    if (userId == null) return;
-    final epoch = _sessionEpoch;
-    _conversationCacheTimer?.cancel();
-    _conversationCacheTimer = Timer(const Duration(milliseconds: 400), () {
-      if (epoch != _sessionEpoch || _validCacheUserId(authProvider) != userId) {
-        return;
-      }
-      CacheService.saveConversations(userId, List.of(_conversations));
-    });
+    _conversationCache.scheduleConversationCacheSave(
+      authProvider,
+      _conversations,
+      _validCacheUserId,
+    );
   }
 
   /// Writes the messages of the active conversation to disk (debounced).
@@ -497,24 +450,13 @@ class ConversationProvider extends ChangeNotifier {
     AuthProvider authProvider,
     String conversationId,
   ) {
-    final userId = _validCacheUserId(authProvider);
-    if (userId == null) return;
-    final epoch = _sessionEpoch;
-    _messageCacheTimer?.cancel();
-    _messageCacheTimer = Timer(const Duration(milliseconds: 400), () {
-      if (epoch != _sessionEpoch ||
-          _validCacheUserId(authProvider) != userId ||
-          _activeConversationId != conversationId) {
-        return;
-      }
-      CacheService.saveMessages(
-        userId,
-        conversationId,
-        _currentMessages
-            .where((m) => m.sendStatus == MessageSendStatus.sent)
-            .toList(),
-      );
-    });
+    _conversationCache.scheduleMessageCacheSave(
+      authProvider,
+      conversationId,
+      _currentMessages,
+      _validCacheUserId,
+      _activeConversationId,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -3830,11 +3772,10 @@ class ConversationProvider extends ChangeNotifier {
     _activeTypingUser = null;
     _activeTypingUserId = null;
     _typingTimer?.cancel();
-    _conversationCacheTimer?.cancel();
-    _messageCacheTimer?.cancel();
     _authProviderRef = null;
     authProviderUserId = null;
     _notifiedMessageIds.clear();
+    _conversationCache.reset();
     _liveLocationController.reset();
     _keySyncController.reset();
     _callController.reset();
