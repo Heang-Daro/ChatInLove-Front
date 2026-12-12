@@ -1110,6 +1110,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
                 return Scaffold(
                   extendBody: true,
+                  extendBodyBehindAppBar: true,
+                  backgroundColor: Colors.transparent,
                   appBar: AppBar(
                     backgroundColor: activeAppBarColor.withValues(
                       alpha: isDarkAppBar ? 0.72 : 0.78,
