@@ -42,6 +42,7 @@ import '../screen/message/GroupCallMessageCard.dart';
 import 'AuthProvider.dart';
 import 'CallController.dart';
 import 'E2eeKeySyncController.dart';
+import 'LiveLocationController.dart';
 
 class _PendingOutgoingPayload {
   final String tempId;
@@ -77,14 +78,19 @@ class _PendingOutgoingPayload {
 class ConversationProvider extends ChangeNotifier {
   final E2eeKeySyncController _keySyncController;
   final CallController _callController;
+  final LiveLocationController _liveLocationController;
 
   ConversationProvider({
     E2eeKeySyncController? keySyncController,
     CallController? callController,
+    LiveLocationController? liveLocationController,
   })  : _keySyncController = keySyncController ?? E2eeKeySyncController(),
-        _callController = callController ?? CallController() {
+        _callController = callController ?? CallController(),
+        _liveLocationController =
+            liveLocationController ?? LiveLocationController() {
     _keySyncController.addListener(notifyListeners);
     _callController.addListener(notifyListeners);
+    _liveLocationController.addListener(notifyListeners);
   }
 
   final Map<String, _PendingOutgoingPayload> _pendingPayloads = {};
@@ -3251,102 +3257,32 @@ class ConversationProvider extends ChangeNotifier {
   // 5b. Live Location Sharing
   // ---------------------------------------------------------------------------
 
-  final Map<String, Map<String, LiveLocationSessionData>>
-  _liveLocationsByConversation = {};
-
-  List<LiveLocationSessionData> activeLiveLocationsFor(String conversationId) {
-    final map = _liveLocationsByConversation[conversationId];
-    if (map == null || map.isEmpty) return const [];
-    final active = map.values.where((s) => s.isActive).toList()
-      ..sort(
-        (a, b) => (b.startedAt ?? DateTime(0)).compareTo(
-          a.startedAt ?? DateTime(0),
-        ),
-      );
-    return active;
-  }
+  List<LiveLocationSessionData> activeLiveLocationsFor(String conversationId) =>
+      _liveLocationController.activeLiveLocationsFor(conversationId);
 
   LiveLocationSessionData? liveLocationBySession(
     String conversationId,
     String sessionId,
-  ) {
-    return _liveLocationsByConversation[conversationId]?[sessionId];
-  }
+  ) =>
+      _liveLocationController.liveLocationBySession(conversationId, sessionId);
 
-  void _upsertLiveLocationSession(LiveLocationSessionData session) {
-    if (session.conversationId.isEmpty || session.sessionId.isEmpty) return;
-    final bySession = _liveLocationsByConversation.putIfAbsent(
-      session.conversationId,
-      () => {},
-    );
-    if (session.status == 'ACTIVE') {
-      // Backend closes any prior ACTIVE session by the same user in this chat.
-      bySession.updateAll((key, existing) {
-        if (existing.userId == session.userId &&
-            existing.sessionId != session.sessionId &&
-            existing.status == 'ACTIVE') {
-          return existing.copyWith(status: 'ENDED');
-        }
-        return existing;
-      });
-    }
-    bySession[session.sessionId] = session;
-  }
+  void _upsertLiveLocationSession(LiveLocationSessionData session) =>
+      _liveLocationController.upsertLiveLocationSession(session);
 
-  void _handleLiveLocationEvent(Map<String, dynamic> raw) {
-    try {
-      final event = LiveLocationSessionData.fromJson(raw);
-      if (event.conversationId.isEmpty || event.sessionId.isEmpty) return;
-
-      _upsertLiveLocationSession(event);
-
-      if (event.eventType == 'LIVE_LOCATION_ENDED' ||
-          event.eventType == 'LIVE_LOCATION_EXPIRED' ||
-          event.status != 'ACTIVE') {
-        if (LiveLocationBackgroundService.activeSessionId == event.sessionId) {
-          unawaited(LiveLocationBackgroundService.stop());
-        }
-      }
-      notifyListeners();
-    } catch (e) {
-      debugPrint('Error handling live location event: $e');
-    }
-  }
+  void _handleLiveLocationEvent(Map<String, dynamic> raw) =>
+      _liveLocationController.handleLiveLocationEvent(raw);
 
   Future<void> fetchActiveLiveLocations(
     AuthProvider authProvider,
     String conversationId,
-  ) async {
-    try {
-      final response = await authProvider
-          .authorizedRequest((token) async {
-            return await http.get(
-              Uri.parse('$baseUrl/$conversationId/live-locations'),
-              headers: _headers(token),
-            );
-          })
-          .timeout(_timeout);
-
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body);
-        if (decoded is List) {
-          final Map<String, LiveLocationSessionData> next = {};
-          for (final item in decoded.whereType<Map>()) {
-            final session = LiveLocationSessionData.fromJson(
-              Map<String, dynamic>.from(item),
-            );
-            if (session.sessionId.isNotEmpty) {
-              next[session.sessionId] = session;
-            }
-          }
-          _liveLocationsByConversation[conversationId] = next;
-          notifyListeners();
-        }
-      }
-    } catch (e) {
-      debugPrint('Error fetching active live locations: $e');
-    }
-  }
+  ) =>
+      _liveLocationController.fetchActiveLiveLocations(
+        authProvider,
+        conversationId,
+        baseUrl: baseUrl,
+        headers: _headers,
+        timeout: _timeout,
+      );
 
   Future<LiveLocationSessionData?> startLiveLocation(
     AuthProvider authProvider,
@@ -3358,94 +3294,22 @@ class ConversationProvider extends ChangeNotifier {
     double? heading,
     double? speed,
     String chatTitle = 'Chat',
-  }) async {
-    try {
-      final body = <String, dynamic>{
-        'latitude': latitude,
-        'longitude': longitude,
-        'durationSeconds': durationSeconds,
-        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
-        if (heading != null) 'heading': heading,
-        if (speed != null) 'speed': speed,
-      };
-
-      final response = await authProvider
-          .authorizedRequest((token) async {
-            return await http.post(
-              Uri.parse('$baseUrl/$conversationId/live-locations'),
-              headers: _headers(token),
-              body: jsonEncode(body),
-            );
-          })
-          .timeout(_timeout);
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        final session = LiveLocationSessionData.fromJson(decoded);
-        _upsertLiveLocationSession(session);
-        _stompService.subscribeToLiveLocation(
-          conversationId,
-          _handleLiveLocationEvent,
-        );
-
-        final token = authProvider.accessToken ?? '';
-        final expiresAt =
-            session.expiresAt ??
-            DateTime.now().add(Duration(seconds: durationSeconds));
-
-        if (token.isNotEmpty && session.sessionId.isNotEmpty) {
-          await LiveLocationBackgroundService.start(
-            accessToken: token,
-            conversationId: conversationId,
-            sessionId: session.sessionId,
-            expiresAt: expiresAt,
-            chatTitle: chatTitle,
-            onFallbackPosition: (pos) {
-              if (_stompService.isConnected) {
-                _stompService.sendLiveLocationUpdate(
-                  conversationId,
-                  sessionId: session.sessionId,
-                  latitude: pos.latitude,
-                  longitude: pos.longitude,
-                  heading: pos.heading >= 0 ? pos.heading : null,
-                  speed: pos.speed >= 0 ? pos.speed : null,
-                );
-              } else {
-                unawaited(
-                  updateLiveLocationRest(
-                    authProvider,
-                    conversationId,
-                    session.sessionId,
-                    latitude: pos.latitude,
-                    longitude: pos.longitude,
-                    heading: pos.heading >= 0 ? pos.heading : null,
-                    speed: pos.speed >= 0 ? pos.speed : null,
-                  ),
-                );
-              }
-            },
-            onExpired: () {
-              final cur = liveLocationBySession(
-                conversationId,
-                session.sessionId,
-              );
-              if (cur != null) {
-                _upsertLiveLocationSession(cur.copyWith(status: 'EXPIRED'));
-                notifyListeners();
-              }
-            },
-          );
-        }
-
-        notifyListeners();
-        return session;
-      }
-      return null;
-    } catch (e) {
-      debugPrint('Error starting live location: $e');
-      return null;
-    }
-  }
+  }) =>
+      _liveLocationController.startLiveLocation(
+        authProvider,
+        conversationId,
+        _stompService,
+        latitude: latitude,
+        longitude: longitude,
+        durationSeconds: durationSeconds,
+        label: label,
+        heading: heading,
+        speed: speed,
+        chatTitle: chatTitle,
+        baseUrl: baseUrl,
+        headers: _headers,
+        timeout: _timeout,
+      );
 
   Future<bool> updateLiveLocationRest(
     AuthProvider authProvider,
@@ -3456,82 +3320,34 @@ class ConversationProvider extends ChangeNotifier {
     double? heading,
     double? speed,
     String? label,
-  }) async {
-    try {
-      final body = <String, dynamic>{
-        'latitude': latitude,
-        'longitude': longitude,
-        if (heading != null) 'heading': heading,
-        if (speed != null) 'speed': speed,
-        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
-      };
-      final response = await authProvider
-          .authorizedRequest((token) async {
-            return await http.patch(
-              Uri.parse(
-                '$baseUrl/$conversationId/live-locations/$sessionId',
-              ),
-              headers: _headers(token),
-              body: jsonEncode(body),
-            );
-          })
-          .timeout(_timeout);
-
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        _upsertLiveLocationSession(LiveLocationSessionData.fromJson(decoded));
-        notifyListeners();
-        return true;
-      }
-      if (response.statusCode == 409 || response.statusCode == 410) {
-        await LiveLocationBackgroundService.stop();
-      }
-      return false;
-    } catch (e) {
-      debugPrint('Error updating live location: $e');
-      return false;
-    }
-  }
+  }) =>
+      _liveLocationController.updateLiveLocationRest(
+        authProvider,
+        conversationId,
+        sessionId,
+        latitude: latitude,
+        longitude: longitude,
+        heading: heading,
+        speed: speed,
+        label: label,
+        baseUrl: baseUrl,
+        headers: _headers,
+        timeout: _timeout,
+      );
 
   Future<bool> stopLiveLocation(
     AuthProvider authProvider,
     String conversationId,
     String sessionId,
-  ) async {
-    try {
-      final response = await authProvider
-          .authorizedRequest((token) async {
-            return await http.post(
-              Uri.parse(
-                '$baseUrl/$conversationId/live-locations/$sessionId/stop',
-              ),
-              headers: _headers(token),
-            );
-          })
-          .timeout(_timeout);
-
-      if (response.statusCode == 200 ||
-          response.statusCode == 204 ||
-          response.statusCode == 404 ||
-          response.statusCode == 410) {
-        if (LiveLocationBackgroundService.activeSessionId == sessionId) {
-          await LiveLocationBackgroundService.stop();
-        }
-        final existing = liveLocationBySession(conversationId, sessionId);
-        if (existing != null) {
-          _upsertLiveLocationSession(
-            existing.copyWith(status: 'ENDED', endedAt: DateTime.now()),
-          );
-        }
-        notifyListeners();
-        return true;
-      }
-      return false;
-    } catch (e) {
-      debugPrint('Error stopping live location: $e');
-      return false;
-    }
-  }
+  ) =>
+      _liveLocationController.stopLiveLocation(
+        authProvider,
+        conversationId,
+        sessionId,
+        baseUrl: baseUrl,
+        headers: _headers,
+        timeout: _timeout,
+      );
 
   // ---------------------------------------------------------------------------
   // 6. Mark as read & Edit & Delete
@@ -4151,20 +3967,7 @@ class ConversationProvider extends ChangeNotifier {
     _authProviderRef = null;
     authProviderUserId = null;
     _notifiedMessageIds.clear();
-    _liveLocationsByConversation.clear();
-    _localGroupAvatarOverrides.clear();
-    _loadedLocalGroupAvatars = false;
-    onNewMessageNotification = null;
-    onKeySyncApprovalRequested = null;
-    _authProviderRef = null;
-    if (_keySyncSignalCallback != null) {
-      _stompService.unsubscribeFromSignaling(_keySyncSignalCallback!);
-      _keySyncSignalCallback = null;
-    }
-    if (_stompConnectCallback != null) {
-      _stompService.removeOnConnectListener(_stompConnectCallback!);
-      _stompConnectCallback = null;
-    }
+    _liveLocationController.reset();
     _keySyncController.reset();
     _callController.reset();
     _stompService.disconnect();
