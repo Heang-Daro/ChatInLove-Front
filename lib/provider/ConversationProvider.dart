@@ -43,57 +43,30 @@ import 'AuthProvider.dart';
 import 'CallController.dart';
 import 'E2eeKeySyncController.dart';
 import 'LiveLocationController.dart';
-
-class _PendingOutgoingPayload {
-  final String tempId;
-  final String conversationId;
-  final String content;
-  final MessageType type;
-  final List<int>? bytes;
-  final String? fileName;
-  final File? file;
-  final MessageType? overrideType;
-  final String? callbackData;
-  final MessageMetadata? metadata;
-  final bool forceE2eeEncrypt;
-  String? decryptedContentOverride;
-  MessageResponse snapshot;
-
-  _PendingOutgoingPayload({
-    required this.tempId,
-    required this.conversationId,
-    required this.content,
-    required this.type,
-    required this.snapshot,
-    this.bytes,
-    this.fileName,
-    this.file,
-    this.overrideType,
-    this.callbackData,
-    this.metadata,
-    this.forceE2eeEncrypt = false,
-  });
-}
+import 'OutgoingMessageQueue.dart';
 
 class ConversationProvider extends ChangeNotifier {
   final E2eeKeySyncController _keySyncController;
   final CallController _callController;
   final LiveLocationController _liveLocationController;
+  final OutgoingMessageQueue _outgoingQueue;
 
   ConversationProvider({
     E2eeKeySyncController? keySyncController,
     CallController? callController,
     LiveLocationController? liveLocationController,
+    OutgoingMessageQueue? outgoingQueue,
   })  : _keySyncController = keySyncController ?? E2eeKeySyncController(),
         _callController = callController ?? CallController(),
         _liveLocationController =
-            liveLocationController ?? LiveLocationController() {
+            liveLocationController ?? LiveLocationController(),
+        _outgoingQueue = outgoingQueue ?? OutgoingMessageQueue() {
     _keySyncController.addListener(notifyListeners);
     _callController.addListener(notifyListeners);
     _liveLocationController.addListener(notifyListeners);
+    _outgoingQueue.addListener(notifyListeners);
   }
 
-  final Map<String, _PendingOutgoingPayload> _pendingPayloads = {};
   final String baseUrl = "${REST_URL}/api/conversations";
   final StompService _stompService = StompService();
   final IceServersProvider _iceServersProvider = IceServersProvider();
@@ -1957,17 +1930,11 @@ class ConversationProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void _reattachPendingForConversation(String conversationId) {
-    final pendingForChat = _pendingPayloads.values
-        .where((p) => p.conversationId == conversationId)
-        .toList();
-    if (pendingForChat.isEmpty) return;
-
-    for (final p in pendingForChat) {
-      if (!_currentMessages.any((m) => m.id == p.tempId)) {
-        _currentMessages.insert(0, p.snapshot);
-      }
-    }
-    _currentMessages.sort((a, b) => _messageTime(b).compareTo(_messageTime(a)));
+    _outgoingQueue.reattachPendingForConversation(
+      conversationId,
+      _currentMessages,
+      _messageTime,
+    );
   }
 
   String _ensureOptimisticMessage({
@@ -1984,144 +1951,45 @@ class ConversationProvider extends ChangeNotifier {
     MessageMetadata? metadata,
     bool forceE2eeEncrypt = false,
   }) {
-    final tempId = existingTempId ?? 'local_${const Uuid().v4()}';
-    final myId = authProvider.currentUserId?.trim() ?? authProviderUserId ?? '';
-    final myName = authProvider.currentUser?.username ?? '';
-
-    final existingIdx = _currentMessages.indexWhere((m) => m.id == tempId);
-    final optimistic = existingIdx != -1
-        ? _currentMessages[existingIdx].copyWith(
-            sendStatus: MessageSendStatus.sending,
-            clearSendError: true,
-          )
-        : MessageResponse(
-            id: tempId,
-            conversationId: conversationId,
-            senderId: myId,
-            senderUsername: myName,
-            type: type,
-            content: content,
-            isRead: false,
-            createdAt: DateTime.now(),
-            sendStatus: MessageSendStatus.sending,
-            clientKey: tempId,
-          );
-
-    if (existingIdx != -1) {
-      _currentMessages[existingIdx] = optimistic;
-    } else if (_activeConversationId == conversationId) {
-      _currentMessages.insert(0, optimistic);
-    }
-
-    final existingPayload = _pendingPayloads[tempId];
-    _pendingPayloads[tempId] = _PendingOutgoingPayload(
-      tempId: tempId,
+    return _outgoingQueue.ensureOptimisticMessage(
+      authProvider: authProvider,
       conversationId: conversationId,
-      content: existingPayload?.content ?? content,
-      type: existingPayload?.type ?? type,
-      bytes: existingPayload?.bytes ?? bytes,
-      fileName: existingPayload?.fileName ?? fileName,
-      file: existingPayload?.file ?? file,
-      overrideType: existingPayload?.overrideType ?? overrideType,
-      callbackData: existingPayload?.callbackData ?? callbackData,
-      metadata: existingPayload?.metadata ?? metadata,
-      forceE2eeEncrypt:
-          (existingPayload?.forceE2eeEncrypt ?? false) || forceE2eeEncrypt,
-      snapshot: optimistic,
+      content: content,
+      type: type,
+      currentMessages: _currentMessages,
+      activeConversationId: _activeConversationId,
+      authProviderUserId: authProviderUserId,
+      existingTempId: existingTempId,
+      bytes: bytes,
+      fileName: fileName,
+      file: file,
+      overrideType: overrideType,
+      callbackData: callbackData,
+      metadata: metadata,
+      forceE2eeEncrypt: forceE2eeEncrypt,
     );
-
-    notifyListeners();
-    return tempId;
   }
 
   void _markOptimisticFailed(String tempId, String errorMsg) {
-    final idx = _currentMessages.indexWhere((m) => m.id == tempId);
-    if (idx != -1) {
-      final failedMsg = _currentMessages[idx].copyWith(
-        sendStatus: MessageSendStatus.failed,
-        sendError: errorMsg,
-      );
-      _currentMessages[idx] = failedMsg;
-      final pending = _pendingPayloads[tempId];
-      if (pending != null) {
-        pending.snapshot = failedMsg;
-      }
-    } else {
-      final pending = _pendingPayloads[tempId];
-      if (pending != null) {
-        pending.snapshot = pending.snapshot.copyWith(
-          sendStatus: MessageSendStatus.failed,
-          sendError: errorMsg,
-        );
-      }
-    }
-    notifyListeners();
+    _outgoingQueue.markOptimisticFailed(tempId, errorMsg, _currentMessages);
   }
 
   void removeFailedMessage(String messageId) {
-    _pendingPayloads.remove(messageId);
-    _currentMessages.removeWhere((m) => m.id == messageId);
-    notifyListeners();
+    _outgoingQueue.removeFailedMessage(messageId, _currentMessages);
   }
 
   Future<bool> retrySendMessage(
     AuthProvider authProvider,
     String messageId,
-  ) async {
-    final pending = _pendingPayloads[messageId];
-    if (pending == null) return false;
-
-    if (pending.file != null) {
-      final mediaType = pending.overrideType ?? pending.type;
-      if (mediaType == MessageType.IMAGE || mediaType == MessageType.VIDEO) {
-        return await uploadAndSendEncryptedMedia(
-          authProvider,
-          pending.conversationId,
-          pending.file!,
-          mediaType: mediaType,
-          existingTempId: messageId,
-        );
-      }
-      return await uploadResumableMedia(
-        authProvider,
-        pending.conversationId,
-        pending.file!,
-        overrideType: pending.overrideType,
-        existingTempId: messageId,
-      );
-    }
-
-    if (pending.bytes != null && pending.fileName != null) {
-      final mediaType = pending.overrideType ?? pending.type;
-      if (mediaType == MessageType.IMAGE || mediaType == MessageType.VIDEO) {
-        return await uploadAndSendEncryptedMediaBytes(
-          authProvider,
-          pending.conversationId,
-          Uint8List.fromList(pending.bytes!),
-          pending.fileName!,
-          mediaType: mediaType,
-          existingTempId: messageId,
-        );
-      }
-      return await uploadAndSendMessage(
-        authProvider,
-        pending.conversationId,
-        pending.bytes!,
-        pending.fileName!,
-        overrideType: pending.overrideType,
-        existingTempId: messageId,
-      );
-    }
-
-    return await sendMessage(
-      authProvider,
-      pending.conversationId,
-      pending.content,
-      type: pending.type,
-      existingTempId: messageId,
-      callbackData: pending.callbackData,
-      metadata: pending.metadata,
-      forceE2eeEncrypt: pending.forceE2eeEncrypt,
+  ) {
+    return _outgoingQueue.retrySendMessage(
+      authProvider: authProvider,
+      messageId: messageId,
+      uploadAndSendEncryptedMedia: uploadAndSendEncryptedMedia,
+      uploadResumableMedia: uploadResumableMedia,
+      uploadAndSendEncryptedMediaBytes: uploadAndSendEncryptedMediaBytes,
+      uploadAndSendMessage: uploadAndSendMessage,
+      sendMessage: sendMessage,
     );
   }
 
@@ -2281,7 +2149,7 @@ class ConversationProvider extends ChangeNotifier {
               encryptedPayload.encryptionAlgorithm;
           bodyPayload["senderKeyVersion"] = encryptedPayload.senderKeyVersion;
           bodyPayload["encryptionIv"] = encryptedPayload.encryptionIv;
-          _pendingPayloads[tempId]?.decryptedContentOverride = content;
+          _outgoingQueue.setDecryptedContentOverride(tempId, content);
         }
       }
 
@@ -2305,7 +2173,7 @@ class ConversationProvider extends ChangeNotifier {
           );
           newMessage = newMessage.copyWith(decryptedContent: content);
         }
-        _pendingPayloads.remove(tempId);
+        _outgoingQueue.remove(tempId);
 
         if (_activeConversationId == conversationId) {
           final existingServerIdx =
@@ -3818,7 +3686,7 @@ class ConversationProvider extends ChangeNotifier {
                 if (candidate.isSending &&
                     candidate.conversationId == m.conversationId &&
                     candidate.type == m.type &&
-                    _pendingPayloads.containsKey(candidate.id)) {
+                    _outgoingQueue.containsPending(candidate.id)) {
                   localMatchIdx = idx;
                   break;
                 }
@@ -3826,7 +3694,7 @@ class ConversationProvider extends ChangeNotifier {
             }
             if (localMatchIdx != null) {
               final localMsg = _currentMessages[localMatchIdx];
-              final pending = _pendingPayloads[localMsg.id];
+              final pending = _outgoingQueue.getPending(localMsg.id);
               if (pending != null &&
                   _isE2eeDecryptableType(pending.type) &&
                   m.isEncrypted &&
@@ -3938,7 +3806,7 @@ class ConversationProvider extends ChangeNotifier {
     _conversations = [];
     _pendingRequests = [];
     _currentMessages = [];
-    _pendingPayloads.clear();
+    _outgoingQueue.reset();
     _conversationPage = 0;
     _messagePage = 0;
     _hasMoreConversations = true;
