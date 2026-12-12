@@ -14,6 +14,7 @@ import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
 import '../../util/BotBadge.dart';
 import '../../util/DateTimeHelper.dart';
+import '../../util/responsive_breakpoints.dart';
 import '../ConversationPage.dart';
 import 'GroupCallMessageCard.dart';
 import 'message_shortcuts.dart';
@@ -406,7 +407,8 @@ class ConversationTile extends StatelessWidget {
             child: InkWell(
               borderRadius: BorderRadius.circular(20),
               onTap: () {
-                if (onSelectChat != null) {
+                if (ResponsiveBreakpoints.isDesktop(context) &&
+                    onSelectChat != null) {
                   onSelectChat!(chat.id, chatName, avatarIcon, isGroup);
                   return;
                 }
