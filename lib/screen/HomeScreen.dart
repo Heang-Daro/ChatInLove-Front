@@ -1193,13 +1193,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
-                  ),
-                );
+                  );
+
+                final scaffoldBg = _selectedIndex == 0
+                    ? Colors.transparent
+                    : Theme.of(context).scaffoldBackgroundColor;
 
                 if (isDesktop) {
                   return Scaffold(
                     extendBody: true,
-                    backgroundColor: Colors.transparent,
+                    backgroundColor: scaffoldBg,
                     appBar: mainAppBar,
                     body: Row(
                       children: [
@@ -1250,7 +1253,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 } else if (isTablet) {
                   return Scaffold(
                     extendBody: true,
-                    backgroundColor: Colors.transparent,
+                    backgroundColor: scaffoldBg,
                     appBar: mainAppBar,
                     body: Row(
                       children: [
@@ -1277,7 +1280,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
                 return Scaffold(
                   extendBody: true,
-                  backgroundColor: Colors.transparent,
+                  backgroundColor: scaffoldBg,
                   appBar: mainAppBar,
                   body: Column(
                     children: [

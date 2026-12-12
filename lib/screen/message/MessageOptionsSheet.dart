@@ -7,6 +7,7 @@ import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/provider/LanguageProvider.dart';
+import 'package:love_in_chat/util/voice_transcription_helper.dart';
 import '../../util/AnimatedComponents.dart';
 
 /// Opens a menu anchored directly next to the message bubble.
@@ -27,6 +28,7 @@ class MessageOptionsSheet {
     final anchor = box.localToGlobal(Offset.zero) & box.size;
     final lang = context.read<LanguageProvider>();
     final isText = message.type == MessageType.TEXT;
+    final isVoice = message.type == MessageType.VOICE;
 
     final action = await showGeneralDialog<String>(
       context: context,
@@ -51,6 +53,7 @@ class MessageOptionsSheet {
             message: message,
             isMe: isMe,
             isText: isText,
+            isVoice: isVoice,
             lang: lang,
           ),
         );
@@ -85,6 +88,8 @@ class MessageOptionsSheet {
       );
     } else if (action == 'edit') {
       onStartEditing();
+    } else if (action == 'transcribe_voice') {
+      VoiceTranscriptionHelper.transcribeAndShow(context, message);
     } else if (action == 'delete_me') {
       final convoProvider = context.read<ConversationProvider>();
       convoProvider.deleteMessageLocally(message.id);
@@ -192,12 +197,14 @@ class _MenuContent extends StatelessWidget {
   final MessageResponse message;
   final bool isMe;
   final bool isText;
+  final bool isVoice;
   final LanguageProvider lang;
 
   const _MenuContent({
     required this.message,
     required this.isMe,
     required this.isText,
+    required this.isVoice,
     required this.lang,
   });
 
@@ -318,6 +325,22 @@ class _MenuContent extends StatelessWidget {
                   const Color(0xFF2563EB),
                   lang.tr('copy_text'),
                   'copy',
+                ),
+              ],
+
+              // Convert Voice to Text (if voice)
+              if (isVoice) ...[
+                Divider(
+                  height: 1,
+                  indent: 52,
+                  endIndent: 16,
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.25),
+                ),
+                actionTile(
+                  Icons.subtitles_rounded,
+                  Colors.purpleAccent,
+                  lang.tr('convert_voice_to_text'),
+                  'transcribe_voice',
                 ),
               ],
 
