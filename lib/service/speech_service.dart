@@ -39,8 +39,8 @@ class SpeechService extends ChangeNotifier {
 
       if (_isAvailable) {
         final locales = await _speech.locales();
-        final hasKhmer = locales.any((l) => l.localeId.startsWith('km'));
-        if (!hasKhmer) {
+        final hasKhmer = locales.any((l) => l.localeId.toLowerCase().startsWith('km'));
+        if (!hasKhmer && !kIsWeb) {
           debugPrint('[SpeechService] Khmer locale not installed on device, fallback to en_US');
           _currentLocaleId = 'en_US';
         }

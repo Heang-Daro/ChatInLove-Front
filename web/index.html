@@ -96,6 +96,50 @@
       return choice && choice.outcome === 'accepted';
     };
 
+    window.__speechRecognitionInstance = null;
+    window.__startWebSpeechRecognition = function(lang, onResult, onError, onEnd) {
+      try {
+        var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+          if (onError) onError('Web Speech API not supported');
+          return false;
+        }
+        if (window.__speechRecognitionInstance) {
+          try { window.__speechRecognitionInstance.abort(); } catch(_) {}
+        }
+        var recognition = new SpeechRecognition();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = lang || 'km-KH';
+
+        recognition.onresult = function(event) {
+          var transcript = '';
+          for (var i = event.resultIndex; i < event.results.length; ++i) {
+            transcript += event.results[i][0].transcript;
+          }
+          if (onResult) onResult(transcript);
+        };
+        recognition.onerror = function(event) {
+          if (onError) onError(event.error || 'Speech recognition error');
+        };
+        recognition.onend = function() {
+          if (onEnd) onEnd();
+        };
+        recognition.start();
+        window.__speechRecognitionInstance = recognition;
+        return true;
+      } catch(e) {
+        if (onError) onError(e.toString());
+        return false;
+      }
+    };
+    window.__stopWebSpeechRecognition = function() {
+      if (window.__speechRecognitionInstance) {
+        try { window.__speechRecognitionInstance.stop(); } catch(_) {}
+        window.__speechRecognitionInstance = null;
+      }
+    };
+
     // Pre-unlock HTMLAudioElement & Web AudioContext on first user gesture
     // so iOS Safari / iOS PWA & Chrome allow incoming call ringtones.
     (function () {

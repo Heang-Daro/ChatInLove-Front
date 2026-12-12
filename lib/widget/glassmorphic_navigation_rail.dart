@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/provider/LanguageProvider.dart';
+import 'package:love_in_chat/screen/ChatSearchDelegate.dart';
 import 'package:love_in_chat/util/WelcomeBackground.dart';
 
 class GlassmorphicNavigationRail extends StatelessWidget {
@@ -49,6 +50,13 @@ class GlassmorphicNavigationRail extends StatelessWidget {
         activeIcon: Icons.person,
       ),
       _RailItem(
+        index: -1,
+        label: lang.tr('find_someone_to_chat'),
+        icon: Icons.person_search_outlined,
+        activeIcon: Icons.person_search_rounded,
+        isSearch: true,
+      ),
+      _RailItem(
         index: 3,
         label: lang.tr('nav_settings'),
         icon: Icons.settings_outlined,
@@ -87,11 +95,20 @@ class GlassmorphicNavigationRail extends StatelessWidget {
                 Expanded(
                   child: Column(
                     children: destinations.map((item) {
-                      final selected = selectedIndex == item.index;
+                      final selected = !item.isSearch && selectedIndex == item.index;
                       return Tooltip(
                         message: item.label,
                         child: InkWell(
-                          onTap: () => onDestinationSelected(item.index),
+                          onTap: () {
+                            if (item.isSearch) {
+                              showSearch(
+                                context: context,
+                                delegate: ChatSearchDelegate(lang: lang),
+                              );
+                            } else {
+                              onDestinationSelected(item.index);
+                            }
+                          },
                           borderRadius: BorderRadius.circular(16),
                           child: Container(
                             margin: const EdgeInsets.symmetric(vertical: 8),
@@ -191,6 +208,7 @@ class _RailItem {
   final IconData icon;
   final IconData activeIcon;
   final int badgeCount;
+  final bool isSearch;
 
   const _RailItem({
     required this.index,
@@ -198,5 +216,6 @@ class _RailItem {
     required this.icon,
     required this.activeIcon,
     this.badgeCount = 0,
+    this.isSearch = false,
   });
 }
