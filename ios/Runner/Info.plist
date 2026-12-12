@@ -36,7 +36,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Love In Chat needs camera access so you can take photos and record videos to send in chats.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Love In Chat needs microphone access so you can record voice messages and videos.</string>
+	<string>Love In Chat needs microphone access so you can record voice messages and dictate text.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Love In Chat needs speech recognition access so you can dictate messages to text.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Love In Chat needs photo library access so you can share photos and videos in chats.</string>
 	<key>UIApplicationSceneManifest</key>

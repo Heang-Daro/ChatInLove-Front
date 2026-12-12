@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/service/speech_service.dart';
 import 'message_shortcuts.dart';
 
 /// Chat input bar.
@@ -121,6 +122,7 @@ class _ConversationInputState extends State<ConversationInput>
   @override
   void dispose() {
     if (_recording) widget.onCancelRecording?.call();
+    if (SpeechService().isListening) unawaited(SpeechService().stopListening());
     widget.controller.removeListener(_onTextChanged);
     _ticker?.cancel();
     _elapsed.dispose();
@@ -175,6 +177,7 @@ class _ConversationInputState extends State<ConversationInput>
 
   /// Converts #shortcuts, then calls the parent's onSend.
   void _handleSend() {
+    if (SpeechService().isListening) unawaited(SpeechService().stopListening());
     final raw = widget.controller.text;
     final out = MessageShortcuts.apply(raw);
     if (out != raw) widget.controller.text = out;
@@ -769,14 +772,14 @@ class _ConversationInputState extends State<ConversationInput>
                     onSubmitted: (_) => _handleSend(),
                   ),
                 ),
-                if (_query == null)
+                if (_query == null) ...[
                   Tooltip(
                     message: 'Shortcuts (#)',
                     child: InkWell(
                       borderRadius: BorderRadius.circular(18),
                       onTap: _triggerShortcutMenu,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(6, 9, 12, 9),
+                        padding: const EdgeInsets.fromLTRB(4, 9, 4, 9),
                         child: Text(
                           '#',
                           style: TextStyle(
@@ -790,6 +793,8 @@ class _ConversationInputState extends State<ConversationInput>
                       ),
                     ),
                   ),
+                  _buildDictationMicButton(isDark, accent),
+                ],
               ],
             ),
           ),
@@ -842,6 +847,102 @@ class _ConversationInputState extends State<ConversationInput>
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _buildDictationMicButton(bool isDark, Color accent) {
+    return ListenableBuilder(
+      listenable: SpeechService(),
+      builder: (context, _) {
+        final speech = SpeechService();
+        final isListening = speech.isListening;
+        final isKhmer = speech.currentLocaleId.startsWith('km');
+
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isListening)
+              Container(
+                margin: const EdgeInsets.only(right: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: accent.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 7,
+                      height: 7,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.5,
+                        color: accent,
+                      ),
+                    ),
+                    const SizedBox(width: 3),
+                    InkWell(
+                      onTap: () {
+                        final nextLocale = isKhmer ? 'en_US' : 'km_KH';
+                        speech.setLocale(nextLocale);
+                      },
+                      child: Text(
+                        isKhmer ? 'KM' : 'EN',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.bold,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            Tooltip(
+              message: isListening
+                  ? 'Stop dictation'
+                  : 'Dictate message (${isKhmer ? "Khmer" : "English"})',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () async {
+                  if (isListening) {
+                    await speech.stopListening();
+                  } else {
+                    await speech.startListening(
+                      controller: widget.controller,
+                    );
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 9, 8, 9),
+                  child: isListening
+                      ? AnimatedBuilder(
+                          animation: _pulseAnimation,
+                          builder: (context, child) => Transform.scale(
+                            scale: 0.9 + (_pulseAnimation.value * 0.2),
+                            child: Icon(
+                              Icons.mic_rounded,
+                              size: 19,
+                              color: accent,
+                            ),
+                          ),
+                        )
+                      : Icon(
+                          Icons.mic_none_rounded,
+                          size: 19,
+                          color: isDark
+                              ? Colors.grey.shade400
+                              : Colors.grey.shade600,
+                        ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
