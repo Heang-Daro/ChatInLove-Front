@@ -33,12 +33,22 @@ class MessageMetadata {
   final String? callbackData;
   final String? mediaObjectId;
   final String? excludeDeviceSessionId;
+  final String? fileUrl;
+  final String? caption;
+  final String? fileName;
+  final String? mimeType;
+  final num? fileSize;
 
   const MessageMetadata({
     this.buttons,
     this.callbackData,
     this.mediaObjectId,
     this.excludeDeviceSessionId,
+    this.fileUrl,
+    this.caption,
+    this.fileName,
+    this.mimeType,
+    this.fileSize,
   });
 
   factory MessageMetadata.fromJson(Map<String, dynamic> json) {
@@ -66,6 +76,13 @@ class MessageMetadata {
       callbackData: json['callbackData']?.toString(),
       mediaObjectId: json['mediaObjectId']?.toString(),
       excludeDeviceSessionId: json['excludeDeviceSessionId']?.toString(),
+      fileUrl: json['fileUrl']?.toString(),
+      caption: json['caption']?.toString(),
+      fileName: json['fileName']?.toString(),
+      mimeType: json['mimeType']?.toString(),
+      fileSize: json['fileSize'] is num
+          ? json['fileSize'] as num
+          : num.tryParse(json['fileSize']?.toString() ?? ''),
     );
   }
 
@@ -80,6 +97,11 @@ class MessageMetadata {
         if (excludeDeviceSessionId != null &&
             excludeDeviceSessionId!.isNotEmpty)
           'excludeDeviceSessionId': excludeDeviceSessionId,
+        if (fileUrl != null && fileUrl!.isNotEmpty) 'fileUrl': fileUrl,
+        if (caption != null && caption!.isNotEmpty) 'caption': caption,
+        if (fileName != null && fileName!.isNotEmpty) 'fileName': fileName,
+        if (mimeType != null && mimeType!.isNotEmpty) 'mimeType': mimeType,
+        if (fileSize != null) 'fileSize': fileSize,
       };
 }
 

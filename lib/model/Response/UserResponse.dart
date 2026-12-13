@@ -9,6 +9,10 @@ class UserResponse {
   final String? displayName;
   final String? bio;
   final String? preferredLanguage;
+  final String planTier;
+  final String? planExpiresAt;
+
+  bool get isPremium => planTier.trim().toUpperCase() == 'PREMIUM';
 
   const UserResponse({
     required this.id,
@@ -21,6 +25,8 @@ class UserResponse {
     this.displayName,
     this.bio,
     this.preferredLanguage,
+    this.planTier = 'FREE',
+    this.planExpiresAt,
   });
 
   factory UserResponse.fromJson(Map<String, dynamic> json) {
@@ -35,6 +41,10 @@ class UserResponse {
       displayName: json['displayName']?.toString(),
       bio: json['bio']?.toString(),
       preferredLanguage: json['preferredLanguage']?.toString(),
+      planTier: (json['planTier']?.toString().trim().isNotEmpty == true)
+          ? json['planTier'].toString().trim().toUpperCase()
+          : 'FREE',
+      planExpiresAt: json['planExpiresAt']?.toString(),
     );
   }
 
@@ -49,6 +59,8 @@ class UserResponse {
         if (displayName != null) 'displayName': displayName,
         if (bio != null) 'bio': bio,
         if (preferredLanguage != null) 'preferredLanguage': preferredLanguage,
+        'planTier': planTier,
+        if (planExpiresAt != null) 'planExpiresAt': planExpiresAt,
       };
 
   UserResponse copyWith({
@@ -62,6 +74,8 @@ class UserResponse {
     String? displayName,
     String? bio,
     String? preferredLanguage,
+    String? planTier,
+    String? planExpiresAt,
   }) => UserResponse(
         id: id ?? this.id,
         username: username ?? this.username,
@@ -73,5 +87,7 @@ class UserResponse {
         displayName: displayName ?? this.displayName,
         bio: bio ?? this.bio,
         preferredLanguage: preferredLanguage ?? this.preferredLanguage,
+        planTier: planTier ?? this.planTier,
+        planExpiresAt: planExpiresAt ?? this.planExpiresAt,
       );
 }

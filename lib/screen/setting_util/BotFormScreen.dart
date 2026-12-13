@@ -348,47 +348,121 @@ class _BotFormScreenState extends State<BotFormScreen> {
             ),
             const SizedBox(height: 20),
 
-            // ── 3. Authentication Token (Edit Mode Only) ────────────────────
-            if (widget.isEditing && bot?.botToken != null && bot!.botToken!.isNotEmpty) ...[
-              const _FormSectionLabel(title: 'AUTHENTICATION TOKEN'),
+            // ── 3. Bot User ID & Authentication Token (Edit Mode Only) ──────
+            if (widget.isEditing && bot != null) ...[
+              const _FormSectionLabel(title: 'BOT CREDENTIALS'),
               const SizedBox(height: 8),
               _FormGroupCard(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(12),
+                  if (bot.botUserId.isNotEmpty) ...[
+                    Text(
+                      'Bot User ID',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
                     ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _showToken ? bot.botToken! : '••••••••••••••••••••••••••••••••',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-                          ),
-                        ),
-                        IconButton(
-                          icon: Icon(_showToken ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 20),
-                          onPressed: () => setState(() => _showToken = !_showToken),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.copy_rounded, size: 20),
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: bot.botToken!));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Bot token copied to clipboard'),
-                                behavior: SnackBarBehavior.floating,
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colorScheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: SelectableText(
+                              bot.botUserId,
+                              style: const TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 13,
                               ),
-                            );
-                          },
-                        ),
-                      ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Copy Bot User ID',
+                            icon: const Icon(Icons.copy_rounded, size: 20),
+                            onPressed: () {
+                              Clipboard.setData(
+                                ClipboardData(text: bot.botUserId),
+                              );
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Bot User ID copied to clipboard'),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
+                  ],
+                  if (bot.botToken != null && bot.botToken!.isNotEmpty) ...[
+                    if (bot.botUserId.isNotEmpty) const SizedBox(height: 12),
+                    Text(
+                      'Bot Token',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colorScheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _showToken
+                                  ? bot.botToken!
+                                  : '••••••••••••••••••••••••••••••••',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              _showToken
+                                  ? Icons.visibility_off_rounded
+                                  : Icons.visibility_rounded,
+                              size: 20,
+                            ),
+                            onPressed: () =>
+                                setState(() => _showToken = !_showToken),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.copy_rounded, size: 20),
+                            onPressed: () {
+                              Clipboard.setData(
+                                ClipboardData(text: bot.botToken!),
+                              );
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Bot token copied to clipboard'),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 20),

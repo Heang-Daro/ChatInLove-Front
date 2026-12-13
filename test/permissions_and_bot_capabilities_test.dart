@@ -3,6 +3,7 @@ import 'package:love_in_chat/model/Response/BotResponse.dart';
 import 'package:love_in_chat/model/Response/ConversationMemberResponse.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
+import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/service/CallSignalingService.dart';
 import 'package:love_in_chat/util/BotBadge.dart';
@@ -163,6 +164,49 @@ void main() {
         perms.disabledMessage,
         'Official In Love notifications — replies are disabled.',
       );
+    });
+  });
+
+  group('Bot media metadata & UserResponse plan fields', () {
+    test('parses fileUrl, caption, fileName, mimeType, fileSize in MessageMetadata',
+        () {
+      final meta = MessageMetadata.fromJson({
+        'fileUrl': '/api/media/files/abc',
+        'caption': 'Here is your generated resume!',
+        'fileName': 'Resume.pdf',
+        'mimeType': 'application/pdf',
+        'fileSize': 142800,
+      });
+      expect(meta.fileUrl, '/api/media/files/abc');
+      expect(meta.caption, 'Here is your generated resume!');
+      expect(meta.fileName, 'Resume.pdf');
+      expect(meta.mimeType, 'application/pdf');
+      expect(meta.fileSize, 142800);
+    });
+
+    test('parses preferredLanguage, planTier, and planExpiresAt in UserResponse',
+        () {
+      final freeUser = UserResponse.fromJson({
+        'id': 'u1',
+        'username': 'alice',
+        'email': 'a@b.com',
+      });
+      expect(freeUser.planTier, 'FREE');
+      expect(freeUser.isPremium, isFalse);
+      expect(freeUser.preferredLanguage, isNull);
+
+      final proUser = UserResponse.fromJson({
+        'id': 'u2',
+        'username': 'bob',
+        'email': 'b@b.com',
+        'preferredLanguage': 'km',
+        'planTier': 'PREMIUM',
+        'planExpiresAt': '2027-01-01T00:00:00Z',
+      });
+      expect(proUser.preferredLanguage, 'km');
+      expect(proUser.planTier, 'PREMIUM');
+      expect(proUser.isPremium, isTrue);
+      expect(proUser.planExpiresAt, '2027-01-01T00:00:00Z');
     });
   });
 }

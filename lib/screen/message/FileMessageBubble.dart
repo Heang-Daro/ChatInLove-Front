@@ -49,13 +49,29 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
     return 'application/octet-stream';
   }
 
+  String _formatBytes(num bytes) {
+    if (bytes < 1024) return '${bytes.round()} B';
+    final kb = bytes / 1024;
+    if (kb < 1024) return '${kb.toStringAsFixed(1)} KB';
+    final mb = kb / 1024;
+    return '${mb.toStringAsFixed(1)} MB';
+  }
+
+  String _resolveRawUrl() {
+    if (widget.message.mediaUrl.isNotEmpty) return widget.message.mediaUrl;
+    if (widget.message.content.isNotEmpty) return widget.message.content;
+    return widget.message.metadata?.fileUrl ?? '';
+  }
+
+  String _displayFileName() {
+    final metaName = widget.message.metadata?.fileName?.trim();
+    if (metaName != null && metaName.isNotEmpty) return metaName;
+    return fileNameFromUrl(_resolveRawUrl());
+  }
+
   Future<void> _openFile() async {
     if (_downloading) return;
-    final resolved = resolveFileUrl(
-      widget.message.mediaUrl.isNotEmpty
-          ? widget.message.mediaUrl
-          : widget.message.content,
-    );
+    final resolved = resolveFileUrl(_resolveRawUrl());
     final uri = Uri.tryParse(resolved);
     if (uri == null) return;
     final messenger = ScaffoldMessenger.of(context);
@@ -81,7 +97,7 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
     setState(() => _downloading = true);
     try {
       final safeName =
-          fileNameFromUrl(widget.message.content).replaceAll(
+          _displayFileName().replaceAll(
             RegExp(r'[^a-zA-Z0-9._-]'),
             '_',
           );
@@ -168,8 +184,17 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
 
   @override
   Widget build(BuildContext context) {
-    final fileName = fileNameFromUrl(widget.message.content);
+    final fileName = _displayFileName();
     final isMe = widget.isMe;
+    final mime = (widget.message.metadata?.mimeType ?? '').toLowerCase();
+    final isPdf =
+        mime.contains('pdf') || fileName.toLowerCase().endsWith('.pdf');
+    final fileSize = widget.message.metadata?.fileSize;
+    final subtitleText = _downloading
+        ? 'Downloading...'
+        : (fileSize != null
+            ? '${isPdf ? 'PDF' : 'Document'} • ${_formatBytes(fileSize)}'
+            : (isPdf ? 'PDF Document' : 'Attachment Document'));
 
     return InkWell(
       borderRadius: BorderRadius.circular(12),
@@ -193,7 +218,9 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
                     ),
                   )
                 : Icon(
-                    Icons.insert_drive_file_rounded,
+                    isPdf
+                        ? Icons.picture_as_pdf_rounded
+                        : Icons.insert_drive_file_rounded,
                     color: isMe ? Colors.white : Colors.pinkAccent,
                     size: 26,
                   ),
@@ -217,7 +244,7 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  _downloading ? "Downloading..." : "Attachment Document",
+                  subtitleText,
                   style: TextStyle(
                     fontSize: 11,
                     color: isMe ? Colors.white70 : Colors.grey,

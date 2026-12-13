@@ -37,6 +37,7 @@ class _ConversationBodyState extends State<ConversationBody> {
   String? _editingMessageId;
   bool _dismissedLockedKeyBanner = false;
   bool _requestedOwnFingerprint = false;
+  final Set<String> _handledSecurityAlertIds = {};
   final TextEditingController _editController = TextEditingController();
 
   @override
@@ -846,6 +847,30 @@ class _ConversationBodyState extends State<ConversationBody> {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 _buildMessageContent(context, message, isMe),
+                                if (message.metadata?.caption != null &&
+                                    message.metadata!.caption!
+                                        .trim()
+                                        .isNotEmpty) ...[
+                                  Padding(
+                                    padding: isMedia
+                                        ? const EdgeInsets.fromLTRB(
+                                            12, 8, 12, 10)
+                                        : const EdgeInsets.only(top: 6),
+                                    child: Text(
+                                      message.metadata!.caption!.trim(),
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        height: 1.35,
+                                        color: isMe
+                                            ? Colors.white
+                                            : Theme.of(context)
+                                                .textTheme
+                                                .bodyLarge
+                                                ?.color,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                                 if (!isMedia) ...[
                                   const SizedBox(height: 4),
                                   Row(
@@ -937,7 +962,8 @@ class _ConversationBodyState extends State<ConversationBody> {
                     ),
                     if (!isMe &&
                         message.metadata?.buttons != null &&
-                        message.metadata!.buttons!.isNotEmpty)
+                        message.metadata!.buttons!.isNotEmpty &&
+                        !_handledSecurityAlertIds.contains(message.id))
                       ConstrainedBox(
                         constraints: BoxConstraints(
                           maxWidth: bubbleMaxWidth,
@@ -976,6 +1002,27 @@ class _ConversationBodyState extends State<ConversationBody> {
                                               final btn = row[i];
                                               final cb =
                                                   btn.callbackData.trim();
+                                              if (cb.startsWith(
+                                                'confirm_login:',
+                                              )) {
+                                                setState(() {
+                                                  _handledSecurityAlertIds
+                                                      .add(message.id);
+                                                });
+                                                ScaffoldMessenger.of(context)
+                                                    .showSnackBar(
+                                                  const SnackBar(
+                                                    content: Text(
+                                                      'Confirmed — this login was you',
+                                                    ),
+                                                    backgroundColor:
+                                                        Colors.green,
+                                                    behavior: SnackBarBehavior
+                                                        .floating,
+                                                  ),
+                                                );
+                                                return;
+                                              }
                                               if (cb.startsWith(
                                                 'revoke_session:',
                                               )) {
@@ -1031,6 +1078,12 @@ class _ConversationBodyState extends State<ConversationBody> {
                                                 final res = await authProvider
                                                     .revokeDeviceSession(sid);
                                                 if (!context.mounted) return;
+                                                if (res.ok) {
+                                                  setState(() {
+                                                    _handledSecurityAlertIds
+                                                        .add(message.id);
+                                                  });
+                                                }
                                                 ScaffoldMessenger.of(context)
                                                     .showSnackBar(
                                                   SnackBar(
