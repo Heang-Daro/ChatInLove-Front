@@ -17,10 +17,16 @@ import 'private.dart';
 class AllChat extends StatefulWidget {
   final void Function(String id, String name, IconData avatar, bool isGroup)?
       onSelectDesktopChat;
+  final String? selectedConversationId;
+  final String searchQuery;
+  final bool isWideLayout;
 
   const AllChat({
     super.key,
     this.onSelectDesktopChat,
+    this.selectedConversationId,
+    this.searchQuery = '',
+    this.isWideLayout = false,
   });
 
   @override
@@ -34,7 +40,7 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _fetchConversations();
@@ -88,26 +94,35 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
           final double value =
               _tabController.animation?.value ?? _tabController.index.toDouble();
 
-          return Row(
-            children: [
-              _buildFilterPill(
-                label: lang.tr('tab_all'),
-                index: 0,
-                animValue: value,
-              ),
-              const SizedBox(width: 8),
-              _buildFilterPill(
-                label: lang.tr('tab_private'),
-                index: 1,
-                animValue: value,
-              ),
-              const SizedBox(width: 8),
-              _buildFilterPill(
-                label: lang.tr('tab_groups'),
-                index: 2,
-                animValue: value,
-              ),
-            ],
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _buildFilterPill(
+                  label: lang.tr('tab_all'),
+                  index: 0,
+                  animValue: value,
+                ),
+                const SizedBox(width: 8),
+                _buildFilterPill(
+                  label: lang.tr('tab_private'),
+                  index: 1,
+                  animValue: value,
+                ),
+                const SizedBox(width: 8),
+                _buildFilterPill(
+                  label: lang.tr('tab_groups'),
+                  index: 2,
+                  animValue: value,
+                ),
+                const SizedBox(width: 8),
+                _buildFilterPill(
+                  label: lang.tr('tab_bots'),
+                  index: 3,
+                  animValue: value,
+                ),
+              ],
+            ),
           );
         },
       ),
@@ -171,10 +186,33 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
 
     return Consumer<ConversationProvider>(
       builder: (context, conversationProvider, child) {
+        final currentUserId =
+            context.watch<AuthProvider>().currentUserId ?? "";
+
+        final q = widget.searchQuery.trim().toLowerCase();
+        bool matchesQuery(ConversationResponse c) {
+          if (q.isEmpty) return true;
+          final name = (c.name ?? '').toLowerCase();
+          if (name.contains(q)) return true;
+          return c.members.any(
+            (p) =>
+                p.userId != currentUserId &&
+                p.username.toLowerCase().contains(q),
+          );
+        }
+
         final allConversations = conversationProvider.conversations
             .where((c) => c.status != ConversationStatus.PENDING)
+            .where(matchesQuery)
             .toList();
 
+        final botChats = allConversations
+            .where(
+              (c) =>
+                  c.permissions.isBotConversation ||
+                  c.members.any((m) => m.isBot),
+            )
+            .toList();
         final privateChats = allConversations
             .where((c) => c.type == ConversationType.PRIVATE)
             .toList();
@@ -182,47 +220,10 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
             .where((c) => c.type == ConversationType.GROUP)
             .toList();
 
-        final currentUserId =
-            context.watch<AuthProvider>().currentUserId ?? "";
-
-        final mainContent = Column(
+        final mainContent = Stack(
           children: [
-            // Smooth Gliding Pill-Shaped Filter Bar
-            _buildFilterBar(lang),
-
-            // Small hint while the list comes from local cache
-            if (conversationProvider.showingCachedData)
-              Container(
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                color: Colors.pinkAccent.withValues(alpha: 0.08),
-                child: Row(
-                  children: [
-                    const SizedBox(
-                      width: 12,
-                      height: 12,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.pinkAccent,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        "Showing saved messages — syncing…",
-                        style: TextStyle(
-                          color: Colors.grey.shade700,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
             // Tab Content Views with Smooth Bouncing Scroll Physics
-            Expanded(
+            Positioned.fill(
               child: NotificationListener<ScrollNotification>(
                 onNotification: (notification) {
                   if (notification.metrics.axis == Axis.vertical &&
@@ -246,6 +247,8 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
                       currentUserId: currentUserId,
                       onRefresh: () async => _fetchConversations(),
                       onSelectDesktopChat: widget.onSelectDesktopChat,
+                      selectedConversationId: widget.selectedConversationId,
+                      isWideLayout: widget.isWideLayout,
                     ),
                     PrivateChat(
                       chats: privateChats,
@@ -255,8 +258,62 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
                       chats: groupChats,
                       onSelectDesktopChat: widget.onSelectDesktopChat,
                     ),
+                    _BotChatListView(
+                      chats: botChats,
+                      isLoading: conversationProvider.isLoading,
+                      currentUserId: currentUserId,
+                      onRefresh: () async => _fetchConversations(),
+                      onSelectDesktopChat: widget.onSelectDesktopChat,
+                      selectedConversationId: widget.selectedConversationId,
+                      isWideLayout: widget.isWideLayout,
+                      emptyLabel: lang.tr('no_bot_chats'),
+                    ),
                   ],
                 ),
+              ),
+            ),
+
+            // Floating Filter Pills directly over scrolling list (no card backdrop)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildFilterBar(lang),
+                  if (conversationProvider.showingCachedData)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
+                      color: Colors.pinkAccent.withValues(alpha: 0.08),
+                      child: Row(
+                        children: [
+                          const SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.pinkAccent,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              "Showing saved messages — syncing…",
+                              style: TextStyle(
+                                color: Colors.grey.shade700,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
               ),
             ),
           ],
@@ -273,10 +330,21 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
                 return Stack(
                   children: [
                     Positioned.fill(
-                      child: activeStyle.buildBackgroundLayer(
-                        context,
-                        customColor: customColor,
-                      ),
+                      child: widget.isWideLayout
+                          ? ColoredBox(
+                              color: Theme.of(context).scaffoldBackgroundColor,
+                              child: Opacity(
+                                opacity: 0.75,
+                                child: activeStyle.buildBackgroundLayer(
+                                  context,
+                                  customColor: customColor,
+                                ),
+                              ),
+                            )
+                          : activeStyle.buildBackgroundLayer(
+                              context,
+                              customColor: customColor,
+                            ),
                     ),
                     Positioned.fill(child: mainContent),
                   ],
@@ -290,6 +358,74 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
   }
 }
 
+class _BotChatListView extends StatelessWidget {
+  final List<ConversationResponse> chats;
+  final bool isLoading;
+  final String currentUserId;
+  final Future<void> Function() onRefresh;
+  final void Function(String id, String name, IconData avatar, bool isGroup)?
+      onSelectDesktopChat;
+  final String? selectedConversationId;
+  final bool isWideLayout;
+  final String emptyLabel;
+
+  const _BotChatListView({
+    required this.chats,
+    required this.isLoading,
+    required this.currentUserId,
+    required this.onRefresh,
+    this.onSelectDesktopChat,
+    this.selectedConversationId,
+    this.isWideLayout = false,
+    required this.emptyLabel,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (isLoading && chats.isEmpty) {
+      return const ConversationListSkeleton();
+    }
+
+    if (chats.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.smart_toy_outlined, size: 60, color: Colors.grey),
+            const SizedBox(height: 12),
+            Text(
+              emptyLabel,
+              style: const TextStyle(color: Colors.grey, fontSize: 16),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      color: Colors.pinkAccent,
+      onRefresh: onRefresh,
+      child: ListView.builder(
+        key: const PageStorageKey('bot_chats_list'),
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        padding: const EdgeInsets.fromLTRB(8, 56, 8, 100),
+        itemCount: chats.length,
+        itemBuilder: (context, index) {
+          final chat = chats[index];
+          return ConversationTile(
+            chat: chat,
+            currentUserId: currentUserId,
+            onSelectChat: onSelectDesktopChat,
+            selected: isWideLayout && selectedConversationId == chat.id,
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _AllChatListView extends StatefulWidget {
   final List<ConversationResponse> chats;
   final bool isLoading;
@@ -299,6 +435,8 @@ class _AllChatListView extends StatefulWidget {
   final Future<void> Function() onRefresh;
   final void Function(String id, String name, IconData avatar, bool isGroup)?
       onSelectDesktopChat;
+  final String? selectedConversationId;
+  final bool isWideLayout;
 
   const _AllChatListView({
     required this.chats,
@@ -308,6 +446,8 @@ class _AllChatListView extends StatefulWidget {
     required this.currentUserId,
     required this.onRefresh,
     this.onSelectDesktopChat,
+    this.selectedConversationId,
+    this.isWideLayout = false,
   });
 
   @override
@@ -356,7 +496,7 @@ class _AllChatListViewState extends State<_AllChatListView>
         controller: widget.scrollController,
         physics:
             const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        padding: const EdgeInsets.fromLTRB(8, 56, 8, 4),
         itemCount:
             widget.chats.length + (widget.isLoadingMore ? 1 : 0),
         itemBuilder: (context, index) {
@@ -369,10 +509,13 @@ class _AllChatListViewState extends State<_AllChatListView>
             );
           }
 
+          final chat = widget.chats[index];
           return ConversationTile(
-            chat: widget.chats[index],
+            chat: chat,
             currentUserId: widget.currentUserId,
             onSelectChat: widget.onSelectDesktopChat,
+            selected: widget.isWideLayout &&
+                widget.selectedConversationId == chat.id,
           );
         },
       ),

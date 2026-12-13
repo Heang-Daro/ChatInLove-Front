@@ -8,6 +8,8 @@ import 'package:love_in_chat/provider/ConversationProvider.dart';
 import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
+import '../../util/BotBadge.dart';
+import '../../util/conversation_permission_policy.dart';
 import 'ConversationDetailPage.dart';
 
 class ConversationHeader extends StatelessWidget implements PreferredSizeWidget {
@@ -35,16 +37,11 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
   }
 
   bool _canStartCalls(BuildContext context) {
-    if (!isGroup) return true;
     final convos = context.read<ConversationProvider>();
+    final conv = convos.findConversation(conversationId);
     final uid = context.read<AuthProvider>().currentUserId?.trim() ?? '';
-    final conv = convos.conversations
-        .where((c) => c.id == conversationId)
-        .firstOrNull;
-    final me = conv?.members
-        .where((m) => m.userId == uid && m.leftAt == null)
-        .firstOrNull;
-    return me?.permissions.canStartCalls ?? true;
+    return ConversationPermissionPolicy.resolve(conv, currentUserId: uid)
+        .canStartCalls;
   }
 
   void _showRenameDialog(BuildContext context, String currentTitle) {
@@ -195,9 +192,7 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
 
     return Consumer<ConversationProvider>(
       builder: (context, convoProvider, _) {
-        final currentConvo = convoProvider.conversations
-            .where((c) => c.id == conversationId)
-            .firstOrNull;
+        final currentConvo = convoProvider.findConversation(conversationId);
         final displayTitle = currentConvo?.name?.isNotEmpty == true
             ? currentConvo!.name!
             : chatName;
@@ -272,6 +267,24 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
                                   ),
                                 ),
                                 if (!isGroup &&
+                                    currentConvo != null &&
+                                    (currentConvo.permissions.isOfficial ||
+                                        currentConvo.members.any(
+                                          (m) =>
+                                              m.userId !=
+                                                  (authProvider.currentUserId ??
+                                                          '')
+                                                      .trim() &&
+                                              isOfficialSystemAccount(
+                                                m.username,
+                                                displayName: displayTitle,
+                                                isBot: m.isBot,
+                                              ),
+                                        )))
+                                  const OfficialVerifiedBadge(
+                                    onDarkBackground: true,
+                                  )
+                                else if (!isGroup &&
                                     currentConvo != null &&
                                     currentConvo.members.any((m) => m.isBot))
                                   Container(
@@ -377,13 +390,12 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
   }
 
   void _startCall(BuildContext context, {required bool video}) {
+    if (!_canStartCalls(context)) return;
     final auth = context.read<AuthProvider>();
     final convos = context.read<ConversationProvider>();
     final currentUserId = auth.currentUserId ?? '';
 
-    final conv = convos.conversations
-        .where((c) => c.id == conversationId)
-        .firstOrNull;
+    final conv = convos.findConversation(conversationId);
     if (conv == null) return;
 
     if (isGroup) {

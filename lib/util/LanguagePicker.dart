@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
+import '../provider/AuthProvider.dart';
 import '../provider/LanguageProvider.dart';
 
 Future<void> showLanguagePickerSheet(BuildContext context) async {
@@ -103,7 +106,13 @@ class _LanguagePickerSheetContentState
                           : null,
                       onTap: () async {
                         await langProvider.setLanguage(lang.code);
-                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (ctx.mounted) {
+                          final auth = ctx.read<AuthProvider>();
+                          if (auth.isAuthenticated) {
+                            unawaited(auth.syncPreferredLanguage(lang.code));
+                          }
+                          Navigator.of(ctx).pop();
+                        }
                       },
                     );
                   },

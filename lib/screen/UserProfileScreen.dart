@@ -15,6 +15,7 @@ import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/theme/app_colors.dart';
 import '../util/SaveAccountPromptHelper.dart';
+import '../util/conversation_permission_policy.dart';
 import '../widget/user_qr_sheet.dart';
 import 'ConversationPage.dart';
 import 'setting_util/AccountSwitcherScreen.dart';
@@ -247,6 +248,18 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
       final conversation = await convos.createPrivateConversation(auth, user.id);
       if (conversation == null) {
         _toast('Could not start call. Check connection.', error: true);
+        return;
+      }
+      final perms = ConversationPermissionPolicy.resolve(
+        conversation,
+        currentUserId: auth.currentUserId ?? '',
+      );
+      if (!perms.canStartCalls) {
+        _toast(
+          perms.callBlockedMessage ??
+              'You do not have permission to start a call.',
+          error: true,
+        );
         return;
       }
       if (!mounted) return;
@@ -490,6 +503,11 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                           sending: _sendingMessage,
                           requestSent: _requestSent,
                           isMuted: _isMuted,
+                          canStartCalls: ConversationPermissionPolicy.canCallUser(
+                            context.watch<ConversationProvider>(),
+                            user: user,
+                            currentUserId: auth.currentUserId ?? '',
+                          ),
                           onMessage: () => _sendMessage(user),
                           onVoiceCall: () => _startCall(user, false),
                           onVideoCall: () => _startCall(user, true),
@@ -667,6 +685,7 @@ class _QuickActionRow extends StatelessWidget {
   final bool sending;
   final bool requestSent;
   final bool isMuted;
+  final bool canStartCalls;
   final VoidCallback onMessage;
   final VoidCallback onVoiceCall;
   final VoidCallback onVideoCall;
@@ -676,6 +695,7 @@ class _QuickActionRow extends StatelessWidget {
     required this.sending,
     required this.requestSent,
     required this.isMuted,
+    this.canStartCalls = true,
     required this.onMessage,
     required this.onVoiceCall,
     required this.onVideoCall,
@@ -695,24 +715,26 @@ class _QuickActionRow extends StatelessWidget {
             loading: sending,
           ),
         ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _ActionButton(
-            icon: Icons.call_rounded,
-            label: 'Voice',
-            color: Colors.green,
-            onTap: onVoiceCall,
+        if (canStartCalls) ...[
+          const SizedBox(width: 10),
+          Expanded(
+            child: _ActionButton(
+              icon: Icons.call_rounded,
+              label: 'Voice',
+              color: Colors.green,
+              onTap: onVoiceCall,
+            ),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: _ActionButton(
-            icon: Icons.videocam_rounded,
-            label: 'Video',
-            color: Colors.blueAccent,
-            onTap: onVideoCall,
+          const SizedBox(width: 10),
+          Expanded(
+            child: _ActionButton(
+              icon: Icons.videocam_rounded,
+              label: 'Video',
+              color: Colors.blueAccent,
+              onTap: onVideoCall,
+            ),
           ),
-        ),
+        ],
         const SizedBox(width: 10),
         Expanded(
           child: _ActionButton(

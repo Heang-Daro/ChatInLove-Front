@@ -14,6 +14,7 @@ import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/service/CallRingtoneService.dart';
+import 'package:love_in_chat/service/CallSignalingService.dart';
 import 'package:love_in_chat/service/GroupCallSignalingService.dart';
 import 'package:love_in_chat/service/StompService.dart';
 import 'package:love_in_chat/service/SystemPipService.dart';
@@ -393,9 +394,23 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
         );
     });
 
-    _busySub = _sig.onCallBusy.stream.listen((_) async {
+    _busySub = _sig.onCallBusy.stream.listen((msg) async {
       if (_leaving) return;
       _ringTimer?.cancel();
+      if (msg['type']?.toString().toUpperCase() ==
+          'CALL_REJECTED_PERMISSION') {
+        await CallRingtoneService.stop();
+        if (mounted) {
+          final text = callPermissionRejectionMessage(
+            msg['reason']?.toString(),
+          );
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(text), duration: const Duration(seconds: 4)),
+          );
+        }
+        _leave();
+        return;
+      }
       _busyTonePlayed = true;
       await CallRingtoneService.playBusy();
       if (mounted) {

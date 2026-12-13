@@ -32,11 +32,13 @@ class MessageMetadata {
   final List<List<BotButton>>? buttons;
   final String? callbackData;
   final String? mediaObjectId;
+  final String? excludeDeviceSessionId;
 
   const MessageMetadata({
     this.buttons,
     this.callbackData,
     this.mediaObjectId,
+    this.excludeDeviceSessionId,
   });
 
   factory MessageMetadata.fromJson(Map<String, dynamic> json) {
@@ -63,6 +65,7 @@ class MessageMetadata {
       buttons: parsedButtons,
       callbackData: json['callbackData']?.toString(),
       mediaObjectId: json['mediaObjectId']?.toString(),
+      excludeDeviceSessionId: json['excludeDeviceSessionId']?.toString(),
     );
   }
 
@@ -74,6 +77,9 @@ class MessageMetadata {
         if (callbackData != null) 'callbackData': callbackData,
         if (mediaObjectId != null && mediaObjectId!.isNotEmpty)
           'mediaObjectId': mediaObjectId,
+        if (excludeDeviceSessionId != null &&
+            excludeDeviceSessionId!.isNotEmpty)
+          'excludeDeviceSessionId': excludeDeviceSessionId,
       };
 }
 

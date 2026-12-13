@@ -17,6 +17,7 @@ import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
 import '../../util/ConversationBackgroundTemplates.dart';
+import '../../util/conversation_permission_policy.dart';
 import '../UserProfileScreen.dart';
 import 'BackgroundPickerSheet.dart';
 
@@ -498,6 +499,12 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
     final auth = context.read<AuthProvider>();
     final convos = context.read<ConversationProvider>();
     final currentUserId = auth.currentUserId ?? '';
+    if (!ConversationPermissionPolicy.resolve(
+      conversation,
+      currentUserId: currentUserId,
+    ).canStartCalls) {
+      return;
+    }
     final displayTitle = conversation.name?.isNotEmpty == true ? conversation.name! : widget.chatName;
 
     if (widget.isGroup) {
@@ -687,53 +694,82 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                       child: Column(
                         children: [
                           // ── 2. 4-Button Quick Action Row ──────────────────
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _QuickActionButton(
-                                  icon: Icons.call_rounded,
-                                  label: "Audio",
-                                  color: Colors.green,
-                                  onTap: () => _startCall(context, conversation, video: false),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _QuickActionButton(
-                                  icon: Icons.videocam_rounded,
-                                  label: "Video",
-                                  color: Colors.blueAccent,
-                                  onTap: () => _startCall(context, conversation, video: true),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _QuickActionButton(
-                                  icon: Icons.search_rounded,
-                                  label: "Search",
-                                  color: AppColors.primary,
-                                  onTap: () => Navigator.pop(context),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _QuickActionButton(
-                                  icon: _isMuted ? Icons.notifications_off_rounded : Icons.notifications_active_rounded,
-                                  label: _isMuted ? "Unmute" : "Mute",
-                                  color: Colors.orangeAccent,
-                                  onTap: () {
-                                    setState(() => _isMuted = !_isMuted);
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(_isMuted ? "Notifications muted" : "Notifications unmuted"),
-                                        behavior: SnackBarBehavior.floating,
-                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          Builder(
+                            builder: (context) {
+                              final canStartCalls =
+                                  ConversationPermissionPolicy.resolve(
+                                conversation,
+                                currentUserId: currentUserId,
+                              ).canStartCalls;
+                              return Row(
+                                children: [
+                                  if (canStartCalls) ...[
+                                    Expanded(
+                                      child: _QuickActionButton(
+                                        icon: Icons.call_rounded,
+                                        label: "Audio",
+                                        color: Colors.green,
+                                        onTap: () => _startCall(
+                                          context,
+                                          conversation,
+                                          video: false,
+                                        ),
                                       ),
-                                    );
-                                  },
-                                ),
-                              ),
-                            ],
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: _QuickActionButton(
+                                        icon: Icons.videocam_rounded,
+                                        label: "Video",
+                                        color: Colors.blueAccent,
+                                        onTap: () => _startCall(
+                                          context,
+                                          conversation,
+                                          video: true,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                  ],
+                                  Expanded(
+                                    child: _QuickActionButton(
+                                      icon: Icons.search_rounded,
+                                      label: "Search",
+                                      color: AppColors.primary,
+                                      onTap: () => Navigator.pop(context),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: _QuickActionButton(
+                                      icon: _isMuted
+                                          ? Icons.notifications_off_rounded
+                                          : Icons.notifications_active_rounded,
+                                      label: _isMuted ? "Unmute" : "Mute",
+                                      color: Colors.orangeAccent,
+                                      onTap: () {
+                                        setState(() => _isMuted = !_isMuted);
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              _isMuted
+                                                  ? "Notifications muted"
+                                                  : "Notifications unmuted",
+                                            ),
+                                            behavior: SnackBarBehavior.floating,
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                           const SizedBox(height: 16),
 

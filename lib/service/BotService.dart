@@ -83,6 +83,10 @@ class BotService {
     List<BotCommandItem>? commands,
     List<BotAutoReplyRule>? autoReplyRules,
     bool? isActive,
+    bool? allowCalls,
+    bool? allowVoice,
+    bool? allowFiles,
+    bool? allowGroupInvite,
   }) async {
     final body = <String, dynamic>{
       if (name != null) 'name': name.trim(),
@@ -95,6 +99,10 @@ class BotService {
       if (autoReplyRules != null)
         'autoReplyRules': autoReplyRules.map((r) => r.toJson()).toList(),
       if (isActive != null) 'isActive': isActive,
+      if (allowCalls != null) 'allowCalls': allowCalls,
+      if (allowVoice != null) 'allowVoice': allowVoice,
+      if (allowFiles != null) 'allowFiles': allowFiles,
+      if (allowGroupInvite != null) 'allowGroupInvite': allowGroupInvite,
     };
 
     final res = await auth.authorizedRequest(

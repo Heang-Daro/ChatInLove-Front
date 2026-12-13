@@ -32,9 +32,10 @@ class MessageBubble extends StatelessWidget {
     final url = senderAvatarUrl?.trim();
     final hasUrl = url != null && url.isNotEmpty;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 10),
-      child: Row(
+    return LayoutBuilder(
+      builder: (context, constraints) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 10),
+        child: Row(
         mainAxisAlignment: isMe
             ? MainAxisAlignment.end
             : MainAxisAlignment.start,
@@ -99,7 +100,10 @@ class MessageBubble extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               constraints: BoxConstraints(
-                maxWidth: ResponsiveBreakpoints.getMessageMaxWidth(context),
+                maxWidth: ResponsiveBreakpoints.getMessageMaxWidth(
+                  context,
+                  availableWidth: constraints.maxWidth,
+                ),
               ),
               decoration: BoxDecoration(
                 // Facebook Messenger Gradient for Sent Messages
@@ -161,6 +165,7 @@ class MessageBubble extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }

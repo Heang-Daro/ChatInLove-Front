@@ -25,11 +25,19 @@ import 'privacy_security_screen.dart';
 /// Redesigned Material 3 Settings Screen.
 /// Preserves all LanguageProvider translations, AuthProvider/ConversationProvider bindings, and navigation flows.
 class SettingScreen extends StatelessWidget {
-  const SettingScreen({super.key});
+  final ValueChanged<ThemeMode>? onThemeChanged;
+  final ThemeMode? currentThemeMode;
+
+  const SettingScreen({
+    super.key,
+    this.onThemeChanged,
+    this.currentThemeMode,
+  });
 
   @override
   Widget build(BuildContext context) {
     final lang = context.watch<LanguageProvider>();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Center(
       child: ConstrainedBox(
@@ -50,6 +58,50 @@ class SettingScreen extends StatelessWidget {
               subtitle: '${lang.currentLanguage.flag} ${lang.currentLanguage.nativeName} (${lang.currentLanguage.englishName})',
               onTap: () => showLanguagePickerSheet(context),
             ),
+            if (onThemeChanged != null)
+              SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 2,
+                ),
+                secondary: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    isDark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
+                    color: AppColors.primary,
+                    size: 20,
+                  ),
+                ),
+                title: Text(
+                  isDark ? lang.tr('dark_theme') : lang.tr('light_theme'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14.5,
+                    height: 1.3,
+                  ),
+                ),
+                subtitle: Text(
+                  currentThemeMode == ThemeMode.system
+                      ? lang.tr('system_theme')
+                      : (isDark
+                          ? lang.tr('dark_theme')
+                          : lang.tr('light_theme')),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    height: 1.35,
+                  ),
+                ),
+                value: isDark,
+                activeTrackColor: AppColors.primary,
+                onChanged: (val) =>
+                    onThemeChanged!(val ? ThemeMode.dark : ThemeMode.light),
+              ),
             ValueListenableBuilder<bool>(
               valueListenable: ChatAppearanceService.isWaterDropletEnabled,
               builder: (context, enabled, _) {

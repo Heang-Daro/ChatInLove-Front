@@ -4,6 +4,45 @@ import '../../util/DateTimeHelper.dart';
 import 'ConversationMemberResponse.dart';
 import 'MessageResponse.dart';
 
+class ConversationPermissions {
+  final bool canSendMessages;
+  final bool canSendFiles;
+  final bool canSendVoice;
+  final bool canStartCalls;
+  final bool isBotConversation;
+  final bool isOfficial;
+
+  const ConversationPermissions({
+    this.canSendMessages = true,
+    this.canSendFiles = true,
+    this.canSendVoice = true,
+    this.canStartCalls = true,
+    this.isBotConversation = false,
+    this.isOfficial = false,
+  });
+
+  factory ConversationPermissions.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const ConversationPermissions();
+    return ConversationPermissions(
+      canSendMessages: json['canSendMessages'] != false,
+      canSendFiles: json['canSendFiles'] != false,
+      canSendVoice: json['canSendVoice'] != false,
+      canStartCalls: json['canStartCalls'] != false,
+      isBotConversation: json['isBotConversation'] == true,
+      isOfficial: json['isOfficial'] == true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'canSendMessages': canSendMessages,
+        'canSendFiles': canSendFiles,
+        'canSendVoice': canSendVoice,
+        'canStartCalls': canStartCalls,
+        'isBotConversation': isBotConversation,
+        'isOfficial': isOfficial,
+      };
+}
+
 class ConversationResponse {
   final String id;
   final ConversationType type;
@@ -17,6 +56,7 @@ class ConversationResponse {
   final String? requesterId;
   final String? backgroundTemplate;
   final String? avatarUrl;
+  final ConversationPermissions permissions;
 
   ConversationResponse({
     required this.id,
@@ -31,6 +71,7 @@ class ConversationResponse {
     this.requesterId,
     this.backgroundTemplate,
     this.avatarUrl,
+    this.permissions = const ConversationPermissions(),
   });
 
   ConversationResponse copyWith({
@@ -44,6 +85,7 @@ class ConversationResponse {
     String? backgroundTemplate,
     bool clearBackgroundTemplate = false,
     String? avatarUrl,
+    ConversationPermissions? permissions,
   }) {
     return ConversationResponse(
       id: id,
@@ -60,6 +102,7 @@ class ConversationResponse {
           ? null
           : (backgroundTemplate ?? this.backgroundTemplate),
       avatarUrl: avatarUrl ?? this.avatarUrl,
+      permissions: permissions ?? this.permissions,
     );
   }
 
@@ -94,6 +137,12 @@ class ConversationResponse {
               json['groupImageUrl'] ??
               json['imageUrl'])
           ?.toString(),
+      permissions: json['permissions'] is Map
+          ? ConversationPermissions.fromJson(
+              (json['permissions'] as Map)
+                  .map((k, v) => MapEntry(k.toString(), v)),
+            )
+          : const ConversationPermissions(),
     );
   }
 
@@ -115,6 +164,7 @@ class ConversationResponse {
       'requesterId': requesterId,
       'backgroundTemplate': backgroundTemplate,
       if (avatarUrl != null) 'avatarUrl': avatarUrl,
+      'permissions': permissions.toJson(),
     };
   }
 }

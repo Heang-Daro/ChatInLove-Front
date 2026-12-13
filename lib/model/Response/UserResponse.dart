@@ -8,6 +8,7 @@ class UserResponse {
   final String? shareToken;
   final String? displayName;
   final String? bio;
+  final String? preferredLanguage;
 
   const UserResponse({
     required this.id,
@@ -19,6 +20,7 @@ class UserResponse {
     this.shareToken,
     this.displayName,
     this.bio,
+    this.preferredLanguage,
   });
 
   factory UserResponse.fromJson(Map<String, dynamic> json) {
@@ -32,6 +34,7 @@ class UserResponse {
       shareToken: json['shareToken']?.toString(),
       displayName: json['displayName']?.toString(),
       bio: json['bio']?.toString(),
+      preferredLanguage: json['preferredLanguage']?.toString(),
     );
   }
 
@@ -45,6 +48,7 @@ class UserResponse {
         if (shareToken != null) 'shareToken': shareToken,
         if (displayName != null) 'displayName': displayName,
         if (bio != null) 'bio': bio,
+        if (preferredLanguage != null) 'preferredLanguage': preferredLanguage,
       };
 
   UserResponse copyWith({
@@ -57,6 +61,7 @@ class UserResponse {
     String? shareToken,
     String? displayName,
     String? bio,
+    String? preferredLanguage,
   }) => UserResponse(
         id: id ?? this.id,
         username: username ?? this.username,
@@ -67,5 +72,6 @@ class UserResponse {
         shareToken: shareToken ?? this.shareToken,
         displayName: displayName ?? this.displayName,
         bio: bio ?? this.bio,
+        preferredLanguage: preferredLanguage ?? this.preferredLanguage,
       );
 }

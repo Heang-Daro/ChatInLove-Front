@@ -71,7 +71,7 @@ class _PrivateChatState extends State<PrivateChat>
         key: const PageStorageKey('private_chats_list'),
         physics:
             const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-        padding: const EdgeInsets.fromLTRB(8, 4, 8, 100),
+        padding: const EdgeInsets.fromLTRB(8, 56, 8, 100),
         itemCount: widget.chats.length,
         itemBuilder: (context, index) {
           return ConversationTile(

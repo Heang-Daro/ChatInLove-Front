@@ -330,6 +330,17 @@ class ConversationProvider extends ChangeNotifier {
 
   List<ConversationResponse> get conversations => _conversations;
   List<ConversationResponse> get incomingRequests => _pendingRequests;
+
+  /// Finds a conversation by [id] across active conversations and pending requests.
+  ConversationResponse? findConversation(String id) {
+    for (final c in _conversations) {
+      if (c.id == id) return c;
+    }
+    for (final c in _pendingRequests) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
   List<MessageResponse> get currentMessages => _currentMessages;
   bool get isLoading => _isLoading;
   bool get isLoadingMoreConversations => _isLoadingMoreConversations;
@@ -1448,7 +1459,7 @@ class ConversationProvider extends ChangeNotifier {
     }
   }
 
-  /// Cheap comparison of two conversation lists (ids + last activity).
+  /// Cheap comparison of two conversation lists (ids, last activity, status & permissions).
   bool _sameConversationSnapshot(
     List<ConversationResponse> a,
     List<ConversationResponse> b,
@@ -1457,8 +1468,73 @@ class ConversationProvider extends ChangeNotifier {
     for (var i = 0; i < a.length; i++) {
       if (a[i].id != b[i].id) return false;
       if (a[i].lastMessageAt != b[i].lastMessageAt) return false;
+      if (a[i].status != b[i].status) return false;
+      final pa = a[i].permissions;
+      final pb = b[i].permissions;
+      if (pa.canSendMessages != pb.canSendMessages ||
+          pa.canSendFiles != pb.canSendFiles ||
+          pa.canSendVoice != pb.canSendVoice ||
+          pa.canStartCalls != pb.canStartCalls ||
+          pa.isBotConversation != pb.isBotConversation ||
+          pa.isOfficial != pb.isOfficial) {
+        return false;
+      }
     }
     return true;
+  }
+
+  /// Fetches the latest details (including `permissions`) for a single
+  /// conversation via `GET /api/conversations/{id}` and updates memory/cache.
+  Future<ConversationResponse?> fetchConversationById(
+    AuthProvider authProvider,
+    String conversationId,
+  ) async {
+    final expectedUserId = _validCacheUserId(authProvider);
+    if (expectedUserId == null || conversationId.isEmpty) return null;
+    final epoch = _sessionEpoch;
+
+    try {
+      final response = await authProvider
+          .authorizedRequest((token) async {
+            return await http.get(
+              Uri.parse('$baseUrl/$conversationId'),
+              headers: _headers(token),
+            );
+          })
+          .timeout(_timeout);
+
+      if (epoch != _sessionEpoch ||
+          _validCacheUserId(authProvider) != expectedUserId) {
+        return null;
+      }
+
+      if (response.statusCode == 200) {
+        final raw = json.decode(response.body) as Map<String, dynamic>;
+        final updated = ConversationResponse.fromJson(raw);
+
+        final idx = _conversations.indexWhere((c) => c.id == conversationId);
+        if (idx >= 0) {
+          _conversations = List<ConversationResponse>.from(_conversations)
+            ..[idx] = updated;
+          _scheduleConversationCacheSave(authProvider);
+        } else {
+          final reqIdx =
+              _pendingRequests.indexWhere((c) => c.id == conversationId);
+          if (reqIdx >= 0) {
+            _pendingRequests = List<ConversationResponse>.from(_pendingRequests)
+              ..[reqIdx] = updated;
+          } else {
+            _conversations = _mergeConversations(_conversations, [updated]);
+            _scheduleConversationCacheSave(authProvider);
+          }
+        }
+        notifyListeners();
+        return updated;
+      }
+    } catch (e) {
+      debugPrint('fetchConversationById error: $e');
+    }
+    return null;
   }
 
   void _bindAllConversationTopicSubscriptions(AuthProvider authProvider) {
@@ -3820,6 +3896,17 @@ class ConversationProvider extends ChangeNotifier {
     AuthProvider authProvider,
     MessageResponse message,
   ) {
+    final excludedSid = message.metadata?.excludeDeviceSessionId?.trim();
+    final currentSid = authProvider.currentSessionId?.trim();
+    if (excludedSid != null &&
+        excludedSid.isNotEmpty &&
+        currentSid != null &&
+        excludedSid == currentSid) {
+      // Newly logged-in device: ignore its own login alert completely
+      // (no timeline append, no lastMessage preview, no unread, no notification).
+      return;
+    }
+
     final known = _conversations.any((c) => c.id == message.conversationId);
     if (!known) {
       // Might be a new chat request — refresh both lists.
@@ -3840,12 +3927,18 @@ class ConversationProvider extends ChangeNotifier {
     } else {
       final myId = authProvider.currentUserId?.trim() ?? '';
       final isSelf = myId.isNotEmpty && message.senderId == myId;
+      final excludedSid = message.metadata?.excludeDeviceSessionId?.trim();
+      final currentSid = authProvider.currentSessionId?.trim();
+      final isExcludedDevice = excludedSid != null &&
+          excludedSid.isNotEmpty &&
+          currentSid != null &&
+          excludedSid == currentSid;
       final isFirstNotify =
           message.id.isEmpty || _notifiedMessageIds.add(message.id);
       if (_notifiedMessageIds.length > 200) {
         _notifiedMessageIds.remove(_notifiedMessageIds.first);
       }
-      if (!isSelf && isFirstNotify) {
+      if (!isSelf && !isExcludedDevice && isFirstNotify) {
         onNewMessageNotification?.call(message);
       }
     }

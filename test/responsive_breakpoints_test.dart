@@ -89,13 +89,53 @@ void main() {
       expect(layout, DeviceLayoutType.desktop);
     });
 
-    testWidgets('PC desktop narrow window uses phone layout', (tester) async {
+    testWidgets('PC desktop narrow window (<768) uses phone layout',
+        (tester) async {
       final layout = await pumpAndGetLayout(
         tester,
-        size: const Size(500, 800),
+        size: const Size(700, 800),
         platform: TargetPlatform.windows,
       );
       expect(layout, DeviceLayoutType.phone);
+    });
+
+    testWidgets('isExpandedRail is false at 1024 and true at 1440',
+        (tester) async {
+      late bool expanded1024;
+      late bool expanded1440;
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(size: Size(1024, 768)),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: Builder(
+              builder: (context) {
+                expanded1024 = ResponsiveBreakpoints.isExpandedRail(context);
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(size: Size(1440, 900)),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: Builder(
+              builder: (context) {
+                expanded1440 = ResponsiveBreakpoints.isExpandedRail(context);
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      );
+
+      expect(expanded1024, isFalse);
+      expect(expanded1440, isTrue);
     });
   });
 }

@@ -407,9 +407,15 @@ class _CallScreenState extends State<CallScreen> {
       }
     });
 
-    _busySub = sig.onCallBusy.stream.listen((_) async {
+    _busySub = sig.onCallBusy.stream.listen((msg) async {
       if (_leaving) return;
       _ringTimer?.cancel();
+      if (msg['type']?.toString().toUpperCase() ==
+          'CALL_REJECTED_PERMISSION') {
+        await CallRingtoneService.stop();
+        _leave();
+        return;
+      }
       await CallRingtoneService.playBusy();
       if (mounted) {
         setState(() {

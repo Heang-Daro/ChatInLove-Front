@@ -61,6 +61,10 @@ class _BotFormScreenState extends State<BotFormScreen> {
   final List<_RulePair> _rules = [];
 
   bool _isActive = true;
+  bool _allowCalls = false;
+  bool _allowVoice = false;
+  bool _allowFiles = true;
+  bool _allowGroupInvite = true;
   bool _usernameManuallyEdited = false;
   bool _saving = false;
   bool _showToken = false;
@@ -75,6 +79,10 @@ class _BotFormScreenState extends State<BotFormScreen> {
     _descCtrl = TextEditingController(text: bot?.description ?? '');
     _webhookCtrl = TextEditingController(text: bot?.webhookUrl ?? '');
     _isActive = bot?.isActive ?? true;
+    _allowCalls = bot?.allowCalls ?? false;
+    _allowVoice = bot?.allowVoice ?? false;
+    _allowFiles = bot?.allowFiles ?? true;
+    _allowGroupInvite = bot?.allowGroupInvite ?? true;
 
     if (bot != null) {
       for (final c in bot.commands) {
@@ -197,6 +205,10 @@ class _BotFormScreenState extends State<BotFormScreen> {
           commands: commands,
           autoReplyRules: rules,
           isActive: _isActive,
+          allowCalls: _allowCalls,
+          allowVoice: _allowVoice,
+          allowFiles: _allowFiles,
+          allowGroupInvite: _allowGroupInvite,
         );
       }
 
@@ -396,6 +408,43 @@ class _BotFormScreenState extends State<BotFormScreen> {
                     activeTrackColor: AppColors.primary.withValues(alpha: 0.5),
                     activeThumbColor: AppColors.primary,
                     onChanged: (v) => setState(() => _isActive = v),
+                  ),
+                  const Divider(height: 20),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Allow Files & Media', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
+                    subtitle: const Text('Users can send files, photos, and documents to this bot', style: TextStyle(fontSize: 12)),
+                    value: _allowFiles,
+                    activeTrackColor: AppColors.primary.withValues(alpha: 0.5),
+                    activeThumbColor: AppColors.primary,
+                    onChanged: (v) => setState(() => _allowFiles = v),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Allow Voice Messages', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
+                    subtitle: const Text('Users can send voice recordings to this bot', style: TextStyle(fontSize: 12)),
+                    value: _allowVoice,
+                    activeTrackColor: AppColors.primary.withValues(alpha: 0.5),
+                    activeThumbColor: AppColors.primary,
+                    onChanged: (v) => setState(() => _allowVoice = v),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Allow Voice & Video Calls', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
+                    subtitle: const Text('Users can start audio or video calls with this bot', style: TextStyle(fontSize: 12)),
+                    value: _allowCalls,
+                    activeTrackColor: AppColors.primary.withValues(alpha: 0.5),
+                    activeThumbColor: AppColors.primary,
+                    onChanged: (v) => setState(() => _allowCalls = v),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Allow Group Invites', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5)),
+                    subtitle: const Text('Users can invite this bot into group chats', style: TextStyle(fontSize: 12)),
+                    value: _allowGroupInvite,
+                    activeTrackColor: AppColors.primary.withValues(alpha: 0.5),
+                    activeThumbColor: AppColors.primary,
+                    onChanged: (v) => setState(() => _allowGroupInvite = v),
                   ),
                   const Divider(height: 20),
                   TextFormField(

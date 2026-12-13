@@ -752,11 +752,15 @@ class AuthProvider extends ChangeNotifier {
         deviceName: profile.deviceName,
         deviceType: profile.deviceType,
       );
+      final langCode = await _activeAppLanguageCode();
       debugPrint('[GoogleSignIn] POST $baseUrl/login (GOOGLE)');
       final response = await http
           .post(
             Uri.parse('$baseUrl/login'),
-            headers: {'Content-Type': 'application/json'},
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept-Language': langCode,
+            },
             body: json.encode(request.toJson()),
           )
           .timeout(_timeout);
@@ -847,6 +851,11 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
     try {
       await ensureGoogleSignInInitialized();
+      if (!kIsWeb) {
+        try {
+          await GoogleSignIn.instance.signOut();
+        } catch (_) {}
+      }
       GoogleSignInAccount? account;
       if (GoogleSignIn.instance.supportsAuthenticate()) {
         account = await GoogleSignIn.instance.authenticate();
@@ -887,13 +896,59 @@ class AuthProvider extends ChangeNotifier {
     return false;
   }
 
+  Future<String> _activeAppLanguageCode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString('app_language_code')?.trim();
+      if (saved != null && saved.isNotEmpty) return saved;
+    } catch (_) {}
+    return 'en';
+  }
+
+  Future<bool> syncPreferredLanguage(String languageCode) async {
+    final code = languageCode.trim();
+    if (code.isEmpty || !isAuthenticated) return false;
+    try {
+      final response = await authorizedRequest(
+        (token) => http.put(
+          Uri.parse('$baseUrl/language'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: json.encode({'language': code}),
+        ),
+      ).timeout(_timeout);
+      if (response.statusCode == 200) {
+        final decoded = json.decode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          _currentUser = UserResponse.fromJson(decoded);
+        } else if (_currentUser != null) {
+          _currentUser = _currentUser!.copyWith(preferredLanguage: code);
+        }
+        notifyListeners();
+        return true;
+      }
+    } catch (e) {
+      debugPrint('syncPreferredLanguage error: $e');
+    }
+    return false;
+  }
+
   Future<bool> register(String email, String username, String password) async {
     if (_isLoading || isInAuthCooldown) return false;
     _isLoading = true; _errorMessage = null; notifyListeners();
     try {
+      final langCode = await _activeAppLanguageCode();
       final request = RegisterRequest(email: email, username: username, password: password);
-      final response = await http.post(Uri.parse('$baseUrl/register'), headers: {'Content-Type': 'application/json'},
-          body: json.encode(request.toJson())).timeout(_timeout);
+      final response = await http.post(
+        Uri.parse('$baseUrl/register'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept-Language': langCode,
+        },
+        body: json.encode(request.toJson()),
+      ).timeout(_timeout);
       if (response.statusCode == 201 || response.statusCode == 200) {
         final auth = AuthResponse.fromJson(json.decode(response.body));
         await _completeAuthSession(auth);
@@ -903,6 +958,40 @@ class AuthProvider extends ChangeNotifier {
     } on TimeoutException { _errorMessage = 'Connection timed out. Please try again.'; }
     catch (e) { _errorMessage = 'Network error: $e'; }
     _isLoading = false; notifyListeners(); return false;
+  }
+
+  Future<({bool ok, String? error})> revokeDeviceSession(
+    String sessionId,
+  ) async {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return (ok: false, error: 'Invalid session ID.');
+    try {
+      final response = await authorizedRequest(
+        (token) => http.delete(
+          Uri.parse('$baseUrl/devices/$trimmed'),
+          headers: {'Authorization': 'Bearer $token'},
+        ),
+      ).timeout(_timeout);
+      if (response.statusCode == 200 || response.statusCode == 204) {
+        return (ok: true, error: null);
+      }
+      String? msg;
+      try {
+        final decoded = json.decode(response.body);
+        if (decoded is Map) {
+          msg = (decoded['message'] ?? decoded['error'])?.toString();
+        }
+      } catch (_) {}
+      return (
+        ok: false,
+        error: (msg != null && msg.isNotEmpty)
+            ? msg
+            : 'Could not revoke session (${response.statusCode}).',
+      );
+    } catch (e) {
+      debugPrint('revokeDeviceSession error: $e');
+      return (ok: false, error: 'Network error while revoking session.');
+    }
   }
 
   Future<bool> syncCurrentDevice({bool askPermission = true}) async {

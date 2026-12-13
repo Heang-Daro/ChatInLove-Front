@@ -55,6 +55,10 @@ class BotResponse {
   final List<BotCommandItem> commands;
   final List<BotAutoReplyRule> autoReplyRules;
   final bool isActive;
+  final bool allowCalls;
+  final bool allowVoice;
+  final bool allowFiles;
+  final bool allowGroupInvite;
   final String? createdAt;
   final String? updatedAt;
 
@@ -71,6 +75,10 @@ class BotResponse {
     this.commands = const [],
     this.autoReplyRules = const [],
     this.isActive = true,
+    this.allowCalls = false,
+    this.allowVoice = false,
+    this.allowFiles = true,
+    this.allowGroupInvite = true,
     this.createdAt,
     this.updatedAt,
   });
@@ -109,6 +117,10 @@ class BotResponse {
               .toList()
           : const [],
       isActive: json['isActive'] != false,
+      allowCalls: json['allowCalls'] == true,
+      allowVoice: json['allowVoice'] == true,
+      allowFiles: json['allowFiles'] != false,
+      allowGroupInvite: json['allowGroupInvite'] != false,
       createdAt: json['createdAt']?.toString(),
       updatedAt: json['updatedAt']?.toString(),
     );

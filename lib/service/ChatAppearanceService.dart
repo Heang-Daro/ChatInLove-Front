@@ -149,6 +149,14 @@ class ChatAppearanceService {
     }
   }
 
+  static Future<void> setChromeColor(Color color) async {
+    await Future.wait([
+      setAppBarColor(color),
+      setBottomBarColor(color),
+      setIconColor(color),
+    ]);
+  }
+
   static Future<void> resetChromeColorsToDefault() async {
     appBarColor.value = defaultPink;
     bottomBarColor.value = defaultPink;

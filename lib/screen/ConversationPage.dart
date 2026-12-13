@@ -18,6 +18,7 @@ import '../service/ChatAppearanceService.dart';
 import '../service/DeviceLocationService.dart';
 import '../service/web_file_picker.dart';
 import '../util/ConversationBackgroundTemplates.dart';
+import '../util/conversation_permission_policy.dart';
 import 'message/ConversationBody.dart';
 import 'message/ConversationHeader.dart';
 import 'message/ConversationInput.dart';
@@ -80,6 +81,7 @@ class _ConversationPageState extends State<ConversationPage>
       final convos = context.read<ConversationProvider>();
       _authProvider = auth;
       _convoProvider = convos;
+      convos.fetchConversationById(auth, widget.conversationId);
       convos.fetchMessages(auth, widget.conversationId);
       convos.fetchActiveLiveLocations(auth, widget.conversationId);
     });
@@ -671,18 +673,11 @@ class _ConversationPageState extends State<ConversationPage>
     final convoProvider = context.watch<ConversationProvider>();
     final currentUserId =
         context.read<AuthProvider>().currentUserId?.trim() ?? '';
-    final conversation = convoProvider.conversations
-        .where((c) => c.id == widget.conversationId)
-        .firstOrNull;
-    final me = widget.isGroup
-        ? conversation?.members
-              .where((m) => m.userId == currentUserId && m.leftAt == null)
-              .firstOrNull
-        : null;
-    final canSendMessages =
-        !widget.isGroup || (me?.permissions.canSendMessages ?? true);
-    final canSendMedia =
-        !widget.isGroup || (me?.permissions.canSendMedia ?? true);
+    final conversation = convoProvider.findConversation(widget.conversationId);
+    final effectivePerms = ConversationPermissionPolicy.resolve(
+      conversation,
+      currentUserId: currentUserId,
+    );
 
     return ValueListenableBuilder<Color>(
       valueListenable: ChatAppearanceService.backgroundColor,
@@ -724,8 +719,10 @@ class _ConversationPageState extends State<ConversationPage>
                   onSendLocation: _sendCurrentLocation,
                   onSendLiveLocation: _startLiveLocation,
                   onPickLocationOnMap: _pickLocationOnMap,
-                  canSendMessages: canSendMessages,
-                  canSendMedia: canSendMedia,
+                  canSendMessages: effectivePerms.canSendMessages,
+                  canSendMedia: effectivePerms.canSendFiles,
+                  canSendVoice: effectivePerms.canSendVoice,
+                  disabledMessage: effectivePerms.disabledMessage,
                 ),
               ],
             ),

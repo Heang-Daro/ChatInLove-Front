@@ -18,6 +18,7 @@ import '../provider/ConversationProvider.dart';
 import '../service/CallKitService.dart';
 import '../service/CallOverlayController.dart';
 import '../service/CallRingtoneService.dart';
+import '../service/CallSignalingService.dart';
 import '../provider/LanguageProvider.dart';
 import '../service/CallRegistry.dart';
 import '../service/ChatAppearanceService.dart';
@@ -167,7 +168,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     AllChat(onSelectDesktopChat: _onSelectDesktopChat),
     const ChatRequestScreen(),
     const ProfileScreen(),
-    const SettingScreen(),
+    SettingScreen(
+      onThemeChanged: widget.onThemeChanged,
+      currentThemeMode: widget.currentThemeMode,
+    ),
   ];
 
   Map<String, dynamic> _deepNormalizeMap(dynamic raw) {
@@ -209,6 +213,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       conversationProvider.onNewMessageNotification = (message) async {
         if (!_notificationsEnabled) return;
+        final excludedSid = message.metadata?.excludeDeviceSessionId?.trim();
+        final currentSid = authProvider.currentSessionId?.trim();
+        if (excludedSid != null &&
+            excludedSid.isNotEmpty &&
+            currentSid != null &&
+            excludedSid == currentSid) {
+          return;
+        }
         final chat = conversationProvider.conversations.firstWhere(
           (c) => c.id == message.conversationId,
           orElse: () => ConversationResponse(
@@ -265,6 +277,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       };
 
       conversationProvider.initSocket(authProvider);
+      if (authProvider.isAuthenticated) {
+        final localLang = context.read<LanguageProvider>().languageCode;
+        if (authProvider.currentUser?.preferredLanguage != localLang) {
+          unawaited(authProvider.syncPreferredLanguage(localLang));
+        }
+      }
       if (authProvider.accessToken != null) {
         PresenceService().fetchOnlineUsers(authProvider.accessToken!);
       }
@@ -354,9 +372,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       conversationProvider.onCallBusy = (data) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('You have an active call or your account is busy on another device.'),
-          duration: Duration(seconds: 3),
+        final isPermission = data['type']?.toString().toUpperCase() ==
+            'CALL_REJECTED_PERMISSION';
+        final message = isPermission
+            ? callPermissionRejectionMessage(data['reason']?.toString())
+            : 'You have an active call or your account is busy on another device.';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(message),
+          duration: Duration(seconds: isPermission ? 4 : 3),
         ));
       };
       conversationProvider.onActiveCallOnAnotherDevice = () {
@@ -1199,78 +1222,217 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ? Colors.transparent
                     : Theme.of(context).scaffoldBackgroundColor;
 
-                if (isDesktop) {
-                  return Scaffold(
-                    extendBody: true,
-                    backgroundColor: scaffoldBg,
-                    appBar: mainAppBar,
-                    body: Row(
-                      children: [
-                        GlassmorphicNavigationRail(
-                          selectedIndex: _selectedIndex,
-                          onDestinationSelected: (index) {
-                            setState(() => _selectedIndex = index);
-                          },
-                        ),
-                        if (_selectedIndex == 0) ...[
-                          SizedBox(
-                            width: ResponsiveBreakpoints.sidebarWidth,
-                            child: AllChat(
-                              onSelectDesktopChat: _onSelectDesktopChat,
-                            ),
-                          ),
-                          const VerticalDivider(
-                            width: 1,
-                            thickness: 1,
-                            color: Colors.white24,
-                          ),
-                          Expanded(
-                            child: _selectedDesktopConversationId != null
-                                ? ConversationPage(
-                                    key: ValueKey(_selectedDesktopConversationId),
-                                    conversationId: _selectedDesktopConversationId!,
-                                    chatName: _selectedDesktopChatName ?? '',
-                                    avatar: _selectedDesktopAvatar ?? Icons.person,
-                                    isGroup: _selectedDesktopIsGroup,
-                                  )
-                                : _buildDesktopEmptyChatPlaceholder(context),
-                          ),
-                        ] else ...[
-                          Expanded(
-                            child: Center(
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: ResponsiveBreakpoints.maxPaddedContentWidth,
-                                ),
-                                child: _screens[_selectedIndex],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+                if (isDesktop || isTablet) {
+                  final wideChromeColor = activeAppBarColor.withValues(
+                    alpha: isDarkAppBar ? 0.88 : 0.92,
                   );
-                } else if (isTablet) {
+
+                  Widget buildWideHeader({required String title}) {
+                    return ClipRect(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: wideChromeColor,
+                            border: Border(
+                              bottom: BorderSide(
+                                width: 1.0,
+                                color: Colors.white.withValues(
+                                  alpha: isDarkAppBar ? 0.16 : 0.45,
+                                ),
+                              ),
+                            ),
+                          ),
+                          child: SafeArea(
+                            bottom: false,
+                            child: SizedBox(
+                              height: kToolbarHeight,
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 16),
+                                child: Row(
+                                  children: [
+                                    _buildAppBarIcon(context),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: appBarFg,
+                                          fontFamily: 'Montserrat',
+                                          fontSize: 22,
+                                          fontWeight: FontWeight.bold,
+                                          shadows: isDarkAppBar
+                                              ? const [
+                                                  Shadow(
+                                                    offset: Offset(1.5, 1.5),
+                                                    blurRadius: 3.0,
+                                                    color: Color(0x4D000000),
+                                                  ),
+                                                ]
+                                              : null,
+                                        ),
+                                      ),
+                                    ),
+                                    ValueListenableBuilder<bool>(
+                                      valueListenable: CallOverlayController
+                                          .minimizedNotifier,
+                                      builder: (_, minimized, __) {
+                                        if (!minimized ||
+                                            !CallOverlayController.isShowing) {
+                                          return const SizedBox.shrink();
+                                        }
+                                        return IconButton(
+                                          tooltip: 'Back to call',
+                                          onPressed:
+                                              CallOverlayController.expandCall,
+                                          icon: Icon(
+                                            Icons.phone_in_talk_rounded,
+                                            color: appBarFg,
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+
+                  final wideTitle = _selectedIndex == 2
+                      ? context.watch<LanguageProvider>().tr('my_profile')
+                      : _selectedIndex == 3
+                          ? context
+                              .watch<LanguageProvider>()
+                              .tr('nav_settings')
+                          : 'In Love';
+
+                  if (isDesktop) {
+                    final railWidth =
+                        ResponsiveBreakpoints.isExpandedRail(context)
+                            ? ResponsiveBreakpoints.expandedNavRailWidth
+                            : ResponsiveBreakpoints.navRailWidth;
+
+                    return Scaffold(
+                      extendBody: true,
+                      backgroundColor: scaffoldBg,
+                      body: _selectedIndex == 0
+                          ? Row(
+                              children: [
+                                SizedBox(
+                                  width: railWidth +
+                                      ResponsiveBreakpoints.sidebarWidth,
+                                  child: Column(
+                                    children: [
+                                      buildWideHeader(title: wideTitle),
+                                      Expanded(
+                                        child: Row(
+                                          children: [
+                                            GlassmorphicNavigationRail(
+                                              selectedIndex: _selectedIndex,
+                                              activeBottomBarColor:
+                                                  activeBottomBarColor,
+                                              onDestinationSelected: (index) {
+                                                setState(
+                                                  () => _selectedIndex = index,
+                                                );
+                                              },
+                                            ),
+                                            Expanded(
+                                              child: AllChat(
+                                                onSelectDesktopChat:
+                                                    _onSelectDesktopChat,
+                                                selectedConversationId:
+                                                    _selectedDesktopConversationId,
+                                                isWideLayout: true,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const VerticalDivider(
+                                  width: 1,
+                                  thickness: 1,
+                                  color: Colors.white24,
+                                ),
+                                Expanded(
+                                  child: _selectedDesktopConversationId != null
+                                      ? ConversationPage(
+                                          key: ValueKey(
+                                            _selectedDesktopConversationId,
+                                          ),
+                                          conversationId:
+                                              _selectedDesktopConversationId!,
+                                          chatName:
+                                              _selectedDesktopChatName ?? '',
+                                          avatar: _selectedDesktopAvatar ??
+                                              Icons.person,
+                                          isGroup: _selectedDesktopIsGroup,
+                                        )
+                                      : _buildDesktopEmptyChatPlaceholder(
+                                          context,
+                                        ),
+                                ),
+                              ],
+                            )
+                          : Column(
+                              children: [
+                                buildWideHeader(title: wideTitle),
+                                Expanded(
+                                  child: Row(
+                                    children: [
+                                      GlassmorphicNavigationRail(
+                                        selectedIndex: _selectedIndex,
+                                        activeBottomBarColor:
+                                            activeBottomBarColor,
+                                        onDestinationSelected: (index) {
+                                          setState(
+                                            () => _selectedIndex = index,
+                                          );
+                                        },
+                                      ),
+                                      Expanded(
+                                        child: _screens[_selectedIndex],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                    );
+                  }
+
                   return Scaffold(
                     extendBody: true,
                     backgroundColor: scaffoldBg,
-                    appBar: mainAppBar,
-                    body: Row(
+                    body: Column(
                       children: [
-                        GlassmorphicNavigationRail(
-                          selectedIndex: _selectedIndex,
-                          onDestinationSelected: (index) {
-                            setState(() => _selectedIndex = index);
-                          },
-                        ),
+                        buildWideHeader(title: wideTitle),
                         Expanded(
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                maxWidth: ResponsiveBreakpoints.maxPaddedContentWidth,
+                          child: Row(
+                            children: [
+                              GlassmorphicNavigationRail(
+                                selectedIndex: _selectedIndex,
+                                activeBottomBarColor: activeBottomBarColor,
+                                onDestinationSelected: (index) {
+                                  setState(() => _selectedIndex = index);
+                                },
                               ),
-                              child: _screens[_selectedIndex],
-                            ),
+                              Expanded(
+                                child: _selectedIndex == 0
+                                    ? const AllChat(isWideLayout: true)
+                                    : _screens[_selectedIndex],
+                              ),
+                            ],
                           ),
                         ),
                       ],
@@ -1305,13 +1467,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   floatingActionButtonLocation:
                       FloatingActionButtonLocation.endFloat,
-                  floatingActionButton: AnimatedScale(
-                    scale: _selectedIndex == 0 ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 260),
-                    curve: Curves.easeOutBack,
-                    child: AnimatedOpacity(
-                      opacity: _selectedIndex == 0 ? 1.0 : 0.0,
-                      duration: const Duration(milliseconds: 200),
+                  floatingActionButton: Offstage(
+                    offstage: _pageOffset >= 1.0,
+                    child: Transform.translate(
+                      offset: Offset(
+                        -_pageOffset * MediaQuery.sizeOf(context).width,
+                        0,
+                      ),
                       child: IgnorePointer(
                         ignoring: _selectedIndex != 0,
                         child: Padding(

@@ -24,12 +24,16 @@ class ConversationTile extends StatelessWidget {
   final String currentUserId;
   final void Function(String id, String name, IconData avatar, bool isGroup)?
       onSelectChat;
+  final bool selected;
+  final ValueChanged<bool>? onHover;
 
   const ConversationTile({
     super.key,
     required this.chat,
     required this.currentUserId,
     this.onSelectChat,
+    this.selected = false,
+    this.onHover,
   });
 
   String _callLabel(BuildContext context, String content) {
@@ -192,6 +196,45 @@ class ConversationTile extends StatelessWidget {
               ),
             ),
     );
+
+    final isInLoveOfficial = chat.permissions.isOfficial ||
+        (other != null &&
+            (other.username.trim().toLowerCase() == 'in_love' ||
+                other.username.trim().toLowerCase() == 'in love'));
+
+    if (isInLoveOfficial) {
+      return Stack(
+        clipBehavior: Clip.none,
+        children: [
+          avatarWidget,
+          Positioned(
+            right: -1,
+            bottom: -1,
+            child: Container(
+              width: 18,
+              height: 18,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF00B87C), Color(0xFF1D6FE8)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Theme.of(context).cardColor,
+                  width: 2,
+                ),
+              ),
+              child: const Icon(
+                Icons.verified_user_outlined,
+                size: 11,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
 
     final isOnline =
         other != null ? PresenceService().isOnline(other.userId) : false;
@@ -395,10 +438,13 @@ class ConversationTile extends StatelessWidget {
     return ListenableBuilder(
       listenable: PresenceService(),
       builder: (context, child) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
           decoration: BoxDecoration(
-            color: Colors.transparent,
+            color: selected
+                ? Colors.white.withValues(alpha: isDark ? 0.10 : 0.45)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(20),
           ),
           child: Material(
@@ -406,6 +452,8 @@ class ConversationTile extends StatelessWidget {
             borderRadius: BorderRadius.circular(20),
             child: InkWell(
               borderRadius: BorderRadius.circular(20),
+              hoverColor: Colors.white.withValues(alpha: isDark ? 0.05 : 0.22),
+              onHover: onHover,
               onTap: () {
                 if (ResponsiveBreakpoints.isDesktop(context) &&
                     onSelectChat != null) {
@@ -462,6 +510,18 @@ class ConversationTile extends StatelessWidget {
                                       ),
                                     ),
                                     if (!isGroup &&
+                                        (chat.permissions.isOfficial ||
+                                            chat.members.any(
+                                              (m) =>
+                                                  m.userId != currentUserId &&
+                                                  isOfficialSystemAccount(
+                                                    m.username,
+                                                    displayName: chatName,
+                                                    isBot: m.isBot,
+                                                  ),
+                                            )))
+                                      const OfficialVerifiedBadge()
+                                    else if (!isGroup &&
                                         chat.members.any((m) => m.isBot))
                                       const BotBadge(),
                                   ],

@@ -17,11 +17,15 @@ class QrScannerPage extends StatefulWidget {
   State<QrScannerPage> createState() => _QrScannerPageState();
 }
 
-class _QrScannerPageState extends State<QrScannerPage> {
+class _QrScannerPageState extends State<QrScannerPage>
+    with SingleTickerProviderStateMixin {
   final MobileScannerController _scannerController = MobileScannerController(
     detectionSpeed: DetectionSpeed.noDuplicates,
     torchEnabled: false,
   );
+
+  late final AnimationController _scanAnimController;
+  late final Animation<double> _scanLineAnim;
 
   bool _isTorchOn = false;
   bool _isScreenFlashOn = false;
@@ -30,7 +34,21 @@ class _QrScannerPageState extends State<QrScannerPage> {
   bool _analyzingImage = false;
 
   @override
+  void initState() {
+    super.initState();
+    _scanAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat(reverse: true);
+    _scanLineAnim = CurvedAnimation(
+      parent: _scanAnimController,
+      curve: Curves.easeInOut,
+    );
+  }
+
+  @override
   void dispose() {
+    _scanAnimController.dispose();
     _scannerController.dispose();
     super.dispose();
   }
@@ -111,11 +129,13 @@ class _QrScannerPageState extends State<QrScannerPage> {
         }
       }
 
+      if (!mounted) return;
+      final lang = context.read<LanguageProvider>();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text(
-            'No valid profile QR code found in the selected image.',
-            style: TextStyle(fontWeight: FontWeight.w500, height: 1.35),
+          content: Text(
+            lang.tr('qr_not_found'),
+            style: const TextStyle(fontWeight: FontWeight.w500, height: 1.35),
           ),
           backgroundColor: Colors.redAccent,
           behavior: SnackBarBehavior.floating,
@@ -157,10 +177,10 @@ class _QrScannerPageState extends State<QrScannerPage> {
                         color: Colors.white54,
                       ),
                       const SizedBox(height: 14),
-                      const Text(
-                        'Camera permission or initialization failed.',
+                      Text(
+                        lang.tr('qr_camera_error'),
                         textAlign: TextAlign.center,
-                        style: TextStyle(
+                        style: const TextStyle(
                           color: Colors.white,
                           fontSize: 15,
                           height: 1.35,
@@ -169,7 +189,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
                       const SizedBox(height: 16),
                       FilledButton.tonal(
                         onPressed: () => _scannerController.start(),
-                        child: const Text('Try Again'),
+                        child: Text(lang.tr('try_again')),
                       ),
                     ],
                   ),
@@ -186,26 +206,67 @@ class _QrScannerPageState extends State<QrScannerPage> {
               ),
             ),
 
-          // ── 3. Scanner Frame & Vignette Overlay ──────────────────────────
+          // ── 3. Animated Scanner Frame & Laser Line ───────────────────────
           Center(
-            child: Container(
-              width: 260,
-              height: 260,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(28),
-                border: Border.all(
-                  color: _isScreenFlashOn ? Colors.pinkAccent : colors.primary,
-                  width: 3.0,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: (_isScreenFlashOn ? Colors.pinkAccent : colors.primary)
-                        .withValues(alpha: 0.35),
-                    blurRadius: 20,
-                    spreadRadius: 2,
+            child: AnimatedBuilder(
+              animation: _scanLineAnim,
+              builder: (context, _) {
+                final accentColor =
+                    _isScreenFlashOn ? Colors.pinkAccent : colors.primary;
+                final pulseAlpha = 0.25 + (_scanLineAnim.value * 0.25);
+                return Container(
+                  width: 260,
+                  height: 260,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(28),
+                    border: Border.all(
+                      color: accentColor,
+                      width: 3.0,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: accentColor.withValues(alpha: pulseAlpha),
+                        blurRadius: 20,
+                        spreadRadius: 2,
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(25),
+                    child: Stack(
+                      children: [
+                        Positioned(
+                          left: 14,
+                          right: 14,
+                          top: 16 + (_scanLineAnim.value * (260 - 38)),
+                          child: Container(
+                            height: 3.5,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(99),
+                              gradient: LinearGradient(
+                                colors: [
+                                  accentColor.withValues(alpha: 0.0),
+                                  accentColor,
+                                  Colors.white,
+                                  accentColor,
+                                  accentColor.withValues(alpha: 0.0),
+                                ],
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: accentColor.withValues(alpha: 0.85),
+                                  blurRadius: 12,
+                                  spreadRadius: 2,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ),
 
@@ -214,7 +275,6 @@ class _QrScannerPageState extends State<QrScannerPage> {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   // Back Button
                   ClipRRect(
@@ -234,27 +294,34 @@ class _QrScannerPageState extends State<QrScannerPage> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 10),
 
-                  // Title
-                  Text(
-                    lang.tr('scan_qr_code'),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      height: 1.35,
-                      shadows: [
-                        Shadow(
-                          offset: Offset(0, 1),
-                          blurRadius: 4,
-                          color: Colors.black54,
-                        ),
-                      ],
+                  // AppBar Title
+                  Expanded(
+                    child: Text(
+                      lang.tr('scan_qr_code'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        height: 1.35,
+                        shadows: [
+                          Shadow(
+                            offset: Offset(0, 1),
+                            blurRadius: 4,
+                            color: Colors.black54,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 8),
 
                   // Right Action Controls: Switch Camera + Gallery Upload + Flash Toggle
                   Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       // Switch Camera (Front / Back)
                       ClipRRect(
@@ -264,7 +331,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
                           child: Container(
                             color: Colors.black.withValues(alpha: 0.4),
                             child: IconButton(
-                              tooltip: 'Switch Camera',
+                              tooltip: lang.tr('qr_switch_camera'),
                               icon: Icon(
                                 Icons.cameraswitch_rounded,
                                 color: _isFrontCamera
@@ -287,7 +354,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
                           child: Container(
                             color: Colors.black.withValues(alpha: 0.4),
                             child: IconButton(
-                              tooltip: 'Upload QR Image',
+                              tooltip: lang.tr('qr_upload_image'),
                               icon: _analyzingImage
                                   ? const SizedBox(
                                       width: 18,
@@ -318,8 +385,8 @@ class _QrScannerPageState extends State<QrScannerPage> {
                             color: Colors.black.withValues(alpha: 0.4),
                             child: IconButton(
                               tooltip: _isFrontCamera
-                                  ? 'Screen Flash Light'
-                                  : 'Camera Flash',
+                                  ? lang.tr('qr_screen_flash')
+                                  : lang.tr('qr_camera_flash'),
                               icon: Icon(
                                 (_isTorchOn || _isScreenFlashOn)
                                     ? Icons.flash_on_rounded
@@ -371,8 +438,8 @@ class _QrScannerPageState extends State<QrScannerPage> {
                       Expanded(
                         child: Text(
                           _isFrontCamera
-                              ? 'Point front camera at QR code.'
-                              : 'Point camera at QR code or upload from gallery.',
+                              ? lang.tr('qr_hint_front')
+                              : lang.tr('qr_hint_back'),
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 12.5,
@@ -396,18 +463,18 @@ class _QrScannerPageState extends State<QrScannerPage> {
                             color: colors.primary,
                             borderRadius: BorderRadius.circular(14),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.photo_library_rounded,
                                 color: Colors.white,
                                 size: 15,
                               ),
-                              SizedBox(width: 5),
+                              const SizedBox(width: 5),
                               Text(
-                                'Gallery',
-                                style: TextStyle(
+                                lang.tr('qr_gallery'),
+                                style: const TextStyle(
                                   color: Colors.white,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12,

@@ -401,7 +401,8 @@ class GroupCallSignalingService {
     }
 
     if (type == 'CALL_REJECTED_BUSY' ||
-        type == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE') {
+        type == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE' ||
+        type == 'CALL_REJECTED_PERMISSION') {
       if (conv.isNotEmpty && conv != conversationId) return;
       _isBusyOrCalling = false;
       if (!onCallBusy.isClosed) onCallBusy.add(msg);

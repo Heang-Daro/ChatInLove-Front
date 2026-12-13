@@ -22,6 +22,7 @@ import 'package:love_in_chat/util/DateTimeHelper.dart';
 import 'package:love_in_chat/screen/message/message_shortcuts.dart';
 import 'package:love_in_chat/widget/message_link_preview_card.dart';
 import '../../util/AnimatedComponents.dart';
+import '../../util/responsive_breakpoints.dart';
 
 class ConversationBody extends StatefulWidget {
   final ScrollController? scrollController;
@@ -670,12 +671,18 @@ class _ConversationBodyState extends State<ConversationBody> {
               (typingUser != null ? 1 : 0) +
               (convoProvider.isLoadingMoreMessages ? 1 : 0);
 
-          final listView = ListView.builder(
-            controller: widget.scrollController,
-            reverse: true,
-            padding: const EdgeInsets.all(12),
-            itemCount: totalItemCount,
-            itemBuilder: (context, index) {
+          final listView = LayoutBuilder(
+            builder: (context, constraints) {
+              final bubbleMaxWidth = ResponsiveBreakpoints.getMessageMaxWidth(
+                context,
+                availableWidth: constraints.maxWidth,
+              );
+              return ListView.builder(
+                controller: widget.scrollController,
+                reverse: true,
+                padding: const EdgeInsets.all(12),
+                itemCount: totalItemCount,
+                itemBuilder: (context, index) {
               if (convoProvider.isLoadingMoreMessages &&
                   index == totalItemCount - 1) {
                 return const Center(
@@ -796,8 +803,7 @@ class _ConversationBodyState extends State<ConversationBody> {
                                     vertical: 10,
                                   ),
                             constraints: BoxConstraints(
-                              maxWidth:
-                                  MediaQuery.of(context).size.width * 0.78,
+                              maxWidth: bubbleMaxWidth,
                             ),
                             decoration: BoxDecoration(
                               gradient: isMe && !isMedia
@@ -934,7 +940,7 @@ class _ConversationBodyState extends State<ConversationBody> {
                         message.metadata!.buttons!.isNotEmpty)
                       ConstrainedBox(
                         constraints: BoxConstraints(
-                          maxWidth: MediaQuery.of(context).size.width * 0.78,
+                          maxWidth: bubbleMaxWidth,
                         ),
                         child: Padding(
                           padding: const EdgeInsets.only(top: 6),
@@ -966,8 +972,83 @@ class _ConversationBodyState extends State<ConversationBody> {
                                                     BorderRadius.circular(12),
                                               ),
                                             ),
-                                            onPressed: () {
+                                            onPressed: () async {
                                               final btn = row[i];
+                                              final cb =
+                                                  btn.callbackData.trim();
+                                              if (cb.startsWith(
+                                                'revoke_session:',
+                                              )) {
+                                                final sid = cb
+                                                    .substring(
+                                                      'revoke_session:'.length,
+                                                    )
+                                                    .trim();
+                                                if (sid.isEmpty) return;
+                                                final confirmed =
+                                                    await showDialog<bool>(
+                                                  context: context,
+                                                  builder: (ctx) => AlertDialog(
+                                                    title: const Text(
+                                                      'Terminate this session?',
+                                                    ),
+                                                    content: const Text(
+                                                      'This device will be signed out of your account immediately.',
+                                                    ),
+                                                    actions: [
+                                                      TextButton(
+                                                        onPressed: () =>
+                                                            Navigator.pop(
+                                                          ctx,
+                                                          false,
+                                                        ),
+                                                        child: const Text(
+                                                          'Cancel',
+                                                        ),
+                                                      ),
+                                                      FilledButton(
+                                                        style: FilledButton
+                                                            .styleFrom(
+                                                          backgroundColor:
+                                                              Colors.redAccent,
+                                                        ),
+                                                        onPressed: () =>
+                                                            Navigator.pop(
+                                                          ctx,
+                                                          true,
+                                                        ),
+                                                        child: const Text(
+                                                          'Revoke Session',
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                );
+                                                if (confirmed != true ||
+                                                    !context.mounted) {
+                                                  return;
+                                                }
+                                                final res = await authProvider
+                                                    .revokeDeviceSession(sid);
+                                                if (!context.mounted) return;
+                                                ScaffoldMessenger.of(context)
+                                                    .showSnackBar(
+                                                  SnackBar(
+                                                    content: Text(
+                                                      res.ok
+                                                          ? 'Session terminated. That device has been signed out.'
+                                                          : (res.error ??
+                                                              'Could not revoke session.'),
+                                                    ),
+                                                    backgroundColor: res.ok
+                                                        ? Colors.green
+                                                        : Colors.redAccent,
+                                                    behavior: SnackBarBehavior
+                                                        .floating,
+                                                  ),
+                                                );
+                                                return;
+                                              }
                                               convoProvider.sendMessage(
                                                 authProvider,
                                                 message.conversationId,
@@ -1085,6 +1166,8 @@ class _ConversationBodyState extends State<ConversationBody> {
                 );
               }
               return messageWidget;
+                },
+              );
             },
           );
           final showStorageError = convoProvider.e2eeKeyStorageError;

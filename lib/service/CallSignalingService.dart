@@ -14,6 +14,18 @@ import 'StompService.dart';
 import 'IceServersProvider.dart';
 
 // ── Signal types ──────────────────────────────────────────────────────────────
+String callPermissionRejectionMessage(String? reason) {
+  switch ((reason ?? '').trim().toUpperCase()) {
+    case 'CHAT_REQUEST_NOT_ACCEPTED':
+      return 'You cannot call until the chat request is accepted.';
+    case 'BOT_CALLS_NOT_ALLOWED':
+      return 'This bot does not support voice or video calls.';
+    case 'CALL_PERMISSION_DENIED':
+    default:
+      return 'You do not have permission to start a call in this conversation.';
+  }
+}
+
 enum SignalType {
   callOffer,
   callAnswer,
@@ -586,9 +598,12 @@ class CallSignalingService {
       return;
     }
     if (rawType == 'CALL_REJECTED_BUSY' ||
-        rawType == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE') {
+        rawType == 'ACCOUNT_BUSY_ON_ANOTHER_DEVICE' ||
+        rawType == 'CALL_REJECTED_PERMISSION') {
       _isBusyOrCalling = false;
       _setLifecycleState(CallLifecycleState.ended);
+      async.unawaited(CallRingtoneService.stop());
+      async.unawaited(CallKitService.endAllCalls());
       if (!onCallBusy.isClosed) onCallBusy.add(msg);
       return;
     }

@@ -43,6 +43,8 @@ class ConversationInput extends StatefulWidget {
   final Color accentColor;
   final bool canSendMessages;
   final bool canSendMedia;
+  final bool canSendVoice;
+  final String? disabledMessage;
 
   const ConversationInput({
     super.key,
@@ -65,6 +67,8 @@ class ConversationInput extends StatefulWidget {
     this.accentColor = Colors.pinkAccent,
     this.canSendMessages = true,
     this.canSendMedia = true,
+    this.canSendVoice = true,
+    this.disabledMessage,
   });
 
   @override
@@ -666,7 +670,8 @@ class _ConversationInputState extends State<ConversationInput>
                           const SizedBox(width: 8),
                           Flexible(
                             child: Text(
-                              'You do not have permission to send messages in this group.',
+                              widget.disabledMessage ??
+                                  'You do not have permission to send messages.',
                               style: TextStyle(
                                 fontSize: 13,
                                 color: isDark
@@ -800,7 +805,7 @@ class _ConversationInputState extends State<ConversationInput>
           ),
         ),
         const SizedBox(width: 6),
-        if (!_hasText && widget.canSendMedia) ...[
+        if (!_hasText && widget.canSendVoice) ...[
           _buildMicButton(accent),
           const SizedBox(width: 2),
         ],
