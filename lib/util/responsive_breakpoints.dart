@@ -1,8 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// Screen device layout categories for ChatInLove responsive UI.
 enum DeviceLayoutType {
-  /// Phone layout (< 600px): single-column with bottom navigation bar.
+  /// Phone layout: single-column with bottom navigation bar.
+  /// On mobile devices (Android/iOS, native or web/PWA), determined by
+  /// shortestSide < 600 so rotating a phone does NOT switch to tablet/PC UI.
   phone,
 
   /// Tablet Portrait layout (600px <= width < 900px): left NavigationRail + 1-column detail.
@@ -23,11 +26,26 @@ class ResponsiveBreakpoints {
   static const double maxPaddedContentWidth = 640.0;
   static const double maxMessageBubbleWidth = 480.0;
 
+  /// True on Android/iOS native apps as well as mobile web browsers / PWAs.
+  static bool get _isMobilePlatform =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
+
   static DeviceLayoutType getLayoutType(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    if (width < phoneMax) {
+    final size = MediaQuery.sizeOf(context);
+    final width = size.width;
+
+    // On phones (portrait or rotated landscape), keep the standard phone UI.
+    // Checking shortestSide ensures rotation never triggers tablet/PC layout.
+    if (_isMobilePlatform) {
+      if (size.shortestSide < phoneMax) {
+        return DeviceLayoutType.phone;
+      }
+    } else if (width < phoneMax) {
       return DeviceLayoutType.phone;
-    } else if (width < desktopMin) {
+    }
+
+    if (width < desktopMin) {
       return DeviceLayoutType.tabletPortrait;
     } else {
       return DeviceLayoutType.desktop;

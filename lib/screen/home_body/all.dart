@@ -59,12 +59,17 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
   }
 
   void _onScroll() {
+    if (!_scrollController.hasClients) return;
     if (_scrollController.position.pixels >=
         _scrollController.position.maxScrollExtent - 200) {
-      final authProvider = Provider.of<AuthProvider>(context, listen: false);
-      Provider.of<ConversationProvider>(context, listen: false)
-          .loadMoreConversations(authProvider);
+      _loadMoreConversations();
     }
+  }
+
+  void _loadMoreConversations() {
+    final authProvider = Provider.of<AuthProvider>(context, listen: false);
+    Provider.of<ConversationProvider>(context, listen: false)
+        .loadMoreConversations(authProvider);
   }
 
   @override
@@ -218,29 +223,40 @@ class _AllChatState extends State<AllChat> with SingleTickerProviderStateMixin {
 
             // Tab Content Views with Smooth Bouncing Scroll Physics
             Expanded(
-              child: TabBarView(
-                controller: _tabController,
-                physics: const BouncingScrollPhysics(),
-                children: [
-                  _AllChatListView(
-                    chats: allConversations,
-                    isLoading: conversationProvider.isLoading,
-                    isLoadingMore:
-                        conversationProvider.isLoadingMoreConversations,
-                    scrollController: _scrollController,
-                    currentUserId: currentUserId,
-                    onRefresh: () async => _fetchConversations(),
-                    onSelectDesktopChat: widget.onSelectDesktopChat,
-                  ),
-                  PrivateChat(
-                    chats: privateChats,
-                    onSelectDesktopChat: widget.onSelectDesktopChat,
-                  ),
-                  GroupChat(
-                    chats: groupChats,
-                    onSelectDesktopChat: widget.onSelectDesktopChat,
-                  ),
-                ],
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (notification.metrics.axis == Axis.vertical &&
+                      notification.metrics.maxScrollExtent > 0 &&
+                      notification.metrics.pixels >=
+                          notification.metrics.maxScrollExtent - 200) {
+                    _loadMoreConversations();
+                  }
+                  return false;
+                },
+                child: TabBarView(
+                  controller: _tabController,
+                  physics: const BouncingScrollPhysics(),
+                  children: [
+                    _AllChatListView(
+                      chats: allConversations,
+                      isLoading: conversationProvider.isLoading,
+                      isLoadingMore:
+                          conversationProvider.isLoadingMoreConversations,
+                      scrollController: _scrollController,
+                      currentUserId: currentUserId,
+                      onRefresh: () async => _fetchConversations(),
+                      onSelectDesktopChat: widget.onSelectDesktopChat,
+                    ),
+                    PrivateChat(
+                      chats: privateChats,
+                      onSelectDesktopChat: widget.onSelectDesktopChat,
+                    ),
+                    GroupChat(
+                      chats: groupChats,
+                      onSelectDesktopChat: widget.onSelectDesktopChat,
+                    ),
+                  ],
+                ),
               ),
             ),
           ],

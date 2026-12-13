@@ -1360,7 +1360,8 @@ class ConversationProvider extends ChangeNotifier {
         'size': '$_conversationPageSize',
       };
       final lastSync = _lastServerSyncAt;
-      if (lastSync != null && _sendSinceParam) {
+      final isDeltaSync = lastSync != null && _sendSinceParam;
+      if (isDeltaSync) {
         query['since'] = DateTimeHelper.toUtcIso8601(
           lastSync.subtract(_sinceSafetyMargin),
         );
@@ -1389,8 +1390,10 @@ class ConversationProvider extends ChangeNotifier {
           serverList = content
               .map((e) => ConversationResponse.fromJson(e))
               .toList();
-          _conversationPage = 0;
-          _hasMoreConversations = !(data['last'] ?? true);
+          if (!isDeltaSync) {
+            _conversationPage = 0;
+            _hasMoreConversations = !(data['last'] ?? true);
+          }
         } else if (data is List) {
           serverList = data
               .map((e) => ConversationResponse.fromJson(e))

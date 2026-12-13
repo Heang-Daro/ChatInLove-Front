@@ -83,8 +83,9 @@ class GlassmorphicNavigationRail extends StatelessWidget {
               children: [
                 const SizedBox(height: 16),
                 Expanded(
-                  child: Column(
-                    children: destinations.map((item) {
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: destinations.map((item) {
                       final selected = !item.isSearch && selectedIndex == item.index;
                       return Tooltip(
                         message: item.label,
@@ -156,6 +157,7 @@ class GlassmorphicNavigationRail extends StatelessWidget {
                         ),
                       );
                     }).toList(),
+                    ),
                   ),
                 ),
                 if (auth.currentUser?.username != null)
