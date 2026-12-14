@@ -193,9 +193,15 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
     return Consumer<ConversationProvider>(
       builder: (context, convoProvider, _) {
         final currentConvo = convoProvider.findConversation(conversationId);
+        final myId = authProvider.currentUserId?.trim() ?? '';
+        final peerMember = (!isGroup && currentConvo != null)
+            ? currentConvo.members
+                .where((m) => m.userId.trim() != myId && m.leftAt == null)
+                .firstOrNull
+            : null;
         final displayTitle = currentConvo?.name?.isNotEmpty == true
             ? currentConvo!.name!
-            : chatName;
+            : (peerMember?.effectiveName ?? chatName);
 
         final activeGroupCall = isGroup
             ? convoProvider.activeGroupCalls.values
@@ -242,14 +248,38 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
                                   width: 36,
                                   height: 36,
                                   fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => Icon(
+                                  errorBuilder: (_, __, ___) =>
+                                      (currentConvo?.permissions.isOfficial ==
+                                              true)
+                                          ? ClipOval(
+                                              child: Image.asset(
+                                                'assets/icon/app_icon.png',
+                                                width: 36,
+                                                height: 36,
+                                                fit: BoxFit.cover,
+                                              ),
+                                            )
+                                          : Icon(
+                                              avatar,
+                                              color: Colors.pinkAccent,
+                                              size: 20,
+                                            ),
+                                ),
+                              )
+                            : (currentConvo?.permissions.isOfficial == true)
+                                ? ClipOval(
+                                    child: Image.asset(
+                                      'assets/icon/app_icon.png',
+                                      width: 36,
+                                      height: 36,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  )
+                                : Icon(
                                     avatar,
                                     color: Colors.pinkAccent,
                                     size: 20,
                                   ),
-                                ),
-                              )
-                            : Icon(avatar, color: Colors.pinkAccent, size: 20),
                       ),
                       const SizedBox(width: 10),
                       Expanded(

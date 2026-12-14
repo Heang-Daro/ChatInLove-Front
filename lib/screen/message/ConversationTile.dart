@@ -167,6 +167,32 @@ class ConversationTile extends StatelessWidget {
         ? other!.username[0].toUpperCase()
         : '?';
 
+    final isInLoveOfficial = chat.permissions.isOfficial ||
+        (other != null &&
+            (other.username.trim().toLowerCase() == 'in_love' ||
+                other.username.trim().toLowerCase() == 'in love'));
+
+    Widget buildFallbackAvatar() {
+      if (isInLoveOfficial) {
+        return ClipOval(
+          child: Image.asset(
+            'assets/icon/app_icon.png',
+            width: 48,
+            height: 48,
+            fit: BoxFit.cover,
+          ),
+        );
+      }
+      return Text(
+        initials,
+        style: const TextStyle(
+          color: AppColors.primary,
+          fontWeight: FontWeight.bold,
+          fontSize: 18,
+        ),
+      );
+    }
+
     final avatarWidget = CircleAvatar(
       radius: 24,
       backgroundColor: AppColors.primary.withValues(alpha: 0.14),
@@ -177,30 +203,12 @@ class ConversationTile extends StatelessWidget {
                 width: 48,
                 height: 48,
                 fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => Text(
-                  initials,
-                  style: const TextStyle(
-                    color: AppColors.primary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 18,
-                  ),
-                ),
+                errorBuilder: (context, error, stackTrace) =>
+                    buildFallbackAvatar(),
               ),
             )
-          : Text(
-              initials,
-              style: const TextStyle(
-                color: AppColors.primary,
-                fontWeight: FontWeight.bold,
-                fontSize: 18,
-              ),
-            ),
+          : buildFallbackAvatar(),
     );
-
-    final isInLoveOfficial = chat.permissions.isOfficial ||
-        (other != null &&
-            (other.username.trim().toLowerCase() == 'in_love' ||
-                other.username.trim().toLowerCase() == 'in love'));
 
     if (isInLoveOfficial) {
       return Stack(
@@ -398,7 +406,7 @@ class ConversationTile extends StatelessWidget {
         (m) => m.userId.trim() != trimmedId && m.leftAt == null,
       );
       if (otherMembers.isNotEmpty) {
-        chatName = otherMembers.first.username;
+        chatName = otherMembers.first.effectiveName;
       }
     }
 

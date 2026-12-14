@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart' show MediaType;
 
 import '../api/api.dart';
 import '../model/Response/BotResponse.dart';
@@ -138,12 +139,21 @@ class BotService {
     throw Exception(_errorFrom(res, 'Could not regenerate bot token'));
   }
 
+  static MediaType _imageMediaType(String filename) {
+    final lower = filename.trim().toLowerCase();
+    if (lower.endsWith('.png')) return MediaType('image', 'png');
+    if (lower.endsWith('.webp')) return MediaType('image', 'webp');
+    if (lower.endsWith('.gif')) return MediaType('image', 'gif');
+    return MediaType('image', 'jpeg');
+  }
+
   static Future<BotResponse> uploadBotProfileImage(
     AuthProvider auth,
     String botId, {
     required List<int> bytes,
     required String filename,
   }) async {
+    final resolvedName = filename.isNotEmpty ? filename : 'bot_avatar.jpg';
     final res = await auth.authorizedRequest((token) async {
       final req = http.MultipartRequest(
         'POST',
@@ -154,7 +164,8 @@ class BotService {
         http.MultipartFile.fromBytes(
           'file',
           bytes,
-          filename: filename.isNotEmpty ? filename : 'bot_avatar.jpg',
+          filename: resolvedName,
+          contentType: _imageMediaType(resolvedName),
         ),
       );
       final streamed = await req.send();

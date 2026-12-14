@@ -80,6 +80,7 @@ class MemberPermissions {
 class ConversationMemberResponse {
   final String userId;
   final String username;
+  final String? displayName;
   final String role;
   final DateTime? joinedAt;
   final DateTime? leftAt;
@@ -87,9 +88,15 @@ class ConversationMemberResponse {
   final MemberPermissions permissions;
   final bool isBot;
 
+  String get effectiveName =>
+      (displayName != null && displayName!.trim().isNotEmpty)
+          ? displayName!.trim()
+          : username;
+
   ConversationMemberResponse({
     required this.userId,
     required this.username,
+    this.displayName,
     required this.role,
     this.joinedAt,
     this.leftAt,
@@ -111,6 +118,7 @@ class ConversationMemberResponse {
     return ConversationMemberResponse(
       userId: json['userId']?.toString() ?? '',
       username: json['username']?.toString() ?? '',
+      displayName: json['displayName']?.toString(),
       role: role,
       joinedAt: DateTimeHelper.parseTimestamp(json['joinedAt']),
       leftAt: DateTimeHelper.parseTimestamp(json['leftAt']),
@@ -123,6 +131,7 @@ class ConversationMemberResponse {
   ConversationMemberResponse copyWith({
     String? userId,
     String? username,
+    String? displayName,
     String? role,
     DateTime? joinedAt,
     DateTime? leftAt,
@@ -133,6 +142,7 @@ class ConversationMemberResponse {
     return ConversationMemberResponse(
       userId: userId ?? this.userId,
       username: username ?? this.username,
+      displayName: displayName ?? this.displayName,
       role: role ?? this.role,
       joinedAt: joinedAt ?? this.joinedAt,
       leftAt: leftAt ?? this.leftAt,
@@ -146,6 +156,7 @@ class ConversationMemberResponse {
     return {
       'userId': userId,
       'username': username,
+      if (displayName != null) 'displayName': displayName,
       'role': role,
       'joinedAt': joinedAt == null
           ? null
