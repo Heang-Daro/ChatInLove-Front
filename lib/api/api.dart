@@ -5,8 +5,12 @@ import 'package:flutter/foundation.dart';
 // const String BACKEND_WS_URL = "wss://chatinlove.onrender.com";
 //  const String BACKEND_BASE_URL = "https://chatinlove-main.vercel.app";
 //  const String BACKEND_WS_URL = "wss://chatinlove-main.vercel.app";
- const String BACKEND_BASE_URL = "https://chartinlovebackend.onrender.com";
- const String BACKEND_WS_URL = "wss://chartinlovebackend.onrender.com";
+// const String BACKEND_BASE_URL = "https://chartinlovebackend.onrender.com";
+// const String BACKEND_WS_URL = "wss://chartinlovebackend.onrender.com";
+// const String BACKEND_BASE_URL = "https://in-love.onrender.com";
+// const String BACKEND_WS_URL = "wss://in-love.onrender.com";
+ const String BACKEND_BASE_URL = "https://api.in-love.workers.dev";
+ const String BACKEND_WS_URL = "wss://api.in-love.workers.dev";
 
 /// Set to true to use the deployed Render backend (default), or false for local development:
 const bool USE_REMOTE_BACKEND = true;

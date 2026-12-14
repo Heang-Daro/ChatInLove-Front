@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const BACKEND_ORIGIN = 'https://chartinlovebackend.onrender.com';
+const BACKEND_ORIGIN = 'https://api.in-love.workers.dev';
 const PUBLIC_ORIGIN = 'https://chat-in-love-front.vercel.app';
 const FALLBACK_IMAGE = `${PUBLIC_ORIGIN}/icons/og-image.png`;
 
