@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../model/Response/BotResponse.dart';
@@ -67,13 +68,16 @@ class _BotFormScreenState extends State<BotFormScreen> {
   bool _allowGroupInvite = true;
   bool _usernameManuallyEdited = false;
   bool _saving = false;
+  bool _uploadingPhoto = false;
   bool _showToken = false;
   String? _error;
+  BotResponse? _currentBot;
 
   @override
   void initState() {
     super.initState();
     final bot = widget.existingBot;
+    _currentBot = bot;
     _nameCtrl = TextEditingController(text: bot?.name ?? '');
     _usernameCtrl = TextEditingController(text: bot?.username ?? '');
     _descCtrl = TextEditingController(text: bot?.description ?? '');
@@ -144,6 +148,65 @@ class _BotFormScreenState extends State<BotFormScreen> {
       filled: true,
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
     );
+  }
+
+  Future<void> _pickAndUploadBotPhoto() async {
+    final bot = _currentBot;
+    if (bot == null || _uploadingPhoto) return;
+
+    final picked = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 1024,
+      maxHeight: 1024,
+      imageQuality: 85,
+    );
+    if (picked == null || !mounted) return;
+
+    final bytes = await picked.readAsBytes();
+    if (!mounted) return;
+    if (bytes.length > 5 * 1024 * 1024) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Image must be 5 MB or smaller.'),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _uploadingPhoto = true);
+    try {
+      final auth = context.read<AuthProvider>();
+      final updated = await BotService.uploadBotProfileImage(
+        auth,
+        bot.id,
+        bytes: bytes,
+        filename: picked.name,
+      );
+      if (!mounted) return;
+      setState(() {
+        _currentBot = updated;
+        _uploadingPhoto = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Bot profile photo updated'),
+          backgroundColor: AppColors.primary,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _uploadingPhoto = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Future<void> _submit() async {
@@ -225,10 +288,18 @@ class _BotFormScreenState extends State<BotFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bot = widget.existingBot;
+    final bot = _currentBot ?? widget.existingBot;
     final colorScheme = Theme.of(context).colorScheme;
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        Navigator.of(context).pop(
+          _currentBot != widget.existingBot ? _currentBot : null,
+        );
+      },
+      child: Scaffold(
       backgroundColor: colorScheme.surfaceContainerLowest,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
@@ -291,6 +362,9 @@ class _BotFormScreenState extends State<BotFormScreen> {
               usernameController: _usernameCtrl,
               existingBot: bot,
               isActive: _isActive,
+              isEditing: widget.isEditing,
+              uploadingPhoto: _uploadingPhoto,
+              onChangePhoto: widget.isEditing ? _pickAndUploadBotPhoto : null,
             ),
             const SizedBox(height: 20),
 
@@ -698,6 +772,7 @@ class _BotFormScreenState extends State<BotFormScreen> {
           ],
         ),
       ),
+      ),
     );
   }
 }
@@ -708,12 +783,18 @@ class _LiveBotIdentityHeader extends StatelessWidget {
   final TextEditingController usernameController;
   final BotResponse? existingBot;
   final bool isActive;
+  final bool isEditing;
+  final bool uploadingPhoto;
+  final VoidCallback? onChangePhoto;
 
   const _LiveBotIdentityHeader({
     required this.nameController,
     required this.usernameController,
     required this.existingBot,
     required this.isActive,
+    this.isEditing = false,
+    this.uploadingPhoto = false,
+    this.onChangePhoto,
   });
 
   @override
@@ -748,20 +829,46 @@ class _LiveBotIdentityHeader extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(2.5),
-                decoration: const BoxDecoration(
-                  gradient: AppColors.brandGradient,
-                  shape: BoxShape.circle,
-                ),
-                child: const CircleAvatar(
-                  radius: 26,
-                  backgroundColor: Colors.white,
-                  child: Icon(
-                    Icons.smart_toy_rounded,
-                    color: AppColors.primary,
-                    size: 28,
-                  ),
+              GestureDetector(
+                onTap: uploadingPhoto ? null : onChangePhoto,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    BotAvatar(
+                      profileImageUrl: existingBot?.profileImageUrl,
+                      radius: 26,
+                    ),
+                    if (isEditing)
+                      Positioned(
+                        right: -2,
+                        bottom: -2,
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: colorScheme.surface,
+                              width: 1.5,
+                            ),
+                          ),
+                          child: uploadingPhoto
+                              ? const SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.camera_alt_rounded,
+                                  size: 12,
+                                  color: Colors.white,
+                                ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
               const SizedBox(width: 14),
@@ -798,6 +905,40 @@ class _LiveBotIdentityHeader extends StatelessWidget {
                         height: 1.3,
                       ),
                     ),
+                    if (isEditing && onChangePhoto != null) ...[
+                      const SizedBox(height: 6),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          foregroundColor: AppColors.primary,
+                        ),
+                        onPressed: uploadingPhoto ? null : onChangePhoto,
+                        icon: uploadingPhoto
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.add_a_photo_outlined,
+                                size: 15,
+                              ),
+                        label: Text(
+                          uploadingPhoto ? 'Uploading...' : 'Change Bot Photo',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

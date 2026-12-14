@@ -364,21 +364,9 @@ class _BotCard extends StatelessWidget {
             // Top Row: Avatar, Name, Status Pill & Menu
             Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.all(2.5),
-                  decoration: const BoxDecoration(
-                    gradient: AppColors.brandGradient,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const CircleAvatar(
-                    radius: 24,
-                    backgroundColor: Colors.white,
-                    child: Icon(
-                      Icons.smart_toy_rounded,
-                      color: AppColors.primary,
-                      size: 26,
-                    ),
-                  ),
+                BotAvatar(
+                  profileImageUrl: bot.profileImageUrl,
+                  radius: 24,
                 ),
                 const SizedBox(width: 12),
                 Expanded(

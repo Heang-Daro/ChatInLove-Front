@@ -48,6 +48,7 @@ class BotResponse {
   final String name;
   final String username;
   final String? description;
+  final String? profileImageUrl;
   final String ownerId;
   final String? botToken;
   final String? webhookUrl;
@@ -68,6 +69,7 @@ class BotResponse {
     required this.name,
     required this.username,
     this.description,
+    this.profileImageUrl,
     required this.ownerId,
     this.botToken,
     this.webhookUrl,
@@ -92,6 +94,7 @@ class BotResponse {
       name: json['name']?.toString() ?? '',
       username: json['username']?.toString() ?? '',
       description: json['description']?.toString(),
+      profileImageUrl: json['profileImageUrl']?.toString(),
       ownerId: json['ownerId']?.toString() ?? '',
       botToken: json['botToken']?.toString(),
       webhookUrl: json['webhookUrl']?.toString(),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/theme/app_colors.dart';
 
 /// Returns true for official In Love system accounts (`@in_love`, `@system_bot`).
@@ -40,6 +41,55 @@ class OfficialVerifiedBadge extends StatelessWidget {
           size: size,
           color: onDarkBackground ? Colors.white : AppColors.primary,
         ),
+      ),
+    );
+  }
+}
+
+class BotAvatar extends StatelessWidget {
+  final String? profileImageUrl;
+  final double radius;
+
+  const BotAvatar({
+    super.key,
+    this.profileImageUrl,
+    this.radius = 24,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final raw = profileImageUrl?.trim() ?? '';
+    final resolved = raw.isNotEmpty ? resolveFileUrl(raw) : null;
+    final diameter = radius * 2;
+
+    return Container(
+      padding: const EdgeInsets.all(2.5),
+      decoration: const BoxDecoration(
+        gradient: AppColors.brandGradient,
+        shape: BoxShape.circle,
+      ),
+      child: CircleAvatar(
+        radius: radius,
+        backgroundColor: Colors.white,
+        child: resolved != null
+            ? ClipOval(
+                child: Image.network(
+                  resolved,
+                  width: diameter,
+                  height: diameter,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Icon(
+                    Icons.smart_toy_rounded,
+                    color: AppColors.primary,
+                    size: radius + 2,
+                  ),
+                ),
+              )
+            : Icon(
+                Icons.smart_toy_rounded,
+                color: AppColors.primary,
+                size: radius + 2,
+              ),
       ),
     );
   }

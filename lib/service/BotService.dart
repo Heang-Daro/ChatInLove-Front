@@ -138,6 +138,36 @@ class BotService {
     throw Exception(_errorFrom(res, 'Could not regenerate bot token'));
   }
 
+  static Future<BotResponse> uploadBotProfileImage(
+    AuthProvider auth,
+    String botId, {
+    required List<int> bytes,
+    required String filename,
+  }) async {
+    final res = await auth.authorizedRequest((token) async {
+      final req = http.MultipartRequest(
+        'POST',
+        Uri.parse('$_baseUrl/$botId/profile-image'),
+      );
+      req.headers['Authorization'] = 'Bearer $token';
+      req.files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: filename.isNotEmpty ? filename : 'bot_avatar.jpg',
+        ),
+      );
+      final streamed = await req.send();
+      return http.Response.fromStream(streamed);
+    });
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      return BotResponse.fromJson(
+        Map<String, dynamic>.from(json.decode(res.body) as Map),
+      );
+    }
+    throw Exception(_errorFrom(res, 'Could not upload bot profile photo'));
+  }
+
   static Future<void> deleteBot(AuthProvider auth, String botId) async {
     final res = await auth.authorizedRequest(
       (token) => http.delete(

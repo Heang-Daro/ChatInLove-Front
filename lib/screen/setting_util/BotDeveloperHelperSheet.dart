@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/BotResponse.dart';
 import 'package:love_in_chat/theme/app_colors.dart';
 import 'package:love_in_chat/util/BotBadge.dart';
@@ -48,6 +47,7 @@ class _BotDeveloperHelperContent extends StatefulWidget {
 
 class __BotDeveloperHelperContentState
     extends State<_BotDeveloperHelperContent> {
+  static const String _botGatewayUrl = 'https://api.bot-3cc.workers.dev';
   int _selectedStackIndex = 0;
   final List<String> _stacks = [
     'Node.js / Express',
@@ -65,7 +65,7 @@ import httpx, os
 
 app = FastAPI()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "<YOUR_BOT_API_TOKEN>")
-API_BASE = "$REST_URL/api/bot-api"
+API_BASE = "$_botGatewayUrl/api/bot-api"
 
 @app.post("/webhook")
 async def webhook(payload: dict, background_tasks: BackgroundTasks):
@@ -92,7 +92,7 @@ async def process_message(chat_id: str, text: str):
 @RequestMapping("/webhook")
 public class BotAgentController {
     private static final String BOT_TOKEN = "<YOUR_BOT_API_TOKEN>";
-    private static final String API_URL = "$REST_URL/api/bot-api/sendMessage";
+    private static final String API_URL = "$_botGatewayUrl/api/bot-api/sendMessage";
     private final RestTemplate restTemplate = new RestTemplate();
 
     @PostMapping
@@ -121,7 +121,7 @@ var builder = WebApplication.CreateBuilder(args);
 var app = builder.Build();
 
 const string botToken = "<YOUR_BOT_API_TOKEN>";
-const string apiBase = "$REST_URL/api/bot-api";
+const string apiBase = "$_botGatewayUrl/api/bot-api";
 
 app.MapPost("/webhook", async (HttpContext ctx, HttpClient http) => {
     var payload = await ctx.Request.ReadFromJsonAsync<BotPayload>();
@@ -148,7 +148,7 @@ const app = express();
 app.use(express.json());
 
 const BOT_TOKEN = process.env.BOT_TOKEN || '<YOUR_BOT_API_TOKEN>';
-const API_BASE = '$REST_URL/api/bot-api';
+const API_BASE = '$_botGatewayUrl/api/bot-api';
 
 app.post('/webhook', async (req, res) => {
   res.status(200).send('OK'); // Acknowledge within 5s
@@ -186,10 +186,14 @@ app.listen(3000, () => console.log('Bot Agent running on port 3000'));''';
 - Active Status: ${bot.isActive ? "ACTIVE" : "PAUSED"}
 
 ## API Specifications & Endpoints:
-- Base API URL: $REST_URL
-- Outbound Send Message Endpoint: POST $REST_URL/api/bot-api/sendMessage
+- Base API URL: $_botGatewayUrl
+- Outbound Send Message Endpoint: POST $_botGatewayUrl/api/bot-api/sendMessage
+- Outbound Send Media/PDF Endpoint: POST $_botGatewayUrl/api/bot-api/sendMedia (multipart/form-data: chatId, file, optional caption, messageType, buttons)
 - Required Authentication Header: X-Bot-Token: <YOUR_BOT_API_TOKEN>
-- Get Bot Profile Endpoint: GET $REST_URL/api/bot-api/getMe
+- Get Bot Profile Endpoint: GET $_botGatewayUrl/api/bot-api/getMe
+- User Entitlement & Quota Endpoints:
+  - GET $_botGatewayUrl/api/bot-api/users/{userId}/entitlement
+  - POST $_botGatewayUrl/api/bot-api/users/{userId}/consume-quota
 
 ## Outbound Request Body Schema (POST /api/bot-api/sendMessage):
 {
@@ -212,9 +216,15 @@ app.listen(3000, () => console.log('Bot Agent running on port 3000'));''';
     "conversationId": "conv_uuid",
     "sender": {
       "id": "user_uuid",
-      "name": "john_doe"
+      "name": "john_doe",
+      "plan": "FREE"
     },
     "text": "/start",
+    "messageType": "TEXT",
+    "fileUrl": null,
+    "fileName": null,
+    "mimeType": null,
+    "fileSize": null,
     "callbackData": null,
     "sentAt": "2026-10-07T14:30:00Z"
   }
@@ -222,9 +232,10 @@ app.listen(3000, () => console.log('Bot Agent running on port 3000'));''';
 
 ## Integration Rules:
 1. Always authenticate with header: X-Bot-Token: <YOUR_BOT_API_TOKEN>
-2. Webhooks must respond with HTTP 200 OK within 5 seconds.
-3. Ignore updates sent by other bots or by self (loop prevention).
-4. Timestamps use UTC ISO-8601 format.
+2. If a webhook secret is configured, ChatInLove sends it in header: X-Bot-Webhook-Secret
+3. Webhooks must respond with HTTP 200 OK within 5 seconds.
+4. Ignore updates sent by other bots or by self (loop prevention).
+5. Timestamps use UTC ISO-8601 format.
 
 Please write a complete production-grade bot service implementation in $techStack.
 ''';
@@ -309,7 +320,7 @@ Please write a complete production-grade bot service implementation in $techStac
               _RuleRow(
                 icon: Icons.send_rounded,
                 title: 'Outbound Send Message API',
-                description: 'POST $REST_URL/api/bot-api/sendMessage',
+                description: 'POST $_botGatewayUrl/api/bot-api/sendMessage',
               ),
               const Divider(height: 16),
               _RuleRow(
