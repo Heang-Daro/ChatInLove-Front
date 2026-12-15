@@ -87,6 +87,7 @@ class ConversationMemberResponse {
   final String? profileImageUrl;
   final MemberPermissions permissions;
   final bool isBot;
+  final bool isVerified;
 
   String get effectiveName =>
       (displayName != null && displayName!.trim().isNotEmpty)
@@ -103,6 +104,7 @@ class ConversationMemberResponse {
     this.profileImageUrl,
     MemberPermissions? permissions,
     this.isBot = false,
+    this.isVerified = false,
   }) : permissions = permissions ?? MemberPermissions.defaultsForRole(role);
 
   factory ConversationMemberResponse.fromJson(Map<String, dynamic> json) {
@@ -118,13 +120,15 @@ class ConversationMemberResponse {
     return ConversationMemberResponse(
       userId: json['userId']?.toString() ?? '',
       username: json['username']?.toString() ?? '',
-      displayName: json['displayName']?.toString(),
+      displayName:
+          (json['displayName'] ?? json['name'] ?? json['botName'])?.toString(),
       role: role,
       joinedAt: DateTimeHelper.parseTimestamp(json['joinedAt']),
       leftAt: DateTimeHelper.parseTimestamp(json['leftAt']),
       profileImageUrl: json['profileImageUrl']?.toString(),
       permissions: MemberPermissions.fromJson(permsMap, role: role),
       isBot: json['isBot'] == true,
+      isVerified: json['isVerified'] == true,
     );
   }
 
@@ -138,6 +142,7 @@ class ConversationMemberResponse {
     String? profileImageUrl,
     MemberPermissions? permissions,
     bool? isBot,
+    bool? isVerified,
   }) {
     return ConversationMemberResponse(
       userId: userId ?? this.userId,
@@ -149,6 +154,7 @@ class ConversationMemberResponse {
       profileImageUrl: profileImageUrl ?? this.profileImageUrl,
       permissions: permissions ?? this.permissions,
       isBot: isBot ?? this.isBot,
+      isVerified: isVerified ?? this.isVerified,
     );
   }
 
@@ -165,6 +171,7 @@ class ConversationMemberResponse {
       'profileImageUrl': profileImageUrl,
       'permissions': permissions.toJson(),
       'isBot': isBot,
+      'isVerified': isVerified,
     };
   }
 }

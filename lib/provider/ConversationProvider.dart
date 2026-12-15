@@ -22,6 +22,7 @@ import '../api/api.dart';
 import '../model/Response/ChatEventType.dart';
 import '../model/Response/UserResponse.dart';
 import '../service/AccountManager.dart';
+import '../service/BotService.dart';
 import '../service/CacheService.dart';
 import '../service/CallDeviceIdentity.dart';
 import '../service/CallKitService.dart';
@@ -1432,6 +1433,19 @@ class ConversationProvider extends ChangeNotifier {
         fetchPendingRequests(authProvider);
 
         unawaited(_decryptConversationLastMessages(authProvider));
+        if (_conversations.any(
+          (c) => c.members.any(
+            (m) =>
+                m.isBot &&
+                BotService.cachedBotName(
+                      userId: m.userId,
+                      username: m.username,
+                    ) ==
+                    null,
+          ),
+        )) {
+          unawaited(BotService.warmBotNameCache(authProvider));
+        }
       } else if (_conversations.isEmpty) {
         _errorMessage = "Failed to load conversations";
       }
@@ -1602,6 +1616,19 @@ class ConversationProvider extends ChangeNotifier {
         _hasMoreConversations = !(data['last'] ?? true);
         _scheduleConversationCacheSave(authProvider);
         unawaited(_decryptConversationLastMessages(authProvider));
+        if (_conversations.any(
+          (c) => c.members.any(
+            (m) =>
+                m.isBot &&
+                BotService.cachedBotName(
+                      userId: m.userId,
+                      username: m.username,
+                    ) ==
+                    null,
+          ),
+        )) {
+          unawaited(BotService.warmBotNameCache(authProvider));
+        }
       } else {
         _errorMessage = "Failed to load more conversations";
       }

@@ -46,6 +46,33 @@ class OfficialVerifiedBadge extends StatelessWidget {
   }
 }
 
+class VerifiedBadge extends StatelessWidget {
+  final double size;
+  final bool onDarkBackground;
+
+  const VerifiedBadge({
+    super.key,
+    this.size = 16,
+    this.onDarkBackground = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final badgeColor = onDarkBackground ? Colors.white : AppColors.primary;
+    return Padding(
+      padding: const EdgeInsets.only(left: 5),
+      child: Tooltip(
+        message: 'Verified',
+        child: Icon(
+          Icons.verified_rounded,
+          size: size,
+          color: badgeColor,
+        ),
+      ),
+    );
+  }
+}
+
 class BotAvatar extends StatelessWidget {
   final String? profileImageUrl;
   final double radius;

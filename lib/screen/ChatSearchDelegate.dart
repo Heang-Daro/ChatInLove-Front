@@ -334,7 +334,7 @@ class _UserSearchCardState extends State<_UserSearchCard> {
     if (conversation.status == ConversationStatus.PENDING) {
       setState(() => _requested = true);
       _toast(
-        'Request sent to ${widget.user.displayName ?? widget.user.username}.',
+        'Request sent to ${widget.user.effectiveName}.',
       );
       return;
     }
@@ -343,7 +343,7 @@ class _UserSearchCardState extends State<_UserSearchCard> {
       MaterialPageRoute(
         builder: (_) => ConversationPage(
           conversationId: conversation!.id,
-          chatName: widget.user.displayName ?? widget.user.username,
+          chatName: widget.user.effectiveName,
           avatar: Icons.person,
           isGroup: false,
         ),
@@ -357,7 +357,7 @@ class _UserSearchCardState extends State<_UserSearchCard> {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final lang = context.watch<LanguageProvider>();
-    final displayName = user.displayName ?? user.username;
+    final displayName = user.effectiveName;
 
     return Container(
       decoration: BoxDecoration(
@@ -410,6 +410,7 @@ class _UserSearchCardState extends State<_UserSearchCard> {
                               ),
                             ),
                           ),
+                          if (user.isVerified) const VerifiedBadge(),
                           if (user.isBot) ...[
                             const SizedBox(width: 4),
                             const BotBadge(),

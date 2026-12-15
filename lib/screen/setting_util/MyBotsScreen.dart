@@ -387,6 +387,7 @@ class _BotCard extends StatelessWidget {
                               ),
                             ),
                           ),
+                          if (bot.isVerified) const VerifiedBadge(),
                           const SizedBox(width: 4),
                           const BotBadge(),
                         ],
@@ -394,12 +395,16 @@ class _BotCard extends StatelessWidget {
                       const SizedBox(height: 2),
                       Row(
                         children: [
-                          Text(
-                            '@${bot.username}',
-                            style: TextStyle(
-                              color: colorScheme.onSurfaceVariant,
-                              fontSize: 13,
-                              height: 1.3,
+                          Flexible(
+                            child: Text(
+                              '@${bot.username}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colorScheme.onSurfaceVariant,
+                                fontSize: 13,
+                                height: 1.3,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 8),

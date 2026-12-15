@@ -5,6 +5,7 @@ class UserResponse {
   final String? profileImageUrl;
   final String? foregroundImageUrl;
   final bool isBot;
+  final bool isVerified;
   final String? shareToken;
   final String? displayName;
   final String? bio;
@@ -13,6 +14,10 @@ class UserResponse {
   final String? planExpiresAt;
 
   bool get isPremium => planTier.trim().toUpperCase() == 'PREMIUM';
+  String get effectiveName =>
+      (displayName != null && displayName!.trim().isNotEmpty)
+          ? displayName!.trim()
+          : username;
 
   const UserResponse({
     required this.id,
@@ -21,6 +26,7 @@ class UserResponse {
     this.profileImageUrl,
     this.foregroundImageUrl,
     this.isBot = false,
+    this.isVerified = false,
     this.shareToken,
     this.displayName,
     this.bio,
@@ -37,6 +43,7 @@ class UserResponse {
       profileImageUrl: json['profileImageUrl']?.toString(),
       foregroundImageUrl: json['foregroundImageUrl']?.toString(),
       isBot: json['isBot'] == true,
+      isVerified: json['isVerified'] == true,
       shareToken: json['shareToken']?.toString(),
       displayName: json['displayName']?.toString(),
       bio: json['bio']?.toString(),
@@ -55,6 +62,7 @@ class UserResponse {
         if (profileImageUrl != null) 'profileImageUrl': profileImageUrl,
         if (foregroundImageUrl != null) 'foregroundImageUrl': foregroundImageUrl,
         'isBot': isBot,
+        'isVerified': isVerified,
         if (shareToken != null) 'shareToken': shareToken,
         if (displayName != null) 'displayName': displayName,
         if (bio != null) 'bio': bio,
@@ -70,6 +78,7 @@ class UserResponse {
     String? profileImageUrl,
     String? foregroundImageUrl,
     bool? isBot,
+    bool? isVerified,
     String? shareToken,
     String? displayName,
     String? bio,
@@ -83,6 +92,7 @@ class UserResponse {
         profileImageUrl: profileImageUrl ?? this.profileImageUrl,
         foregroundImageUrl: foregroundImageUrl ?? this.foregroundImageUrl,
         isBot: isBot ?? this.isBot,
+        isVerified: isVerified ?? this.isVerified,
         shareToken: shareToken ?? this.shareToken,
         displayName: displayName ?? this.displayName,
         bio: bio ?? this.bio,

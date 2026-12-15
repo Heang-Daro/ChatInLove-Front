@@ -14,6 +14,7 @@ import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/service/CallOverlayController.dart';
 import 'package:love_in_chat/theme/app_colors.dart';
+import 'package:love_in_chat/util/BotBadge.dart';
 import '../util/SaveAccountPromptHelper.dart';
 import '../util/conversation_permission_policy.dart';
 import '../widget/user_qr_sheet.dart';
@@ -431,17 +432,27 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       // User Info Titles
-                      Text(
-                        displayName,
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: -0.3,
-                          height: 1.3,
-                        ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              displayName,
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: -0.3,
+                                height: 1.3,
+                              ),
+                            ),
+                          ),
+                          if (user?.isVerified == true)
+                            const VerifiedBadge(size: 20),
+                        ],
                       ),
                       const SizedBox(height: 4),
                       if (usernameHandle.isNotEmpty || email.isNotEmpty)

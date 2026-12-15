@@ -11,6 +11,7 @@ class ConversationPermissions {
   final bool canStartCalls;
   final bool isBotConversation;
   final bool isOfficial;
+  final bool isVerified;
 
   const ConversationPermissions({
     this.canSendMessages = true,
@@ -19,6 +20,7 @@ class ConversationPermissions {
     this.canStartCalls = true,
     this.isBotConversation = false,
     this.isOfficial = false,
+    this.isVerified = false,
   });
 
   factory ConversationPermissions.fromJson(Map<String, dynamic>? json) {
@@ -30,6 +32,7 @@ class ConversationPermissions {
       canStartCalls: json['canStartCalls'] != false,
       isBotConversation: json['isBotConversation'] == true,
       isOfficial: json['isOfficial'] == true,
+      isVerified: json['isVerified'] == true,
     );
   }
 
@@ -40,6 +43,7 @@ class ConversationPermissions {
         'canStartCalls': canStartCalls,
         'isBotConversation': isBotConversation,
         'isOfficial': isOfficial,
+        'isVerified': isVerified,
       };
 }
 

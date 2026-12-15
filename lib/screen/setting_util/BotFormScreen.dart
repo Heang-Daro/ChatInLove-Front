@@ -66,6 +66,7 @@ class _BotFormScreenState extends State<BotFormScreen> {
   bool _allowVoice = false;
   bool _allowFiles = true;
   bool _allowGroupInvite = true;
+  bool _receiveAllGroupMessages = false;
   bool _usernameManuallyEdited = false;
   bool _saving = false;
   bool _uploadingPhoto = false;
@@ -87,6 +88,7 @@ class _BotFormScreenState extends State<BotFormScreen> {
     _allowVoice = bot?.allowVoice ?? false;
     _allowFiles = bot?.allowFiles ?? true;
     _allowGroupInvite = bot?.allowGroupInvite ?? true;
+    _receiveAllGroupMessages = bot?.receiveAllGroupMessages ?? false;
 
     if (bot != null) {
       for (final c in bot.commands) {
@@ -272,6 +274,7 @@ class _BotFormScreenState extends State<BotFormScreen> {
           allowVoice: _allowVoice,
           allowFiles: _allowFiles,
           allowGroupInvite: _allowGroupInvite,
+          receiveAllGroupMessages: _receiveAllGroupMessages,
         );
       }
 
@@ -593,6 +596,22 @@ class _BotFormScreenState extends State<BotFormScreen> {
                     activeTrackColor: AppColors.primary.withValues(alpha: 0.5),
                     activeThumbColor: AppColors.primary,
                     onChanged: (v) => setState(() => _allowGroupInvite = v),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Adaptive Group Mode (Receive all group messages)',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+                    ),
+                    subtitle: const Text(
+                      'Allow this AI bot to read group context and participate adaptively instead of slash commands only.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    value: _receiveAllGroupMessages,
+                    activeTrackColor: AppColors.primary.withValues(alpha: 0.5),
+                    activeThumbColor: AppColors.primary,
+                    onChanged: (v) =>
+                        setState(() => _receiveAllGroupMessages = v),
                   ),
                   const Divider(height: 20),
                   TextFormField(

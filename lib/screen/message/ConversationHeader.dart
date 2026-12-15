@@ -5,6 +5,7 @@ import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/ConversationResponse.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import '../../service/BotService.dart';
 import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
@@ -199,9 +200,14 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
                 .where((m) => m.userId.trim() != myId && m.leftAt == null)
                 .firstOrNull
             : null;
-        final displayTitle = currentConvo?.name?.isNotEmpty == true
-            ? currentConvo!.name!
-            : (peerMember?.effectiveName ?? chatName);
+        final convoName = currentConvo?.name?.trim() ?? '';
+        final hasDistinctConvoName = convoName.isNotEmpty &&
+            (peerMember == null || convoName != peerMember.username.trim());
+        final displayTitle = !isGroup
+            ? (hasDistinctConvoName
+                ? convoName
+                : (peerMember?.effectiveName ?? chatName))
+            : (convoName.isNotEmpty ? convoName : chatName);
 
         final activeGroupCall = isGroup
             ? convoProvider.activeGroupCalls.values
@@ -227,8 +233,23 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
         }
 
         return ListenableBuilder(
-          listenable: PresenceService(),
+          listenable: Listenable.merge([
+            PresenceService(),
+            BotService.botNamesVersion,
+          ]),
           builder: (context, _) {
+            final cachedBotTitle = (!isGroup &&
+                    peerMember != null &&
+                    peerMember.isBot)
+                ? BotService.cachedBotName(
+                    userId: peerMember.userId,
+                    username: peerMember.username,
+                  )
+                : null;
+            final headerTitle =
+                (cachedBotTitle != null && cachedBotTitle.isNotEmpty)
+                    ? cachedBotTitle
+                    : displayTitle;
             return AppBar(
               backgroundColor: Colors.pinkAccent,
               title: InkWell(
@@ -290,7 +311,7 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
                               children: [
                                 Flexible(
                                   child: Text(
-                                    displayTitle,
+                                    headerTitle,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(fontSize: 16, color: Colors.white, fontWeight: FontWeight.bold),
@@ -307,35 +328,52 @@ class ConversationHeader extends StatelessWidget implements PreferredSizeWidget 
                                                       .trim() &&
                                               isOfficialSystemAccount(
                                                 m.username,
-                                                displayName: displayTitle,
+                                                displayName: headerTitle,
                                                 isBot: m.isBot,
                                               ),
                                         )))
                                   const OfficialVerifiedBadge(
                                     onDarkBackground: true,
                                   )
-                                else if (!isGroup &&
-                                    currentConvo != null &&
-                                    currentConvo.members.any((m) => m.isBot))
-                                  Container(
-                                    margin: const EdgeInsets.only(left: 6),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 1.5,
+                                else ...[
+                                  if (!isGroup &&
+                                      currentConvo != null &&
+                                      (currentConvo.permissions.isVerified ||
+                                          currentConvo.members.any(
+                                            (m) =>
+                                                m.userId !=
+                                                    (authProvider
+                                                                .currentUserId ??
+                                                            '')
+                                                        .trim() &&
+                                                m.isVerified,
+                                          )))
+                                    const VerifiedBadge(
+                                      onDarkBackground: true,
                                     ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white.withValues(alpha: 0.24),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: const Text(
-                                      'BOT',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
+                                  if (!isGroup &&
+                                      currentConvo != null &&
+                                      currentConvo.members.any((m) => m.isBot))
+                                    Container(
+                                      margin: const EdgeInsets.only(left: 6),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white.withValues(alpha: 0.24),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: const Text(
+                                        'BOT',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.white,
+                                        ),
                                       ),
                                     ),
-                                  ),
+                                ],
                               ],
                             ),
                             _buildSubtitle(context, convoProvider, currentConvo, authProvider),

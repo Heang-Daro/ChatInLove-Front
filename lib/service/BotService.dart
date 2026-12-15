@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart' show MediaType;
 
@@ -9,6 +10,57 @@ import '../provider/AuthProvider.dart';
 
 class BotService {
   static String get _baseUrl => '$REST_URL/api/bots';
+
+  static final ValueNotifier<int> botNamesVersion = ValueNotifier<int>(0);
+  static final Map<String, String> _botNamesByUserId = {};
+  static final Map<String, String> _botNamesByUsername = {};
+  static Future<void>? _warmFuture;
+
+  static void cacheBots(Iterable<BotResponse> bots) {
+    bool changed = false;
+    for (final bot in bots) {
+      final name = bot.name.trim();
+      if (name.isEmpty) continue;
+      final uid = bot.botUserId.trim();
+      if (uid.isNotEmpty && _botNamesByUserId[uid] != name) {
+        _botNamesByUserId[uid] = name;
+        changed = true;
+      }
+      final uname = bot.username.trim().toLowerCase();
+      if (uname.isNotEmpty && _botNamesByUsername[uname] != name) {
+        _botNamesByUsername[uname] = name;
+        changed = true;
+      }
+    }
+    if (changed) {
+      botNamesVersion.value++;
+    }
+  }
+
+  static String? cachedBotName({String? userId, String? username}) {
+    final uid = userId?.trim() ?? '';
+    if (uid.isNotEmpty) {
+      final byId = _botNamesByUserId[uid];
+      if (byId != null && byId.isNotEmpty) return byId;
+    }
+    final uname = username?.trim().toLowerCase() ?? '';
+    if (uname.isNotEmpty) {
+      final byUname = _botNamesByUsername[uname];
+      if (byUname != null && byUname.isNotEmpty) return byUname;
+    }
+    return null;
+  }
+
+  static Future<void> warmBotNameCache(AuthProvider auth) {
+    if (_warmFuture != null) return _warmFuture!;
+    _warmFuture = Future.wait<void>([
+      fetchFeaturedBots(auth).then((_) {}).catchError((_) {}),
+      fetchMyBots(auth).then((_) {}).catchError((_) {}),
+    ]).whenComplete(() {
+      _warmFuture = null;
+    });
+    return _warmFuture!;
+  }
 
   static Map<String, String> _headers(String token) => {
         'Content-Type': 'application/json',
@@ -25,6 +77,34 @@ class BotService {
     return fallback;
   }
 
+  static Future<List<BotResponse>> fetchFeaturedBots(AuthProvider auth) async {
+    final res = await auth.authorizedRequest(
+      (token) => http.get(
+        Uri.parse('$_baseUrl/featured'),
+        headers: _headers(token),
+      ),
+    );
+    if (res.statusCode == 200) {
+      final decoded = json.decode(res.body);
+      final rawList = decoded is List
+          ? decoded
+          : (decoded is Map && decoded['content'] is List
+              ? decoded['content'] as List
+              : const []);
+      final bots = rawList
+          .whereType<Map>()
+          .map(
+            (e) => BotResponse.fromJson(
+              e.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+          )
+          .toList();
+      cacheBots(bots);
+      return bots;
+    }
+    throw Exception(_errorFrom(res, 'Could not load featured bots'));
+  }
+
   static Future<List<BotResponse>> fetchMyBots(AuthProvider auth) async {
     final res = await auth.authorizedRequest(
       (token) => http.get(
@@ -35,7 +115,7 @@ class BotService {
     if (res.statusCode == 200) {
       final decoded = json.decode(res.body);
       if (decoded is List) {
-        return decoded
+        final bots = decoded
             .whereType<Map>()
             .map(
               (e) => BotResponse.fromJson(
@@ -43,6 +123,8 @@ class BotService {
               ),
             )
             .toList();
+        cacheBots(bots);
+        return bots;
       }
     }
     throw Exception(_errorFrom(res, 'Could not load bots'));
@@ -88,6 +170,7 @@ class BotService {
     bool? allowVoice,
     bool? allowFiles,
     bool? allowGroupInvite,
+    bool? receiveAllGroupMessages,
   }) async {
     final body = <String, dynamic>{
       if (name != null) 'name': name.trim(),
@@ -104,6 +187,8 @@ class BotService {
       if (allowVoice != null) 'allowVoice': allowVoice,
       if (allowFiles != null) 'allowFiles': allowFiles,
       if (allowGroupInvite != null) 'allowGroupInvite': allowGroupInvite,
+      if (receiveAllGroupMessages != null)
+        'receiveAllGroupMessages': receiveAllGroupMessages,
     };
 
     final res = await auth.authorizedRequest(
@@ -114,9 +199,11 @@ class BotService {
       ),
     );
     if (res.statusCode == 200) {
-      return BotResponse.fromJson(
+      final bot = BotResponse.fromJson(
         Map<String, dynamic>.from(json.decode(res.body) as Map),
       );
+      cacheBots([bot]);
+      return bot;
     }
     throw Exception(_errorFrom(res, 'Could not update bot settings'));
   }

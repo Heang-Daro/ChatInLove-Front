@@ -9,6 +9,7 @@ import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
 import 'package:love_in_chat/provider/LanguageProvider.dart';
 import 'package:love_in_chat/theme/app_colors.dart';
+import '../../service/BotService.dart';
 import '../../service/CallOverlayController.dart';
 import '../../service/PresenceService.dart';
 import '../../util/AnimatedComponents.dart';
@@ -398,15 +399,19 @@ class ConversationTile extends StatelessWidget {
     final isGroup = chat.type == ConversationType.GROUP;
     final colors = Theme.of(context).colorScheme;
 
-    String chatName = chat.name ?? "";
+    String chatName = chat.name?.trim() ?? "";
 
-    if (chatName.isEmpty && !isGroup) {
+    if (!isGroup) {
       final trimmedId = currentUserId.trim();
-      final otherMembers = chat.members.where(
-        (m) => m.userId.trim() != trimmedId && m.leftAt == null,
-      );
-      if (otherMembers.isNotEmpty) {
-        chatName = otherMembers.first.effectiveName;
+      final peerMember = chat.members
+          .where((m) => m.userId.trim() != trimmedId && m.leftAt == null)
+          .firstOrNull;
+      if (peerMember != null) {
+        final hasDistinctChatName =
+            chatName.isNotEmpty && chatName != peerMember.username.trim();
+        if (!hasDistinctChatName) {
+          chatName = peerMember.effectiveName;
+        }
       }
     }
 
@@ -444,8 +449,27 @@ class ConversationTile extends StatelessWidget {
     }
 
     return ListenableBuilder(
-      listenable: PresenceService(),
+      listenable: Listenable.merge([
+        PresenceService(),
+        BotService.botNamesVersion,
+      ]),
       builder: (context, child) {
+        String effectiveTileName = chatName;
+        if (!isGroup) {
+          final trimmedId = currentUserId.trim();
+          final peerMember = chat.members
+              .where((m) => m.userId.trim() != trimmedId && m.leftAt == null)
+              .firstOrNull;
+          if (peerMember != null && peerMember.isBot) {
+            final cachedName = BotService.cachedBotName(
+              userId: peerMember.userId,
+              username: peerMember.username,
+            );
+            if (cachedName != null && cachedName.isNotEmpty) {
+              effectiveTileName = cachedName;
+            }
+          }
+        }
         final isDark = Theme.of(context).brightness == Brightness.dark;
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
@@ -465,7 +489,7 @@ class ConversationTile extends StatelessWidget {
               onTap: () {
                 if (ResponsiveBreakpoints.isDesktop(context) &&
                     onSelectChat != null) {
-                  onSelectChat!(chat.id, chatName, avatarIcon, isGroup);
+                  onSelectChat!(chat.id, effectiveTileName, avatarIcon, isGroup);
                   return;
                 }
                 Navigator.push(
@@ -473,7 +497,7 @@ class ConversationTile extends StatelessWidget {
                   AnimatedPageRoute(
                     page: ConversationPage(
                       conversationId: chat.id,
-                      chatName: chatName,
+                      chatName: effectiveTileName,
                       avatar: avatarIcon,
                       isGroup: isGroup,
                     ),
@@ -504,7 +528,7 @@ class ConversationTile extends StatelessWidget {
                                   children: [
                                     Flexible(
                                       child: Text(
-                                        chatName,
+                                        effectiveTileName,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
@@ -524,14 +548,24 @@ class ConversationTile extends StatelessWidget {
                                                   m.userId != currentUserId &&
                                                   isOfficialSystemAccount(
                                                     m.username,
-                                                    displayName: chatName,
+                                                    displayName: effectiveTileName,
                                                     isBot: m.isBot,
                                                   ),
                                             )))
                                       const OfficialVerifiedBadge()
-                                    else if (!isGroup &&
-                                        chat.members.any((m) => m.isBot))
-                                      const BotBadge(),
+                                    else ...[
+                                      if (!isGroup &&
+                                          (chat.permissions.isVerified ||
+                                              chat.members.any(
+                                                (m) =>
+                                                    m.userId != currentUserId &&
+                                                    m.isVerified,
+                                              )))
+                                        const VerifiedBadge(),
+                                      if (!isGroup &&
+                                          chat.members.any((m) => m.isBot))
+                                        const BotBadge(),
+                                    ],
                                   ],
                                 ),
                               ),

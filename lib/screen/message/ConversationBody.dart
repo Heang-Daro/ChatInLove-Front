@@ -1,14 +1,20 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/model/Response/LiveLocationSessionModel.dart';
 import 'package:love_in_chat/model/Response/MessageResponse.dart';
+import 'package:love_in_chat/model/Response/UserResponse.dart';
 import 'package:love_in_chat/model/emun/ConversationType.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/screen/UserProfileScreen.dart';
 import 'package:love_in_chat/screen/message/ProfileShareMessageCard.dart';
+import 'package:love_in_chat/service/BotService.dart';
 import 'package:love_in_chat/service/ProfileShareService.dart';
+import 'package:love_in_chat/theme/app_colors.dart';
+import 'package:love_in_chat/util/BotBadge.dart';
 import 'package:love_in_chat/screen/message/CallMessageBubble.dart';
 import 'package:love_in_chat/screen/message/FileMessageBubble.dart';
 import 'package:love_in_chat/screen/message/GroupCallMessageCard.dart';
@@ -96,6 +102,126 @@ class _ConversationBodyState extends State<ConversationBody> {
     return trimmed.startsWith('/') ||
         trimmed.startsWith('http://') ||
         trimmed.startsWith('https://');
+  }
+
+  static const List<Color> _groupSenderPaletteLight = [
+    Color(0xFFE11D48), // Rose
+    Color(0xFF7C3AED), // Violet
+    Color(0xFF0284C7), // Sky Blue
+    Color(0xFF059669), // Emerald
+    Color(0xFFD97706), // Amber
+    Color(0xFFDB2777), // Pink
+    Color(0xFF4F46E5), // Indigo
+    Color(0xFF0D9488), // Teal
+    Color(0xFFEA580C), // Orange
+    Color(0xFF9333EA), // Purple
+  ];
+
+  static const List<Color> _groupSenderPaletteDark = [
+    Color(0xFFFB7185), // Rose 400
+    Color(0xFFA78BFA), // Violet 400
+    Color(0xFF38BDF8), // Sky 400
+    Color(0xFF34D399), // Emerald 400
+    Color(0xFFFBBF24), // Amber 400
+    Color(0xFFF472B6), // Pink 400
+    Color(0xFF818CF8), // Indigo 400
+    Color(0xFF2DD4BF), // Teal 400
+    Color(0xFFFB923C), // Orange 400
+    Color(0xFFC084FC), // Purple 400
+  ];
+
+  Color _groupSenderColor(
+    String senderId, {
+    bool isBot = false,
+    bool isDark = false,
+  }) {
+    if (isBot) {
+      return isDark ? const Color(0xFFF472B6) : AppColors.primary;
+    }
+    final palette = isDark ? _groupSenderPaletteDark : _groupSenderPaletteLight;
+    if (senderId.isEmpty) return palette.first;
+    int hash = 2166136261;
+    for (final code in senderId.codeUnits) {
+      hash ^= code;
+      hash = (hash * 16777619) & 0x7fffffff;
+    }
+    return palette[hash % palette.length];
+  }
+
+  Widget _buildGroupSenderAvatar({
+    required BuildContext context,
+    required String senderId,
+    required String senderName,
+    required String username,
+    required String? avatarUrl,
+    required bool isBot,
+    required bool isVerified,
+    required Color senderColor,
+  }) {
+    final trimmedUrl = avatarUrl?.trim();
+    final hasUrl = trimmedUrl != null && trimmedUrl.isNotEmpty;
+    final initial = senderName.trim().isNotEmpty
+        ? senderName.trim()[0].toUpperCase()
+        : '?';
+
+    return GestureDetector(
+      onTap: () {
+        final user = UserResponse(
+          id: senderId,
+          username: username,
+          displayName: senderName,
+          email: '',
+          profileImageUrl: avatarUrl,
+          isBot: isBot,
+          isVerified: isVerified,
+        );
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => UserProfileScreen.visitor(user: user),
+          ),
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.all(1.5),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: senderColor.withValues(alpha: 0.55),
+            width: 1.5,
+          ),
+        ),
+        child: CircleAvatar(
+          radius: 13.5,
+          backgroundColor: senderColor.withValues(alpha: 0.16),
+          child: hasUrl
+              ? ClipOval(
+                  child: Image.network(
+                    resolveFileUrl(trimmedUrl),
+                    width: 27,
+                    height: 27,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => Text(
+                      initial,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: senderColor,
+                      ),
+                    ),
+                  ),
+                )
+              : Text(
+                  initial,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: senderColor,
+                  ),
+                ),
+        ),
+      ),
+    );
   }
 
   Widget _buildPendingMediaContent(MessageResponse message, bool isMe) {
@@ -728,6 +854,63 @@ class _ConversationBodyState extends State<ConversationBody> {
               final messageIndex = typingUser != null ? index - 1 : index;
               final message = messages[messageIndex];
               final bool isMe = message.senderId == currentUserId;
+              final activeConvo = convoProvider.activeConversationId != null
+                  ? convoProvider
+                      .findConversation(convoProvider.activeConversationId!)
+                  : null;
+              final bool isGroupConvo =
+                  activeConvo?.type == ConversationType.GROUP;
+              final bool showGroupSenderInfo =
+                  isGroupConvo && !isMe && message.type != MessageType.SYSTEM;
+
+              final prevAbove = messageIndex + 1 < messages.length
+                  ? messages[messageIndex + 1]
+                  : null;
+              final nextBelow =
+                  messageIndex - 1 >= 0 ? messages[messageIndex - 1] : null;
+              final bool showGroupSenderName =
+                  showGroupSenderInfo &&
+                  (prevAbove == null ||
+                      prevAbove.type == MessageType.SYSTEM ||
+                      prevAbove.senderId != message.senderId);
+              final bool showGroupSenderAvatar =
+                  showGroupSenderInfo &&
+                  (nextBelow == null ||
+                      nextBelow.type == MessageType.SYSTEM ||
+                      nextBelow.senderId != message.senderId);
+
+              final senderMember = (showGroupSenderInfo && activeConvo != null)
+                  ? activeConvo.members
+                      .where((m) => m.userId == message.senderId)
+                      .firstOrNull
+                  : null;
+              final bool isSenderBot = senderMember?.isBot == true;
+              final bool isSenderVerified = senderMember?.isVerified == true;
+              final String? cachedBotTitle = isSenderBot
+                  ? BotService.cachedBotName(
+                      userId: senderMember!.userId,
+                      username: senderMember.username,
+                    )
+                  : null;
+              final String groupSenderName = (cachedBotTitle != null &&
+                      cachedBotTitle.isNotEmpty)
+                  ? cachedBotTitle
+                  : (senderMember?.effectiveName ??
+                      (message.senderUsername.isNotEmpty
+                          ? message.senderUsername
+                          : 'Member'));
+              final double effectiveBubbleMaxWidth = showGroupSenderInfo
+                  ? (bubbleMaxWidth - 38).clamp(180.0, bubbleMaxWidth)
+                  : bubbleMaxWidth;
+              final bool isDarkTheme =
+                  Theme.of(context).brightness == Brightness.dark;
+              final Color? groupSenderColor = showGroupSenderInfo
+                  ? _groupSenderColor(
+                      message.senderId,
+                      isBot: isSenderBot,
+                      isDark: isDarkTheme,
+                    )
+                  : null;
 
               final Widget messageWidget;
               if (message.type == MessageType.SYSTEM) {
@@ -778,8 +961,67 @@ class _ConversationBodyState extends State<ConversationBody> {
                       alignment: isMe
                           ? Alignment.centerRight
                           : Alignment.centerLeft,
-                      child: Builder(
-                        builder: (bubbleContext) => GestureDetector(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          if (showGroupSenderInfo) ...[
+                            if (showGroupSenderAvatar)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: _buildGroupSenderAvatar(
+                                  context: context,
+                                  senderId: message.senderId,
+                                  senderName: groupSenderName,
+                                  username: senderMember?.username ??
+                                      message.senderUsername,
+                                  avatarUrl: senderMember?.profileImageUrl,
+                                  isBot: isSenderBot,
+                                  isVerified: isSenderVerified,
+                                  senderColor: groupSenderColor!,
+                                ),
+                              )
+                            else
+                              const SizedBox(width: 30),
+                            const SizedBox(width: 8),
+                          ],
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: isMe
+                                  ? CrossAxisAlignment.end
+                                  : CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (showGroupSenderName)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      left: 6,
+                                      bottom: 2,
+                                      top: 4,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            groupSenderName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: groupSenderColor,
+                                            ),
+                                          ),
+                                        ),
+                                        if (isSenderVerified)
+                                          const VerifiedBadge(size: 13),
+                                        if (isSenderBot) const BotBadge(),
+                                      ],
+                                    ),
+                                  ),
+                                Builder(
+                                  builder: (bubbleContext) => GestureDetector(
                           onTap: message.isFailed && isMe
                               ? () => convoProvider.retrySendMessage(
                                     authProvider,
@@ -804,7 +1046,7 @@ class _ConversationBodyState extends State<ConversationBody> {
                                     vertical: 10,
                                   ),
                             constraints: BoxConstraints(
-                              maxWidth: bubbleMaxWidth,
+                              maxWidth: effectiveBubbleMaxWidth,
                             ),
                             decoration: BoxDecoration(
                               gradient: isMe && !isMedia
@@ -822,7 +1064,16 @@ class _ConversationBodyState extends State<ConversationBody> {
                                       end: Alignment.bottomRight,
                                     )
                                   : null,
-                              color: isMe ? null : Theme.of(context).cardColor,
+                              color: isMe
+                                  ? null
+                                  : (groupSenderColor != null
+                                      ? Color.alphaBlend(
+                                          groupSenderColor.withValues(
+                                            alpha: isDarkTheme ? 0.13 : 0.07,
+                                          ),
+                                          Theme.of(context).cardColor,
+                                        )
+                                      : Theme.of(context).cardColor),
                               borderRadius: BorderRadius.only(
                                 topLeft: const Radius.circular(18),
                                 topRight: const Radius.circular(18),
@@ -832,7 +1083,12 @@ class _ConversationBodyState extends State<ConversationBody> {
                               border: isMe
                                   ? null
                                   : Border.all(
-                                      color: Colors.pink.withValues(alpha: 0.15),
+                                      color: (groupSenderColor ?? Colors.pink)
+                                          .withValues(
+                                        alpha: groupSenderColor != null
+                                            ? (isDarkTheme ? 0.38 : 0.28)
+                                            : 0.15,
+                                      ),
                                     ),
                               boxShadow: [
                                 BoxShadow(
@@ -959,6 +1215,11 @@ class _ConversationBodyState extends State<ConversationBody> {
                           ),
                         ),
                       ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                     ),
                     if (!isMe &&
                         message.metadata?.buttons != null &&
