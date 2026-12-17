@@ -709,10 +709,13 @@ class _LoginScreenState extends State<LoginScreen> {
       child: Scaffold(
         backgroundColor: Colors.transparent,
         extendBodyBehindAppBar: true,
+        extendBody: true,
         appBar: AppBar(
           backgroundColor: Colors.transparent,
           elevation: 0,
           scrolledUnderElevation: 0,
+          surfaceTintColor: Colors.transparent,
+          systemOverlayStyle: welcomeSystemOverlayStyle(context),
           leading: IconButton(
             tooltip: 'Back',
             onPressed: busy ? null : () => _handleBackPress(authProvider, lang),

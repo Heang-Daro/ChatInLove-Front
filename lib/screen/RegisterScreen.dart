@@ -287,9 +287,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
     return Scaffold(
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
+      extendBody: true,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
+        scrolledUnderElevation: 0,
+        surfaceTintColor: Colors.transparent,
+        systemOverlayStyle: welcomeSystemOverlayStyle(context),
         leading: IconButton(
           tooltip: 'Back',
           onPressed: busy ? null : () => Navigator.maybePop(context),
@@ -298,7 +302,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
       ),
       body: WelcomeBackground(
         child: SafeArea(
-          top: false,
           child: Center(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),

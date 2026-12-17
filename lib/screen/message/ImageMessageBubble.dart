@@ -16,11 +16,15 @@ import '../../util/AnimatedComponents.dart';
 class ImageMessageBubble extends StatefulWidget {
   final MessageResponse message;
   final bool isMe;
+  final Uint8List? localBytes;
+  final File? localFile;
 
   const ImageMessageBubble({
     super.key,
     required this.message,
     required this.isMe,
+    this.localBytes,
+    this.localFile,
   });
 
   @override
@@ -52,6 +56,17 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
   }
 
   void _syncEncryptedMediaIfNeeded() {
+    if ((widget.localBytes != null && widget.localBytes!.isNotEmpty) ||
+        (!kIsWeb && widget.localFile != null)) {
+      _decryptedFile = null;
+      _webBytes = null;
+      _loading = false;
+      _failed = false;
+      _errorText = null;
+      _resolvedSignature = null;
+      return;
+    }
+
     if (!widget.message.isEncrypted) {
       _decryptedFile = null;
       _webBytes = null;
@@ -161,6 +176,14 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
   }
 
   Widget _buildFullscreenImage(Map<String, String>? headers) {
+    if (widget.localBytes != null && widget.localBytes!.isNotEmpty) {
+      return Image.memory(widget.localBytes!, fit: BoxFit.contain);
+    }
+    if (!kIsWeb &&
+        widget.localFile != null &&
+        widget.localFile!.existsSync()) {
+      return Image.file(widget.localFile!, fit: BoxFit.contain);
+    }
     if (widget.message.isEncrypted) {
       if (kIsWeb && _webBytes != null) {
         return Image.memory(_webBytes!, fit: BoxFit.contain);
@@ -196,6 +219,51 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
   }
 
   Widget _buildThumbnail(Map<String, String>? headers) {
+    final hasLocalBytes =
+        widget.localBytes != null && widget.localBytes!.isNotEmpty;
+    final hasLocalFile =
+        !kIsWeb && widget.localFile != null && widget.localFile!.existsSync();
+    if (hasLocalBytes || hasLocalFile) {
+      final Widget localImg = hasLocalBytes
+          ? Image.memory(
+              widget.localBytes!,
+              width: 250,
+              height: 200,
+              fit: BoxFit.cover,
+            )
+          : Image.file(
+              widget.localFile!,
+              width: 250,
+              height: 200,
+              fit: BoxFit.cover,
+            );
+      return GestureDetector(
+        onTap: () => _openFullscreen(headers),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            localImg,
+            if (widget.message.isSending)
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  shape: BoxShape.circle,
+                ),
+                child: const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    color: Colors.white,
+                    strokeWidth: 2.2,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
     if (!widget.message.isEncrypted) {
       return GestureDetector(
         onTap: () => _openFullscreen(headers),

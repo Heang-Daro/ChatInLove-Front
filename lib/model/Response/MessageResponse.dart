@@ -209,6 +209,7 @@ class MessageResponse {
   final MessageMetadata? metadata;
   final List<MessageReactionResponse>? reactions;
   final ReplyToMessageSummary? replyToMessage;
+  final List<String> mentionedUserIds;
 
   bool get isSending => sendStatus == MessageSendStatus.sending;
   bool get isFailed => sendStatus == MessageSendStatus.failed;
@@ -238,6 +239,7 @@ class MessageResponse {
     this.metadata,
     this.reactions,
     this.replyToMessage,
+    this.mentionedUserIds = const [],
   });
 
   EncryptedMediaDescriptor? get encryptedMediaDescriptor {
@@ -281,6 +283,7 @@ class MessageResponse {
     MessageMetadata? metadata,
     List<MessageReactionResponse>? reactions,
     ReplyToMessageSummary? replyToMessage,
+    List<String>? mentionedUserIds,
     bool clearSendError = false,
   }) {
     return MessageResponse(
@@ -307,6 +310,7 @@ class MessageResponse {
       metadata: metadata ?? this.metadata,
       reactions: reactions ?? this.reactions,
       replyToMessage: replyToMessage ?? this.replyToMessage,
+      mentionedUserIds: mentionedUserIds ?? this.mentionedUserIds,
     );
   }
 
@@ -426,6 +430,12 @@ class MessageResponse {
           : null,
       reactions: parsedReactions,
       replyToMessage: parsedReplyTo,
+      mentionedUserIds: json['mentionedUserIds'] is List
+          ? (json['mentionedUserIds'] as List)
+              .map((e) => e.toString())
+              .where((e) => e.isNotEmpty)
+              .toList()
+          : const [],
     );
   }
 
@@ -458,6 +468,7 @@ class MessageResponse {
       if (reactions != null)
         'reactions': reactions!.map((r) => r.toJson()).toList(),
       if (replyToMessage != null) 'replyToMessage': replyToMessage!.toJson(),
+      if (mentionedUserIds.isNotEmpty) 'mentionedUserIds': mentionedUserIds,
     };
   }
 }

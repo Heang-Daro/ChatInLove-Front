@@ -14,27 +14,56 @@ class BotService {
   static final ValueNotifier<int> botNamesVersion = ValueNotifier<int>(0);
   static final Map<String, String> _botNamesByUserId = {};
   static final Map<String, String> _botNamesByUsername = {};
+  static final Map<String, BotResponse> _botsByUserId = {};
+  static final Map<String, BotResponse> _botsByUsername = {};
   static Future<void>? _warmFuture;
 
   static void cacheBots(Iterable<BotResponse> bots) {
     bool changed = false;
     for (final bot in bots) {
       final name = bot.name.trim();
-      if (name.isEmpty) continue;
       final uid = bot.botUserId.trim();
-      if (uid.isNotEmpty && _botNamesByUserId[uid] != name) {
-        _botNamesByUserId[uid] = name;
-        changed = true;
-      }
       final uname = bot.username.trim().toLowerCase();
-      if (uname.isNotEmpty && _botNamesByUsername[uname] != name) {
-        _botNamesByUsername[uname] = name;
-        changed = true;
+      if (uid.isNotEmpty) {
+        if (_botsByUserId[uid]?.commands.length != bot.commands.length ||
+            _botsByUserId[uid]?.name != bot.name) {
+          changed = true;
+        }
+        _botsByUserId[uid] = bot;
+        if (name.isNotEmpty && _botNamesByUserId[uid] != name) {
+          _botNamesByUserId[uid] = name;
+          changed = true;
+        }
+      }
+      if (uname.isNotEmpty) {
+        if (_botsByUsername[uname]?.commands.length != bot.commands.length ||
+            _botsByUsername[uname]?.name != bot.name) {
+          changed = true;
+        }
+        _botsByUsername[uname] = bot;
+        if (name.isNotEmpty && _botNamesByUsername[uname] != name) {
+          _botNamesByUsername[uname] = name;
+          changed = true;
+        }
       }
     }
     if (changed) {
       botNamesVersion.value++;
     }
+  }
+
+  static BotResponse? cachedBot({String? userId, String? username}) {
+    final uid = userId?.trim() ?? '';
+    if (uid.isNotEmpty) {
+      final byId = _botsByUserId[uid];
+      if (byId != null) return byId;
+    }
+    final uname = username?.trim().toLowerCase() ?? '';
+    if (uname.isNotEmpty) {
+      final byUname = _botsByUsername[uname];
+      if (byUname != null) return byUname;
+    }
+    return null;
   }
 
   static String? cachedBotName({String? userId, String? username}) {

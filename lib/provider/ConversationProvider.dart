@@ -2049,6 +2049,16 @@ class ConversationProvider extends ChangeNotifier {
     _outgoingQueue.removeFailedMessage(messageId, _currentMessages);
   }
 
+  Uint8List? pendingBytesFor(String messageId) {
+    final bytes = _outgoingQueue.getPending(messageId)?.bytes;
+    if (bytes == null || bytes.isEmpty) return null;
+    return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+  }
+
+  File? pendingFileFor(String messageId) {
+    return _outgoingQueue.getPending(messageId)?.file;
+  }
+
   Future<bool> retrySendMessage(
     AuthProvider authProvider,
     String messageId,
@@ -2137,6 +2147,7 @@ class ConversationProvider extends ChangeNotifier {
     String? callbackData,
     MessageMetadata? metadata,
     String? replyToMessageId,
+    List<String>? mentionedUserIds,
     bool forceE2eeEncrypt = false,
   }) async {
     _errorMessage = null;
@@ -2157,6 +2168,33 @@ class ConversationProvider extends ChangeNotifier {
     );
 
     try {
+      final convForMentions = await _resolveConversationForSend(
+        authProvider,
+        conversationId,
+      );
+      final resolvedMentionIds = <String>{
+        if (mentionedUserIds != null)
+          ...mentionedUserIds.where((id) => id.trim().isNotEmpty),
+      };
+      if (type == MessageType.TEXT && convForMentions != null) {
+        final mentionMatches = RegExp(
+          r'(?<![A-Za-z0-9_])@([A-Za-z0-9_.-]+)',
+        ).allMatches(content);
+        if (mentionMatches.isNotEmpty) {
+          final byUsername = {
+            for (final m in convForMentions.members)
+              if (m.leftAt == null && m.username.trim().isNotEmpty)
+                m.username.trim().toLowerCase(): m.userId,
+          };
+          for (final match in mentionMatches) {
+            final uid = byUsername[match[1]!.toLowerCase()];
+            if (uid != null && uid.isNotEmpty) {
+              resolvedMentionIds.add(uid);
+            }
+          }
+        }
+      }
+
       final Map<String, dynamic> bodyPayload = {
         "content": content,
         "messageType": type.name,
@@ -2165,6 +2203,8 @@ class ConversationProvider extends ChangeNotifier {
           "callbackData": callbackData,
         if (effectiveReplyId != null && effectiveReplyId.isNotEmpty)
           "replyToMessageId": effectiveReplyId,
+        if (resolvedMentionIds.isNotEmpty)
+          "mentionedUserIds": resolvedMentionIds.toList(),
         if (metadata != null && metadata.toJson().isNotEmpty)
           "metadata": metadata.toJson(),
       };

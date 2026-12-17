@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:provider/provider.dart';
 import 'package:love_in_chat/api/api.dart';
 import 'package:love_in_chat/data/repositories/chat_repository.dart';
@@ -1063,6 +1064,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     isDarkAppBar ? Colors.white : Colors.black87;
 
                 final mainAppBar = AppBar(
+                  systemOverlayStyle: kIsWeb
+                      ? SystemUiOverlayStyle(
+                          statusBarColor: activeAppBarColor,
+                          statusBarIconBrightness: isDarkAppBar
+                              ? Brightness.light
+                              : Brightness.dark,
+                          statusBarBrightness: isDarkAppBar
+                              ? Brightness.dark
+                              : Brightness.light,
+                        )
+                      : null,
                   backgroundColor: activeAppBarColor.withValues(
                     alpha: isDarkAppBar ? 0.72 : 0.78,
                   ),

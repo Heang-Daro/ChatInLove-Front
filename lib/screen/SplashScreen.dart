@@ -1,6 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../util/WelcomeBackground.dart';
 
 class AnimatedSplashScreen extends StatefulWidget {
   const AnimatedSplashScreen({super.key});
@@ -80,7 +83,12 @@ class _AnimatedSplashScreenState extends State<AnimatedSplashScreen>
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Scaffold(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: welcomeSystemOverlayStyle(context),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        extendBodyBehindAppBar: true,
+        extendBody: true,
       body: Container(
         width: double.infinity,
         height: double.infinity,
@@ -90,7 +98,7 @@ class _AnimatedSplashScreenState extends State<AnimatedSplashScreen>
             end: Alignment.bottomRight,
             colors: isDark
                 ? const [
-                    Color(0xFF1B0F17),
+                    Color(0xFF1A0B14),
                     Color(0xFF28121E),
                     Color(0xFF140A12),
                   ]
@@ -285,6 +293,7 @@ class _AnimatedSplashScreenState extends State<AnimatedSplashScreen>
             ),
           ],
         ),
+      ),
       ),
     );
   }

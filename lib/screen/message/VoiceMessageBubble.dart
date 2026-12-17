@@ -19,6 +19,7 @@ import 'package:love_in_chat/service/ResumableDownloader.dart';
 ///  - error + retry state
 class VoiceMessageBubble extends StatefulWidget {
   final String audioUrl;
+  final Uint8List? localBytes;
   final bool isMe;
 
   /// Optional: known duration (e.g. from your backend) so it shows before play.
@@ -34,6 +35,7 @@ class VoiceMessageBubble extends StatefulWidget {
   const VoiceMessageBubble({
     super.key,
     required this.audioUrl,
+    this.localBytes,
     required this.isMe,
     this.initialDuration,
     this.waveform,
@@ -149,6 +151,11 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
   }
 
   Future<Source> _resolveAudioSource(String resolvedUrl) async {
+    final pendingBytes = widget.localBytes;
+    if (pendingBytes != null && pendingBytes.isNotEmpty) {
+      return BytesSource(pendingBytes);
+    }
+
     AuthProvider? auth;
     try {
       auth = Provider.of<AuthProvider>(context, listen: false);

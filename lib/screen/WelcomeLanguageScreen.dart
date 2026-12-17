@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../provider/LanguageProvider.dart';
@@ -55,8 +56,13 @@ class _WelcomeLanguageScreenState extends State<WelcomeLanguageScreen>
     final colors = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Scaffold(
-      body: WelcomeBackground(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: welcomeSystemOverlayStyle(context),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        extendBodyBehindAppBar: true,
+        extendBody: true,
+        body: WelcomeBackground(
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(
@@ -237,6 +243,7 @@ class _WelcomeLanguageScreenState extends State<WelcomeLanguageScreen>
             ),
           ),
         ),
+      ),
       ),
     );
   }

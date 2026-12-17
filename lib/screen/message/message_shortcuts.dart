@@ -343,12 +343,16 @@ class FormattedMessageText extends StatelessWidget {
   final String text;
   final TextStyle? style;
   final bool isMe;
+  final ValueChanged<String>? onMentionTap;
+  final String Function(String username)? mentionDisplayResolver;
 
   const FormattedMessageText(
     this.text, {
     super.key,
     this.style,
     this.isMe = false,
+    this.onMentionTap,
+    this.mentionDisplayResolver,
   });
 
   /// Parse text for code blocks ```code```, inline code `code`,
@@ -363,7 +367,15 @@ class FormattedMessageText extends StatelessWidget {
     }
 
     return Text.rich(
-      TextSpan(children: _parseInlineMarkdown(text, baseStyle, isMe: isMe)),
+      TextSpan(
+        children: _parseInlineMarkdown(
+          text,
+          baseStyle,
+          isMe: isMe,
+          onMentionTap: onMentionTap,
+          mentionDisplayResolver: mentionDisplayResolver,
+        ),
+      ),
     );
   }
 
@@ -378,7 +390,15 @@ class FormattedMessageText extends StatelessWidget {
         widgets.add(_TelegramCodeBlock(code: part.trim(), isMe: isMe));
       } else if (part.isNotEmpty) {
         widgets.add(Text.rich(
-          TextSpan(children: _parseInlineMarkdown(part, base, isMe: isMe)),
+          TextSpan(
+            children: _parseInlineMarkdown(
+              part,
+              base,
+              isMe: isMe,
+              onMentionTap: onMentionTap,
+              mentionDisplayResolver: mentionDisplayResolver,
+            ),
+          ),
         ));
       }
     }
@@ -390,7 +410,13 @@ class FormattedMessageText extends StatelessWidget {
     );
   }
 
-  static List<InlineSpan> _parseInlineMarkdown(String s, TextStyle base, {bool isMe = false}) {
+  static List<InlineSpan> _parseInlineMarkdown(
+    String s,
+    TextStyle base, {
+    bool isMe = false,
+    ValueChanged<String>? onMentionTap,
+    String Function(String username)? mentionDisplayResolver,
+  }) {
     final spans = <InlineSpan>[];
 
     // Regex for:
@@ -399,8 +425,9 @@ class FormattedMessageText extends StatelessWidget {
     // 3: *italic*
     // 4: ~~strikethrough~~
     // 5: `inline code`
+    // 6: @mention
     final regex = RegExp(
-      r'\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|~~(.+?)~~|`(.+?)`',
+      r'\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|~~(.+?)~~|`(.+?)`|(?<![A-Za-z0-9_])@([A-Za-z0-9_.-]+)',
       dotAll: true,
     );
 
@@ -458,6 +485,46 @@ class FormattedMessageText extends StatelessWidget {
         spans.add(WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: _TelegramInlineCode(code: m[5]!, isMe: isMe),
+        ));
+      } else if (m[6] != null) {
+        final mentionUsername = m[6]!;
+        final resolvedName =
+            mentionDisplayResolver?.call(mentionUsername).trim();
+        final label = (resolvedName != null && resolvedName.isNotEmpty)
+            ? '@$resolvedName'
+            : '@$mentionUsername';
+        final pillColor = isMe
+            ? Colors.white.withValues(alpha: 0.22)
+            : const Color(0xFFFF2A7A).withValues(alpha: 0.12);
+        final textColor = isMe ? Colors.white : const Color(0xFFFF2A7A);
+
+        spans.add(WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: GestureDetector(
+            onTap: onMentionTap != null
+                ? () => onMentionTap(mentionUsername)
+                : null,
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 1),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: pillColor,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: textColor.withValues(alpha: isMe ? 0.35 : 0.25),
+                  width: 0.8,
+                ),
+              ),
+              child: Text(
+                label,
+                style: base.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: textColor,
+                  height: 1.2,
+                ),
+              ),
+            ),
+          ),
         ));
       }
 

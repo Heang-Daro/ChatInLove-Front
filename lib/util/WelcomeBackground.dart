@@ -1,6 +1,21 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+/// Shared system overlay style for welcome/auth screens so dark mode matches
+/// `#1A0B14` on Web/PWA (instead of pink) and stays transparent on native.
+SystemUiOverlayStyle welcomeSystemOverlayStyle(BuildContext context) {
+  final isDark = Theme.of(context).brightness == Brightness.dark;
+  return SystemUiOverlayStyle(
+    statusBarColor: kIsWeb
+        ? (isDark ? const Color(0xFF1A0B14) : Colors.white)
+        : Colors.transparent,
+    statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+    statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+  );
+}
 
 class WelcomeBackground extends StatefulWidget {
   final Widget? child;
@@ -51,7 +66,22 @@ class _WelcomeBackgroundState extends State<WelcomeBackground>
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final backgroundPainter = Container(
-      color: colors.surface,
+      width: double.infinity,
+      height: double.infinity,
+      decoration: BoxDecoration(
+        color: isDark ? null : colors.surface,
+        gradient: isDark
+            ? const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0xFF1A0B14),
+                  Color(0xFF19131D),
+                  Color(0xFF140A12),
+                ],
+              )
+            : null,
+      ),
       child: RepaintBoundary(
         child: AnimatedBuilder(
           animation: _bgController,
@@ -75,7 +105,7 @@ class _WelcomeBackgroundState extends State<WelcomeBackground>
     return Stack(
       fit: StackFit.expand,
       children: [
-        backgroundPainter,
+        Positioned.fill(child: backgroundPainter),
         widget.child!,
       ],
     );

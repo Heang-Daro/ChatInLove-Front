@@ -142,6 +142,9 @@ class _MyAppState extends State<MyApp> {
     return MaterialApp(
       navigatorKey: navigatorKey, // ប្រាកដថា CallKitService មាន navigatorKey នេះ
       title: 'In Love',
+      color: _themeMode == ThemeMode.light
+          ? Colors.white
+          : const Color(0xFF1A0B14),
       locale: languageProvider.locale,
       debugShowCheckedModeBanner: false,
       builder: (context, child) {

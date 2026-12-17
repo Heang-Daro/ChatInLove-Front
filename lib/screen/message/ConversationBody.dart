@@ -224,6 +224,157 @@ class _ConversationBodyState extends State<ConversationBody> {
     );
   }
 
+  Widget _buildQuotedReply(
+    BuildContext context,
+    MessageResponse message,
+    bool isMe,
+    bool isDark, {
+    bool isMedia = false,
+  }) {
+    final reply = message.replyToMessage;
+    if (reply == null) return const SizedBox.shrink();
+
+    final cachedBot = BotService.cachedBotName(
+      userId: reply.senderId,
+      username: reply.senderUsername,
+    );
+    final senderLabel = (cachedBot != null && cachedBot.isNotEmpty)
+        ? cachedBot
+        : (reply.senderUsername.isNotEmpty ? reply.senderUsername : 'Message');
+
+    final previewText = reply.content.trim().isNotEmpty
+        ? reply.content.trim()
+        : reply.type.name;
+
+    return Container(
+      width: double.infinity,
+      margin: isMedia
+          ? const EdgeInsets.fromLTRB(8, 8, 8, 6)
+          : const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: isMe
+            ? Colors.black.withValues(alpha: 0.18)
+            : (isDark ? Colors.black26 : Colors.black.withValues(alpha: 0.05)),
+        borderRadius: BorderRadius.circular(10),
+        border: Border(
+          left: BorderSide(
+            color: isMe ? Colors.white : AppColors.primary,
+            width: 3,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            senderLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              color: isMe ? Colors.white : AppColors.primary,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            previewText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: isMe
+                  ? Colors.white70
+                  : (isDark ? Colors.grey.shade300 : Colors.black87),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReactions(
+    BuildContext context,
+    MessageResponse message,
+    bool isMe,
+    bool isDark, {
+    bool isMedia = false,
+  }) {
+    final reactions = message.reactions;
+    if (reactions == null || reactions.isEmpty) return const SizedBox.shrink();
+
+    final Map<String, List<String>> counts = {};
+    for (final r in reactions) {
+      counts.putIfAbsent(r.emoji, () => []).add(r.userId);
+    }
+
+    final auth = context.read<AuthProvider>();
+    final convo = context.read<ConversationProvider>();
+    final currentUserId = auth.currentUserId ?? '';
+
+    return Padding(
+      padding: isMedia
+          ? const EdgeInsets.fromLTRB(10, 6, 10, 4)
+          : const EdgeInsets.only(top: 6),
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: counts.entries.map((entry) {
+          final emoji = entry.key;
+          final userIds = entry.value;
+          final count = userIds.length;
+          final reactedByMe = userIds.contains(currentUserId);
+
+          return InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => convo.toggleReaction(auth, message.id, emoji),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+              decoration: BoxDecoration(
+                color: reactedByMe
+                    ? (isMe
+                        ? Colors.white.withValues(alpha: 0.28)
+                        : AppColors.primary.withValues(alpha: 0.16))
+                    : (isMe
+                        ? Colors.black.withValues(alpha: 0.15)
+                        : (isDark
+                            ? Colors.grey.shade800
+                            : Colors.grey.shade200)),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: reactedByMe
+                      ? (isMe ? Colors.white : AppColors.primary)
+                      : Colors.transparent,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(emoji, style: const TextStyle(fontSize: 12.5)),
+                  if (count > 1) ...[
+                    const SizedBox(width: 3),
+                    Text(
+                      '$count',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: isMe
+                            ? Colors.white
+                            : (isDark ? Colors.white70 : Colors.black87),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
   Widget _buildPendingMediaContent(MessageResponse message, bool isMe) {
     final IconData icon;
     final String label;
@@ -272,11 +423,19 @@ class _ConversationBodyState extends State<ConversationBody> {
     MessageResponse message,
     bool isMe,
   ) {
+    final convoProvider = context.read<ConversationProvider>();
+    final pendingBytes = convoProvider.pendingBytesFor(message.id);
+    final pendingFile = convoProvider.pendingFileFor(message.id);
+    final bool hasLocalImagePreview =
+        message.type == MessageType.IMAGE &&
+        !message.isFailed &&
+        (pendingBytes != null || pendingFile != null);
+
     final bool isPendingMedia =
         (message.isSending || message.isFailed) &&
-        (message.type == MessageType.IMAGE ||
+        ((message.type == MessageType.IMAGE && !hasLocalImagePreview) ||
             message.type == MessageType.VIDEO ||
-            message.type == MessageType.VOICE ||
+            (message.type == MessageType.VOICE && message.isFailed) ||
             message.type == MessageType.FILE) &&
         !_isUploadedMediaUrl(message.content);
     if (isPendingMedia) {
@@ -285,10 +444,19 @@ class _ConversationBodyState extends State<ConversationBody> {
 
     switch (message.type) {
       case MessageType.IMAGE:
-        return ImageMessageBubble(message: message, isMe: isMe);
+        return ImageMessageBubble(
+          message: message,
+          isMe: isMe,
+          localBytes: pendingBytes,
+          localFile: pendingFile,
+        );
 
       case MessageType.VOICE:
-        return VoiceMessageBubble(audioUrl: message.mediaUrl, isMe: isMe);
+        return VoiceMessageBubble(
+          audioUrl: message.mediaUrl,
+          localBytes: pendingBytes,
+          isMe: isMe,
+        );
 
       case MessageType.VIDEO:
         return VideoMessageBubble(
@@ -448,6 +616,59 @@ class _ConversationBodyState extends State<ConversationBody> {
                     : Theme.of(context).textTheme.bodyLarge?.color,
                 fontSize: 14.5,
               ),
+              mentionDisplayResolver: (username) {
+                final activeConvo = convoProvider.activeConversationId != null
+                    ? convoProvider
+                        .findConversation(convoProvider.activeConversationId!)
+                    : null;
+                final lower = username.trim().toLowerCase();
+                final member = activeConvo?.members
+                    .where((m) => m.username.trim().toLowerCase() == lower)
+                    .firstOrNull;
+                if (member == null) return username;
+                if (member.isBot) {
+                  final cached = BotService.cachedBotName(
+                    userId: member.userId,
+                    username: member.username,
+                  );
+                  if (cached != null && cached.isNotEmpty) return cached;
+                }
+                return member.effectiveName;
+              },
+              onMentionTap: (username) {
+                final activeConvo = convoProvider.activeConversationId != null
+                    ? convoProvider
+                        .findConversation(convoProvider.activeConversationId!)
+                    : null;
+                final lower = username.trim().toLowerCase();
+                final member = activeConvo?.members
+                    .where((m) => m.username.trim().toLowerCase() == lower)
+                    .firstOrNull;
+                if (member == null) return;
+                final cachedBot = member.isBot
+                    ? BotService.cachedBotName(
+                        userId: member.userId,
+                        username: member.username,
+                      )
+                    : null;
+                final user = UserResponse(
+                  id: member.userId,
+                  username: member.username,
+                  displayName: (cachedBot != null && cachedBot.isNotEmpty)
+                      ? cachedBot
+                      : member.effectiveName,
+                  email: '',
+                  profileImageUrl: member.profileImageUrl,
+                  isBot: member.isBot,
+                  isVerified: member.isVerified,
+                );
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => UserProfileScreen.visitor(user: user),
+                  ),
+                );
+              },
             ),
             MessageLinkPreviewCard(
               text: message.displayContent,
@@ -925,11 +1146,18 @@ class _ConversationBodyState extends State<ConversationBody> {
                     message.type == MessageType.VIDEO ||
                     message.type == MessageType.LIVE_LOCATION ||
                     isLocation;
+                final bool hasLocalImagePreview =
+                    message.type == MessageType.IMAGE &&
+                    !message.isFailed &&
+                    (convoProvider.pendingBytesFor(message.id) != null ||
+                        convoProvider.pendingFileFor(message.id) != null);
                 final bool isPendingUnuploadedMedia =
                     (message.isSending || message.isFailed) &&
-                    (message.type == MessageType.IMAGE ||
+                    ((message.type == MessageType.IMAGE &&
+                            !hasLocalImagePreview) ||
                         message.type == MessageType.VIDEO ||
-                        message.type == MessageType.VOICE ||
+                        (message.type == MessageType.VOICE &&
+                            message.isFailed) ||
                         message.type == MessageType.FILE) &&
                     !_isUploadedMediaUrl(message.content);
                 final bool isMedia = isMediaType && !isPendingUnuploadedMedia;
@@ -1102,7 +1330,21 @@ class _ConversationBodyState extends State<ConversationBody> {
                               crossAxisAlignment: CrossAxisAlignment.end,
                               mainAxisSize: MainAxisSize.min,
                               children: [
+                                _buildQuotedReply(
+                                  context,
+                                  message,
+                                  isMe,
+                                  isDarkTheme,
+                                  isMedia: isMedia,
+                                ),
                                 _buildMessageContent(context, message, isMe),
+                                _buildReactions(
+                                  context,
+                                  message,
+                                  isMe,
+                                  isDarkTheme,
+                                  isMedia: isMedia,
+                                ),
                                 if (message.metadata?.caption != null &&
                                     message.metadata!.caption!
                                         .trim()

@@ -4,8 +4,14 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:love_in_chat/api/api.dart';
+import 'package:love_in_chat/model/Response/BotResponse.dart';
+import 'package:love_in_chat/model/Response/ConversationMemberResponse.dart';
+import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/service/BotService.dart';
 import 'package:love_in_chat/service/speech_service.dart';
+import 'package:love_in_chat/util/BotBadge.dart';
 import 'message_shortcuts.dart';
 
 /// Chat input bar.
@@ -85,6 +91,14 @@ class _ConversationInputState extends State<ConversationInput>
   String? _query;    // text after '#', null when no '#' token at the cursor
   int _tokenStart = -1; // index of '#'
 
+  // "@" mention detection
+  String? _mentionQuery;
+  int _mentionTokenStart = -1;
+
+  // "/" bot command detection
+  String? _slashQuery;
+  int _slashTokenStart = -1;
+
   // Recording state
   bool _recording = false;
   final Stopwatch _stopwatch = Stopwatch();
@@ -137,6 +151,10 @@ class _ConversationInputState extends State<ConversationInput>
   // ───────────────────────── "#" shortcuts ─────────────────────────
 
   static final RegExp _hashToken = RegExp(r'(?:^|(?<=[\s{(]))#([A-Za-z]*)\d*$');
+  static final RegExp _mentionToken =
+      RegExp(r'(?:^|(?<=[\s(]))@([A-Za-z0-9_.-]*)$');
+  static final RegExp _slashToken =
+      RegExp(r'(?:^|(?<=[\s(]))/([A-Za-z0-9_]*)$');
 
   void _onTextChanged() {
     final c = widget.controller;
@@ -144,6 +162,10 @@ class _ConversationInputState extends State<ConversationInput>
 
     String? q;
     var start = -1;
+    String? mq;
+    var mStart = -1;
+    String? sq;
+    var sStart = -1;
 
     final sel = c.selection;
     if (sel.isValid && sel.isCollapsed && sel.baseOffset <= c.text.length) {
@@ -153,15 +175,373 @@ class _ConversationInputState extends State<ConversationInput>
         q = m[1]!;
         start = before.lastIndexOf('#');
       }
+      final mm = _mentionToken.firstMatch(before);
+      if (mm != null) {
+        mq = mm[1]!;
+        mStart = before.lastIndexOf('@');
+      }
+      final sm = _slashToken.firstMatch(before);
+      if (sm != null) {
+        sq = sm[1]!;
+        sStart = before.lastIndexOf('/');
+      }
     }
 
-    if (hasTextNow != _hasText || q != _query || start != _tokenStart) {
+    if (hasTextNow != _hasText ||
+        q != _query ||
+        start != _tokenStart ||
+        mq != _mentionQuery ||
+        mStart != _mentionTokenStart ||
+        sq != _slashQuery ||
+        sStart != _slashTokenStart) {
       setState(() {
         _hasText = hasTextNow;
         _query = q;
         _tokenStart = start;
+        _mentionQuery = mq;
+        _mentionTokenStart = mStart;
+        _slashQuery = sq;
+        _slashTokenStart = sStart;
       });
     }
+  }
+
+  void _insertSlashCommand(String command) {
+    final c = widget.controller;
+    final end = c.selection.baseOffset;
+    if (_slashTokenStart < 0 || end < _slashTokenStart) return;
+    final cleanCmd = command.startsWith('/') ? command.substring(1) : command;
+    final replacement = '/$cleanCmd ';
+    final newText = c.text.replaceRange(_slashTokenStart, end, replacement);
+    final cursorOffset = _slashTokenStart + replacement.length;
+
+    c.value = TextEditingValue(
+      text: newText,
+      selection:
+          TextSelection.collapsed(offset: cursorOffset.clamp(0, newText.length)),
+    );
+  }
+
+  void _triggerSlashCommandMenu() {
+    final c = widget.controller;
+    final text = c.text;
+    final sel = c.selection;
+    final offset =
+        sel.isValid ? sel.baseOffset.clamp(0, text.length) : text.length;
+    final needsSpace = offset > 0 && !RegExp(r'\s').hasMatch(text[offset - 1]);
+    final insert = needsSpace ? ' /' : '/';
+    final nextText = text.replaceRange(offset, offset, insert);
+    c.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: offset + insert.length),
+    );
+  }
+
+  List<({BotResponse bot, BotCommandItem cmd})> _commandsForActiveConvo(
+    ConversationProvider convo,
+  ) {
+    final activeId = convo.activeConversationId;
+    final activeConvo =
+        activeId != null ? convo.findConversation(activeId) : null;
+    if (activeConvo == null) return const [];
+
+    final results = <({BotResponse bot, BotCommandItem cmd})>[];
+    final seenBotIds = <String>{};
+    for (final m in activeConvo.members) {
+      if (m.leftAt != null || !m.isBot) continue;
+      final bot = BotService.cachedBot(
+        userId: m.userId,
+        username: m.username,
+      );
+      if (bot == null || bot.commands.isEmpty) continue;
+      if (!seenBotIds.add(bot.id)) continue;
+      for (final cmd in bot.commands) {
+        if (cmd.command.trim().isNotEmpty) {
+          results.add((bot: bot, cmd: cmd));
+        }
+      }
+    }
+    return results;
+  }
+
+  Widget _buildSlashCommandPanel(bool isDark, Color accent) {
+    if (_slashQuery == null || _recording) {
+      return const SizedBox.shrink(key: ValueKey('noSlashPanel'));
+    }
+
+    return ValueListenableBuilder<int>(
+      key: const ValueKey('slashPanel'),
+      valueListenable: BotService.botNamesVersion,
+      builder: (context, _, __) {
+        return Consumer<ConversationProvider>(
+          builder: (context, convo, _) {
+            final allCommands = _commandsForActiveConvo(convo);
+            if (allCommands.isEmpty) return const SizedBox.shrink();
+
+            final q = _slashQuery!.trim().toLowerCase();
+            final matches = q.isEmpty
+                ? allCommands
+                : allCommands.where((entry) {
+                    final c = entry.cmd.command.toLowerCase();
+                    final d = entry.cmd.description.toLowerCase();
+                    return c.contains(q) || d.contains(q);
+                  }).toList();
+
+            if (matches.isEmpty) return const SizedBox.shrink();
+
+            return TextFieldTapRegion(
+              child: Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 220),
+                margin: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF231D24) : Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: accent.withValues(alpha: 0.25)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 10,
+                      offset: const Offset(0, -2),
+                    ),
+                  ],
+                ),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  itemCount: matches.length,
+                  separatorBuilder: (_, __) => Divider(
+                    height: 1,
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.06)
+                        : Colors.black.withValues(alpha: 0.05),
+                  ),
+                  itemBuilder: (context, index) {
+                    final item = matches[index];
+                    final cmdName = item.cmd.command.startsWith('/')
+                        ? item.cmd.command.substring(1)
+                        : item.cmd.command;
+                    return ListTile(
+                      dense: true,
+                      visualDensity: VisualDensity.compact,
+                      leading: BotAvatar(
+                        profileImageUrl: item.bot.profileImageUrl,
+                        radius: 16,
+                      ),
+                      title: Row(
+                        children: [
+                          Text(
+                            '/$cmdName',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13.5,
+                              color: accent,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              item.bot.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: isDark ? Colors.white54 : Colors.black45,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      subtitle: item.cmd.description.trim().isNotEmpty
+                          ? Text(
+                              item.cmd.description.trim(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: isDark ? Colors.white70 : Colors.black54,
+                              ),
+                            )
+                          : null,
+                      onTap: () => _insertSlashCommand(cmdName),
+                    );
+                  },
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _insertMention(ConversationMemberResponse member) {
+    final c = widget.controller;
+    final end = c.selection.baseOffset;
+    if (_mentionTokenStart < 0 || end < _mentionTokenStart) return;
+    final replacement = '@${member.username} ';
+    final newText = c.text.replaceRange(_mentionTokenStart, end, replacement);
+    final cursorOffset = _mentionTokenStart + replacement.length;
+
+    c.value = TextEditingValue(
+      text: newText,
+      selection:
+          TextSelection.collapsed(offset: cursorOffset.clamp(0, newText.length)),
+    );
+  }
+
+  Widget _buildMentionPanel(bool isDark, Color accent) {
+    if (_mentionQuery == null || _recording) {
+      return const SizedBox.shrink(key: ValueKey('noMentionPanel'));
+    }
+
+    return Consumer<ConversationProvider>(
+      key: const ValueKey('mentionPanel'),
+      builder: (context, convo, _) {
+        final activeId = convo.activeConversationId;
+        final activeConvo =
+            activeId != null ? convo.findConversation(activeId) : null;
+        if (activeConvo == null) return const SizedBox.shrink();
+
+        final myId = context.read<AuthProvider>().currentUserId?.trim() ?? '';
+        final q = _mentionQuery!.trim().toLowerCase();
+
+        final matches = activeConvo.members.where((m) {
+          if (m.leftAt != null) return false;
+          if (m.userId.trim() == myId) return false;
+          if (q.isEmpty) return true;
+          final botName = m.isBot
+              ? (BotService.cachedBotName(
+                        userId: m.userId,
+                        username: m.username,
+                      ) ??
+                      '')
+                  .toLowerCase()
+              : '';
+          return m.username.toLowerCase().contains(q) ||
+              m.effectiveName.toLowerCase().contains(q) ||
+              botName.contains(q);
+        }).toList();
+
+        if (matches.isEmpty) return const SizedBox.shrink();
+
+        return TextFieldTapRegion(
+          child: Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(maxHeight: 220),
+            margin: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF231D24) : Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: accent.withValues(alpha: 0.25)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.08),
+                  blurRadius: 10,
+                  offset: const Offset(0, -2),
+                ),
+              ],
+            ),
+            child: ListView.separated(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: matches.length,
+              separatorBuilder: (_, __) => Divider(
+                height: 1,
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.06)
+                    : Colors.black.withValues(alpha: 0.05),
+              ),
+              itemBuilder: (context, index) {
+                final member = matches[index];
+                final cachedBot = member.isBot
+                    ? BotService.cachedBotName(
+                        userId: member.userId,
+                        username: member.username,
+                      )
+                    : null;
+                final displayName =
+                    (cachedBot != null && cachedBot.isNotEmpty)
+                        ? cachedBot
+                        : member.effectiveName;
+                final avatarUrl = member.profileImageUrl?.trim();
+                final hasAvatar = avatarUrl != null && avatarUrl.isNotEmpty;
+
+                return ListTile(
+                  dense: true,
+                  visualDensity: VisualDensity.compact,
+                  leading: member.isBot
+                      ? BotAvatar(
+                          profileImageUrl: member.profileImageUrl,
+                          radius: 17,
+                        )
+                      : CircleAvatar(
+                          radius: 17,
+                          backgroundColor: accent.withValues(alpha: 0.16),
+                          child: hasAvatar
+                              ? ClipOval(
+                                  child: Image.network(
+                                    resolveFileUrl(avatarUrl),
+                                    width: 34,
+                                    height: 34,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => Text(
+                                      displayName.isNotEmpty
+                                          ? displayName[0].toUpperCase()
+                                          : '?',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: accent,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : Text(
+                                  displayName.isNotEmpty
+                                      ? displayName[0].toUpperCase()
+                                      : '?',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: accent,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                        ),
+                  title: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                      if (member.isVerified) const VerifiedBadge(size: 14),
+                      if (member.isBot) const BotBadge(),
+                    ],
+                  ),
+                  subtitle: Text(
+                    '@${member.username}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: isDark ? Colors.white60 : Colors.black54,
+                    ),
+                  ),
+                  onTap: () => _insertMention(member),
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
   }
 
   void _insertShortcut(ShortcutKey k) {
@@ -642,6 +1022,16 @@ class _ConversationInputState extends State<ConversationInput>
           AnimatedSize(
             duration: const Duration(milliseconds: 150),
             alignment: Alignment.bottomCenter,
+            child: _buildSlashCommandPanel(isDark, accent),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 150),
+            alignment: Alignment.bottomCenter,
+            child: _buildMentionPanel(isDark, accent),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 150),
+            alignment: Alignment.bottomCenter,
             child: _buildShortcutPanel(isDark, accent),
           ),
           SafeArea(
@@ -777,6 +1167,34 @@ class _ConversationInputState extends State<ConversationInput>
                     onSubmitted: (_) => _handleSend(),
                   ),
                 ),
+                if (_slashQuery == null)
+                  ValueListenableBuilder<int>(
+                    valueListenable: BotService.botNamesVersion,
+                    builder: (context, _, __) {
+                      final convo = context.watch<ConversationProvider>();
+                      if (_commandsForActiveConvo(convo).isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return Tooltip(
+                        message: 'Bot Commands (/)',
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(18),
+                          onTap: _triggerSlashCommandMenu,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 9, 4, 9),
+                            child: Text(
+                              '/',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                color: accent,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 if (_query == null) ...[
                   Tooltip(
                     message: 'Shortcuts (#)',
