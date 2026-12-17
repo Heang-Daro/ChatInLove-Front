@@ -21,6 +21,7 @@ import 'package:love_in_chat/service/CallKitService.dart';
 import 'package:love_in_chat/service/ChatAppearanceService.dart';
 import 'package:love_in_chat/service/DeepLinkService.dart';
 import 'package:love_in_chat/service/NotificationService.dart';
+import 'package:love_in_chat/service/web_safe_area.dart';
 import 'package:love_in_chat/theme/app_theme.dart';
 import 'package:love_in_chat/widget/pwa_onboarding_overlay.dart';
 import 'package:love_in_chat/widget/water_droplet_overlay.dart';
@@ -149,20 +150,22 @@ class _MyAppState extends State<MyApp> {
       debugShowCheckedModeBanner: false,
       builder: (context, child) {
         if (child == null) return const SizedBox.shrink();
-        return ValueListenableBuilder<bool>(
-          valueListenable: ChatAppearanceService.isWaterDropletEnabled,
-          builder: (context, dropletsEnabled, _) {
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                RootPipCallHost(child: child),
-                if (dropletsEnabled)
-                  const Positioned.fill(
-                    child: WaterDropletOverlay(),
-                  ),
-              ],
-            );
-          },
+        return WebSafeAreaMediaQuery(
+          child: ValueListenableBuilder<bool>(
+            valueListenable: ChatAppearanceService.isWaterDropletEnabled,
+            builder: (context, dropletsEnabled, _) {
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  RootPipCallHost(child: child),
+                  if (dropletsEnabled)
+                    const Positioned.fill(
+                      child: WaterDropletOverlay(),
+                    ),
+                ],
+              );
+            },
+          ),
         );
       },
       themeMode: _themeMode,
