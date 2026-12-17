@@ -41,11 +41,20 @@
       --sab: env(safe-area-inset-bottom, 0px);
       --sal: env(safe-area-inset-left, 0px);
     }
-    html, body {
+    html {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
+      background-color: #1A0B14;
+      overflow: hidden;
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      min-height: 100lvh;
       position: fixed;
       inset: 0;
       background-color: #1A0B14;
@@ -70,29 +79,62 @@
 </head>
 <body>
   <script>
-    // Preserve viewport-fit=cover even when Flutter Web's FullPageEmbeddingStrategy
-    // replaces <meta name="viewport"> on startup.
+    // Preserve viewport-fit=cover synchronously AND asynchronously when Flutter Web's
+    // FullPageEmbeddingStrategy replaces <meta name="viewport"> on startup.
     (function () {
       function ensureViewportCover(el) {
-        if (!el || el.tagName !== 'META' || el.getAttribute('name') !== 'viewport') return;
+        if (!el || el.tagName !== 'META' || el.getAttribute('name') !== 'viewport') return false;
         var content = el.getAttribute('content') || '';
         if (content.indexOf('viewport-fit=cover') === -1) {
           el.setAttribute(
             'content',
             content ? content + ', viewport-fit=cover' : 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover'
           );
+          return true;
         }
+        return false;
       }
       var head = document.head || document.getElementsByTagName('head')[0];
-      if (head && typeof MutationObserver !== 'undefined') {
-        new MutationObserver(function (mutations) {
-          for (var i = 0; i < mutations.length; i++) {
-            var added = mutations[i].addedNodes;
-            for (var j = 0; j < added.length; j++) {
-              ensureViewportCover(added[j]);
+      if (head) {
+        var origAppend = head.append;
+        if (typeof origAppend === 'function') {
+          head.append = function () {
+            for (var i = 0; i < arguments.length; i++) {
+              ensureViewportCover(arguments[i]);
             }
-          }
-        }).observe(head, { childList: true });
+            return origAppend.apply(this, arguments);
+          };
+        }
+        var origAppendChild = head.appendChild;
+        if (typeof origAppendChild === 'function') {
+          head.appendChild = function (node) {
+            ensureViewportCover(node);
+            return origAppendChild.call(this, node);
+          };
+        }
+        if (typeof MutationObserver !== 'undefined') {
+          new MutationObserver(function (mutations) {
+            var updated = false;
+            for (var i = 0; i < mutations.length; i++) {
+              var m = mutations[i];
+              if (m.type === 'attributes') {
+                if (ensureViewportCover(m.target)) updated = true;
+              } else if (m.addedNodes) {
+                for (var j = 0; j < m.addedNodes.length; j++) {
+                  if (ensureViewportCover(m.addedNodes[j])) updated = true;
+                }
+              }
+            }
+            if (updated) {
+              try { window.dispatchEvent(new Event('resize')); } catch (_) {}
+            }
+          }).observe(head, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['content']
+          });
+        }
       }
       ensureViewportCover(document.querySelector('meta[name="viewport"]'));
     })();

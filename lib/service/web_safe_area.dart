@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -22,6 +23,8 @@ class _WebSafeAreaMediaQueryState extends State<WebSafeAreaMediaQuery>
     with WidgetsBindingObserver {
   EdgeInsets _insets = EdgeInsets.zero;
 
+  Timer? _settleTimer;
+
   @override
   void initState() {
     super.initState();
@@ -31,11 +34,15 @@ class _WebSafeAreaMediaQueryState extends State<WebSafeAreaMediaQuery>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _refreshInsets();
       });
+      _settleTimer = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) _refreshInsets();
+      });
     }
   }
 
   @override
   void dispose() {
+    _settleTimer?.cancel();
     if (kIsWeb) {
       WidgetsBinding.instance.removeObserver(this);
     }
