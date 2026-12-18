@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import '../screen/CallScreen.dart';
 import '../screen/GroupCallScreen.dart';
 import 'CallKitService.dart';
@@ -20,22 +21,43 @@ class CallOverlayController {
 
   static void registerPipCallBuilder(WidgetBuilder? builder) {
     if (pipCallBuilderNotifier.value == builder) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    void update() {
       pipCallBuilderNotifier.value = builder;
       notifyPipUpdated();
-    });
+    }
+
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => update());
+    } else {
+      update();
+    }
   }
 
   static void notifyPipUpdated() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    void update() {
       pipRevisionNotifier.value = pipRevisionNotifier.value + 1;
-    });
+    }
+
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => update());
+    } else {
+      update();
+    }
   }
 
   static void clearPipCallBuilder() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    void update() {
       pipCallBuilderNotifier.value = null;
-    });
+    }
+
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => update());
+    } else {
+      update();
+    }
   }
 
   static void setMinimized(bool value) {
