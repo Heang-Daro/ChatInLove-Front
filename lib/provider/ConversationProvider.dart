@@ -2689,10 +2689,11 @@ class ConversationProvider extends ChangeNotifier {
     MessageType? overrideType,
     Function(double progress)? onProgress,
     String? existingTempId,
+    String? customFileName,
   }) async {
     _errorMessage = null;
     final mediaType = overrideType ?? MessageType.FILE;
-    final fileName = file.path.split(RegExp(r'[/\\]')).last;
+    final fileName = customFileName ?? file.path.split(RegExp(r'[/\\]')).last;
     final tempId = _ensureOptimisticMessage(
       authProvider: authProvider,
       conversationId: conversationId,
@@ -2715,6 +2716,7 @@ class ConversationProvider extends ChangeNotifier {
       conversationId: conversationId,
       messageType: mediaType,
       accessToken: token,
+      overrideFileName: fileName,
       onRefreshToken: () async {
         final ok = await authProvider.refreshAccessToken();
         return ok ? authProvider.accessToken : null;

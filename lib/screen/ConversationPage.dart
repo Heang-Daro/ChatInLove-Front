@@ -14,6 +14,7 @@ import 'package:record/record.dart';
 import 'package:love_in_chat/model/emun/MessageType.dart';
 import 'package:love_in_chat/provider/AuthProvider.dart';
 import 'package:love_in_chat/provider/ConversationProvider.dart';
+import 'package:love_in_chat/provider/LanguageProvider.dart';
 import '../service/ChatAppearanceService.dart';
 import '../service/DeviceLocationService.dart';
 import '../service/web_file_picker.dart';
@@ -316,6 +317,134 @@ class _ConversationPageState extends State<ConversationPage>
   }
 
   // ── File attachment helper ────────────────────────────────────────────────
+  Future<String?> _showRenameFileDialog(
+    BuildContext context,
+    String originalFileName,
+  ) async {
+    final lastDotIndex = originalFileName.lastIndexOf('.');
+    final String baseName;
+    final String extension;
+    if (lastDotIndex > 0 && lastDotIndex < originalFileName.length - 1) {
+      baseName = originalFileName.substring(0, lastDotIndex);
+      extension = originalFileName.substring(lastDotIndex);
+    } else {
+      baseName = originalFileName;
+      extension = '';
+    }
+
+    final controller = TextEditingController(text: baseName);
+    controller.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: baseName.length,
+    );
+
+    final result = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        final lang = ctx.read<LanguageProvider>();
+        String? errorText;
+
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            void validateAndSubmit() {
+              final input = controller.text.trim();
+              if (input.isEmpty) {
+                setDialogState(() {
+                  errorText = lang.tr('file_name_empty');
+                });
+                return;
+              }
+              if (RegExp(r'[/:\\*?"<>|\x00-\x1F]').hasMatch(input) ||
+                  input == '.' ||
+                  input == '..') {
+                setDialogState(() {
+                  errorText = lang.tr('file_name_invalid');
+                });
+                return;
+              }
+
+              final String finalName;
+              if (extension.isNotEmpty &&
+                  !input.toLowerCase().endsWith(extension.toLowerCase())) {
+                finalName = '$input$extension';
+              } else {
+                finalName = input;
+              }
+
+              Navigator.of(ctx).pop(finalName);
+            }
+
+            return AlertDialog(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              title: Row(
+                children: [
+                  const Icon(Icons.edit_note_rounded, color: Color(0xFFF59E0B)),
+                  const SizedBox(width: 10),
+                  Text(
+                    lang.tr('rename_file'),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: controller,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: lang.tr('file_name'),
+                      suffixText: extension.isNotEmpty ? extension : null,
+                      suffixStyle: TextStyle(
+                        color: Theme.of(context).hintColor,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      errorText: errorText,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onChanged: (_) {
+                      if (errorText != null) {
+                        setDialogState(() {
+                          errorText = null;
+                        });
+                      }
+                    },
+                    onSubmitted: (_) => validateAndSubmit(),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(null),
+                  child: Text(lang.tr('cancel')),
+                ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFF59E0B),
+                  ),
+                  onPressed: validateAndSubmit,
+                  child: Text(lang.tr('send')),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    controller.dispose();
+    return result;
+  }
+
   Future<void> _pickAndSendFile() async {
     if (kIsWeb) {
       try {
@@ -331,9 +460,12 @@ class _ConversationPageState extends State<ConversationPage>
           return;
         }
 
+        final newName = await _showRenameFileDialog(context, picked.name);
+        if (newName == null || newName.isEmpty || !mounted) return;
+
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text('Uploading ${picked.name}…')));
+          ..showSnackBar(SnackBar(content: Text('Uploading $newName…')));
 
         final success = await context
             .read<ConversationProvider>()
@@ -341,7 +473,7 @@ class _ConversationPageState extends State<ConversationPage>
               context.read<AuthProvider>(),
               widget.conversationId,
               picked.bytes,
-              picked.name,
+              newName,
               overrideType: MessageType.FILE,
             );
 
@@ -350,7 +482,7 @@ class _ConversationPageState extends State<ConversationPage>
         if (!success) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Failed to upload ${picked.name}.'),
+              content: Text('Failed to upload $newName.'),
               backgroundColor: Colors.redAccent,
             ),
           );
@@ -385,9 +517,12 @@ class _ConversationPageState extends State<ConversationPage>
       final name = result?['name']?.toString() ?? 'file';
       if (path == null || path.isEmpty || !mounted) return;
 
+      final newName = await _showRenameFileDialog(context, name);
+      if (newName == null || newName.isEmpty || !mounted) return;
+
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('Uploading $name…')));
+        ..showSnackBar(SnackBar(content: Text('Uploading $newName…')));
 
       final success = await context
           .read<ConversationProvider>()
@@ -396,6 +531,7 @@ class _ConversationPageState extends State<ConversationPage>
             widget.conversationId,
             File(path),
             overrideType: MessageType.FILE,
+            customFileName: newName,
           );
 
       if (!mounted) return;
@@ -403,7 +539,7 @@ class _ConversationPageState extends State<ConversationPage>
       if (!success) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to upload $name.'),
+            content: Text('Failed to upload $newName.'),
             backgroundColor: Colors.redAccent,
           ),
         );
